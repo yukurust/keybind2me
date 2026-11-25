@@ -118,8 +118,8 @@ obsidian/apply.sh
 | `Option + - / ;` | フォーカス中のウィンドウを 縮小 / 拡大 |
 | `Option + Shift + -` | ワークスペース内のウィンドウサイズを等倍に戻す |
 | `Option + F` | タイル ⇄ フローティング 切り替え |
-| `Option + Shift + M` | タイル ⇄ 横アコーディオン 切り替え |
-| `Option + M` | フルスクリーン切り替え |
+| `Option + Shift + Z` | タイル ⇄ 横アコーディオン 切り替え |
+| `Option + Z` | フルスクリーン切り替え |
 
 ## Homerow
 

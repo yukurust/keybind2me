@@ -53,8 +53,8 @@ alt-shift-l = 'move right'
 
 # フローティング切り替え・アコーディオン・フルスクリーン・サイズ変更
 alt-f = 'layout floating tiling'
-alt-shift-m = 'layout tiles h_accordion'
-alt-m = 'fullscreen'
+alt-shift-z = 'layout tiles h_accordion'
+alt-z = 'fullscreen'
 alt-minus = 'resize smart -50'
 alt-semicolon = 'resize smart +50'
 alt-shift-minus = 'balance-sizes'

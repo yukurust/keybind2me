@@ -12,7 +12,7 @@ if [[ ! -f "$MAPPINGS" ]]; then
     exit 1
 fi
 
-if pgrep -x zen >/dev/null 2>&1; then
+if pgrep -x zen >/dev/null 2>&1 || pgrep -x zen-bin >/dev/null 2>&1; then
     echo "==> Zen が起動中のため、Vimium の保存データは書き込みません。終了してから vimium/apply.sh を再実行してください。"
     exit 0
 fi
@@ -25,10 +25,17 @@ import sys
 
 mappings_path, ext_id, settings_version = sys.argv[1:]
 text = pathlib.Path(mappings_path).read_text(encoding="utf-8")
-support = pathlib.Path.home() / "Library/Application Support/zen"
-profiles = support / "Profiles"
+home = pathlib.Path.home()
+candidate_roots = [
+    home / "Library/Application Support/zen/Profiles",  # macOS
+    home / ".config/zen",                               # Linux (XDG)
+    home / ".zen",                                      # Linux (legacy)
+]
 xpi_name = f"{ext_id}.xpi"
-matches = [p.parent.parent for p in profiles.glob(f"*/extensions/{xpi_name}")] if profiles.is_dir() else []
+matches = []
+for root in candidate_roots:
+    if root.is_dir():
+        matches.extend(p.parent.parent for p in root.glob(f"*/extensions/{xpi_name}"))
 if not matches:
     sys.exit("Vimium が入っている Zen プロファイルが見つかりません。")
 if len(matches) > 1:

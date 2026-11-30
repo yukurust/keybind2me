@@ -92,13 +92,13 @@ vimium/apply.sh
 ```
 
 ### 4. Obsidian の Vim を変える
-[`obsidian/.obsidian.vimrc`](obsidian/.obsidian.vimrc) を編集してから次を実行し、Obsidian を再起動します。標準の Vim モードと Vimrc Support がオンである必要があります。
+[`obsidian/.obsidian.vimrc`](obsidian/.obsidian.vimrc) または [`obsidian/reading-vim/main.js`](obsidian/reading-vim/main.js) を編集してから次を実行し、Obsidian を再起動します。標準の Vim モードと Vimrc Support がオンである必要があります。
 
 ```bash
 obsidian/apply.sh
 ```
 
-基準は Vim / Neovim の初期キーです。半ページは `Ctrl-d` / `Ctrl-u`、タブ移動は `gt` / `gT`、タブの開閉は `Space t` / `Space q` / `Space Q`、履歴は `Ctrl-o` / `Ctrl-i` です。ペイン移動は WezTerm と同じ `Ctrl-q` のあとの `hjkl` です。閲覧画面、Hearth Home、Terminal のコンソールでも、ペイン移動は `Ctrl-q` のあとの `hjkl` です。コンソールのペインでは、葉を選んだあと Terminal 自身の入力へフォーカスを移します。コンソールでは、その移動以外のキーはシェルに渡します。`x` や `d` のような文字の編集は、編集画面だけです。
+基準は Vim / Neovim の初期キーです。編集画面では `jj` でインサートモードを抜け、閲覧画面では `i` で編集画面（インサートモード）に入れます。閲覧画面・Hearth Home・PDF タブでは `hjkl` や `Ctrl-d` / `Ctrl-u` でのスクロール、`gt` / `gT` でのタブ移動、`Space t` / `Space q` / `Space Q` でのタブ開閉、`Ctrl-o` / `Ctrl-i` での履歴移動が使えます。ペイン移動は閲覧画面、編集画面、Hearth Home、PDF、Terminal のいずれでも `Ctrl-q` のあとの `hjkl` で行い、起動時やタブ切り替え時にはコンテンツへ自動でフォーカスを移します。詳しい一覧は [`obsidian/README.md`](obsidian/README.md) を参照してください。
 
 ---
 
@@ -148,9 +148,10 @@ keybind2me/
 │   ├── key-mappings    # Vimium のキー割り当てと、右側チートシートの文言
 │   └── apply.sh        # Zen 終了時に key-mappings を Vimium へ書き込む
 ├── obsidian/
-│   ├── .obsidian.vimrc # 編集画面の追加割り当て
-│   ├── reading-vim/    # 閲覧画面と Hearth Home のスクロール、タブ、ペイン
-│   └── apply.sh        # 保管庫へ vimrc と閲覧用プラグインをリンクする
+│   ├── README.md        # Obsidian Vim 操作仕様
+│   ├── .obsidian.vimrc  # 編集画面の追加割り当て
+│   ├── reading-vim/     # 閲覧画面・Hearth Home・PDF の操作とペイン移動
+│   └── apply.sh         # 保管庫へ vimrc と閲覧用プラグインをリンクする
 ├── homerow/
 │   ├── com.superultra.Homerow.plist # クリック、スクロール、ラベルの大きさ
 │   └── apply.sh        # 上の設定を Homerow へ読み込む

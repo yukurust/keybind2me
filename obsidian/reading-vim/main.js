@@ -29,6 +29,31 @@ module.exports = class ReadingVimPlugin extends Plugin {
     const onKeydown = (evt) => this.onKeydown(evt);
     window.addEventListener("keydown", onKeydown, true);
     this.register(() => window.removeEventListener("keydown", onKeydown, true));
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", (leaf) => {
+        if (!leaf?.view) return;
+        window.setTimeout(() => {
+          if (this.app.workspace.activeLeaf !== leaf) return;
+          const active = document.activeElement;
+          if (active instanceof Element && active.closest(".modal-container")) return;
+          if (active instanceof Node && leaf.view.containerEl?.contains(active)) return;
+          this.focusLeaf(leaf);
+        }, 0);
+      })
+    );
+    this.app.workspace.onLayoutReady(() => {
+      const focusInitial = () => {
+        const active = document.activeElement;
+        if (active instanceof Element && active.closest(".modal-container")) return;
+        const leaf = this.pickMainLeaf();
+        if (!leaf) return;
+        if (active instanceof Node && leaf.view?.containerEl?.contains(active)) return;
+        this.app.workspace.setActiveLeaf(leaf, { focus: true });
+        this.focusLeaf(leaf);
+      };
+      focusInitial();
+      window.setTimeout(focusInitial, 150);
+    });
     for (const [id, direction] of [
       ["focus-left", "left"],
       ["focus-down", "bottom"],
@@ -59,18 +84,86 @@ module.exports = class ReadingVimPlugin extends Plugin {
     const view = this.app.workspace.activeLeaf?.view;
     if (!view) return null;
     if (view instanceof MarkdownView && view.getMode() === "preview") {
-      return view.previewMode?.containerEl ?? null;
+      const container = view.previewMode?.containerEl ?? null;
+      if (!container) return null;
+      const preview = container.querySelector(".markdown-preview-view");
+      if (preview && preview.scrollHeight > preview.clientHeight) return preview;
+      if (container.scrollHeight > container.clientHeight) return container;
+      return preview ?? container;
     }
     if (view.getViewType?.() === "hearth-home-view") {
       const remembered = view.scrollEl;
       if (remembered?.isConnected) return remembered;
       return view.containerEl?.querySelector(".hearth-scroll") ?? view.containerEl ?? null;
     }
+    if (view.getViewType?.() === "pdf") {
+      const root = view.containerEl;
+      if (!root) return null;
+      const candidates = [
+        root.querySelector(".pdf-viewer-container"),
+        root.querySelector(".pdf-container"),
+        root,
+      ].filter(Boolean);
+      return (
+        candidates.find((el) => el.scrollHeight > el.clientHeight) ??
+        candidates[0] ??
+        null
+      );
+    }
     return null;
   }
 
   run(id) {
     this.app.commands.executeCommandById(id);
+  }
+
+  enterEditInsertMode() {
+    this.run("markdown:toggle-preview");
+    const tryEnterInsert = (remaining) => {
+      const view = this.app.workspace.activeLeaf?.view;
+      if (!(view instanceof MarkdownView) || view.getMode() === "preview") {
+        if (remaining > 0) window.setTimeout(() => tryEnterInsert(remaining - 1), 16);
+        return;
+      }
+      view.editor?.focus();
+      const cmEditor = view.editMode?.editor?.cm?.cm;
+      const vim = window.CodeMirrorAdapter?.Vim;
+      if (cmEditor && vim) {
+        vim.handleKey(cmEditor, "i", "mapping");
+      } else if (remaining > 0) {
+        window.setTimeout(() => tryEnterInsert(remaining - 1), 16);
+      }
+    };
+    window.setTimeout(() => tryEnterInsert(10), 0);
+  }
+
+  pickMainLeaf() {
+    const workspace = this.app.workspace;
+    const isRootLeaf = (leaf) => leaf && leaf.getRoot?.() === workspace.rootSplit;
+    if (isRootLeaf(workspace.activeLeaf)) return workspace.activeLeaf;
+    const recent = workspace.getMostRecentLeaf?.(workspace.rootSplit);
+    if (isRootLeaf(recent)) return recent;
+    let first = null;
+    workspace.iterateRootLeaves?.((leaf) => {
+      if (!first) first = leaf;
+    });
+    return first ?? workspace.activeLeaf ?? null;
+  }
+
+  focusLeaf(leaf) {
+    const view = leaf?.view;
+    if (!view) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && !view.containerEl?.contains(active)) {
+      active.blur();
+    }
+    if (typeof view.focus === "function") view.focus();
+    view.emulator?.terminal?.focus?.();
+    const xtermInput = view.containerEl?.querySelector(".xterm-helper-textarea");
+    if (xtermInput instanceof HTMLElement) xtermInput.focus();
+    if (view instanceof MarkdownView && view.getMode() !== "preview") {
+      view.editor?.focus();
+    }
   }
 
   focusDirection(direction) {
@@ -83,9 +176,7 @@ module.exports = class ReadingVimPlugin extends Plugin {
       if (active instanceof HTMLElement) active.blur();
     }
     workspace.setActiveLeaf(next, { focus: true });
-    const view = next.view;
-    if (typeof view?.focus === "function") view.focus();
-    view?.emulator?.terminal?.focus?.();
+    this.focusLeaf(next);
   }
 
   terminalView(evt) {
@@ -116,15 +207,7 @@ module.exports = class ReadingVimPlugin extends Plugin {
   }
 
   onKeydown(evt) {
-    if (evt.metaKey || evt.altKey || evt.isComposing || evt.repeat) return;
-    if (this.terminalView(evt)) {
-      this.onTerminalKey(evt);
-      return;
-    }
-    if (typingTarget(evt.target)) return;
-    const scroll = this.surface();
-    if (!scroll) return;
-
+    if (evt.metaKey || evt.altKey || evt.isComposing) return;
     const key = evt.key;
     if (this.chord === "C-q") {
       const direction = { h: "left", j: "bottom", k: "top", l: "right" }[key];
@@ -135,6 +218,22 @@ module.exports = class ReadingVimPlugin extends Plugin {
       this.focusDirection(direction);
       return;
     }
+    if (!evt.repeat && evt.ctrlKey && key.toLowerCase() === "q") {
+      if (evt.target instanceof Element && evt.target.closest(".modal-container")) return;
+      evt.preventDefault();
+      evt.stopPropagation();
+      this.armChord("C-q");
+      return;
+    }
+    if (this.terminalView(evt)) {
+      if (evt.repeat) return;
+      this.onTerminalKey(evt);
+      return;
+    }
+    if (typingTarget(evt.target)) return;
+    const scroll = this.surface();
+    if (!scroll) return;
+
     if (this.chord === "g") {
       this.clearChord();
       if (key === "g") {
@@ -167,12 +266,6 @@ module.exports = class ReadingVimPlugin extends Plugin {
       return;
     }
 
-    if (evt.ctrlKey && key.toLowerCase() === "q") {
-      evt.preventDefault();
-      evt.stopPropagation();
-      this.armChord("C-q");
-      return;
-    }
     if (evt.ctrlKey) {
       const distance = { d: 0.5, u: -0.5, f: 1, b: -1 }[key.toLowerCase()];
       if (distance) {
@@ -188,7 +281,7 @@ module.exports = class ReadingVimPlugin extends Plugin {
       }
       return;
     }
-    if (key === "g" || key === " ") {
+    if (!evt.repeat && (key === "g" || key === " ")) {
       evt.preventDefault();
       evt.stopPropagation();
       this.armChord(key);
@@ -202,6 +295,15 @@ module.exports = class ReadingVimPlugin extends Plugin {
       if (key === "k") scrollBy(scroll, -step, 0);
       if (key === "h") scrollBy(scroll, 0, -step);
       if (key === "l") scrollBy(scroll, 0, step);
+      return;
+    }
+    if (!evt.repeat && key === "i") {
+      const view = this.app.workspace.activeLeaf?.view;
+      if (view instanceof MarkdownView && view.getMode() === "preview") {
+        evt.preventDefault();
+        evt.stopPropagation();
+        this.enterEditInsertMode();
+      }
       return;
     }
     if (key === "G") {

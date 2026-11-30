@@ -30,12 +30,12 @@
 " Space t     新しいタブ
 " Space q     タブを閉じる
 " Space Q     閉じたタブを戻す
-" jk          インサートモードを抜ける
+" jj          インサートモードを抜ける
 " clipboard   ヤンクと貼り付けをシステムクリップボードと共有
 
 set clipboard=unnamed
 
-imap jk <Esc>
+imap jj <Esc>
 
 " Space は初期状態で右へ1文字動く。外さないとリーダーにならない。
 unmap <Space>

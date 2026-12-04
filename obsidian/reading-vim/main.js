@@ -25,12 +25,23 @@ function scrollEdge(el, top) {
 module.exports = class ReadingVimPlugin extends Plugin {
   onload() {
     this.chord = "";
+    this.mode = "";
     this.timer = null;
-    const onKeydown = (evt) => this.onKeydown(evt);
+    this.setupModeBadge();
+    const onKeydown = (evt) => {
+      this.onKeydown(evt);
+      window.requestAnimationFrame(() => this.updateModeBadge());
+    };
+    const onRefreshBadge = () => window.requestAnimationFrame(() => this.updateModeBadge());
     window.addEventListener("keydown", onKeydown, true);
+    window.addEventListener("keyup", onRefreshBadge, true);
+    window.addEventListener("click", onRefreshBadge, true);
     this.register(() => window.removeEventListener("keydown", onKeydown, true));
+    this.register(() => window.removeEventListener("keyup", onRefreshBadge, true));
+    this.register(() => window.removeEventListener("click", onRefreshBadge, true));
     this.registerEvent(
       this.app.workspace.on("active-leaf-change", (leaf) => {
+        this.updateModeBadge();
         if (!leaf?.view) return;
         window.setTimeout(() => {
           if (this.app.workspace.activeLeaf !== leaf) return;
@@ -68,16 +79,159 @@ module.exports = class ReadingVimPlugin extends Plugin {
     }
   }
 
+  setupModeBadge() {
+    const style = document.createElement("style");
+    style.id = "keybind2me-reading-vim-style";
+    style.textContent = `
+      .keybind2me-mode-badge {
+        position: fixed;
+        top: 8px;
+        right: 14px;
+        z-index: 9999;
+        pointer-events: none;
+        padding: 3px 10px;
+        border-radius: 4px;
+        font-family: var(--font-monospace, monospace);
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1.4;
+        letter-spacing: 0.04em;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+        transition: background-color 0.1s ease, color 0.1s ease;
+      }
+      .keybind2me-mode-badge[data-state="leader"] {
+        background: #59c7fa;
+        color: #111111;
+      }
+      .keybind2me-mode-badge[data-state="resize"] {
+        background: #ae8b2d;
+        color: #ffffff;
+      }
+      .keybind2me-mode-badge[data-state="insert"] {
+        background: rgba(168, 195, 115, 0.92);
+        color: #111111;
+      }
+      .keybind2me-mode-badge[data-state="visual"] {
+        background: rgba(158, 134, 200, 0.92);
+        color: #111111;
+      }
+      .keybind2me-mode-badge[data-state="normal"] {
+        background: rgba(40, 44, 52, 0.78);
+        color: #e5e9f0;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+      }
+    `;
+    document.head.appendChild(style);
+    const badge = document.createElement("div");
+    badge.className = "keybind2me-mode-badge";
+    document.body.appendChild(badge);
+    this.modeBadge = badge;
+    this.register(() => {
+      badge.remove();
+      style.remove();
+    });
+    this.updateModeBadge();
+  }
+
+  detectModeBadge() {
+    if (this.chord === "C-q") {
+      return { state: "leader", text: "⌃Q COMMAND" };
+    }
+    if (this.mode === "resize_pane") {
+      return { state: "resize", text: "MODE: resize_pane" };
+    }
+    const view = this.app.workspace.activeLeaf?.view;
+    if (!view) return { state: "normal", text: "" };
+    if (view instanceof MarkdownView) {
+      if (view.getMode() === "preview") {
+        return { state: "normal", text: "READING" };
+      }
+      const vimState = view.editMode?.editor?.cm?.cm?.state?.vim;
+      if (vimState?.insertMode) return { state: "insert", text: "INSERT" };
+      if (vimState?.visualMode) return { state: "visual", text: "VISUAL" };
+      return { state: "normal", text: "NORMAL" };
+    }
+    const type = String(view.getViewType?.() ?? "");
+    if (type === "hearth-home-view") return { state: "normal", text: "HOME" };
+    if (type === "pdf") return { state: "normal", text: "PDF" };
+    if (type.toLowerCase().includes("terminal")) return { state: "normal", text: "TERMINAL" };
+    return { state: "normal", text: type ? type.toUpperCase() : "" };
+  }
+
+  updateModeBadge() {
+    if (!this.modeBadge) return;
+    const { state, text } = this.detectModeBadge();
+    if (!text) {
+      this.modeBadge.style.display = "none";
+      return;
+    }
+    this.modeBadge.style.display = "";
+    this.modeBadge.dataset.state = state;
+    this.modeBadge.textContent = text;
+  }
+
   clearChord() {
     this.chord = "";
     if (this.timer) window.clearTimeout(this.timer);
     this.timer = null;
+    this.updateModeBadge();
   }
 
   armChord(chord) {
     this.chord = chord;
     if (this.timer) window.clearTimeout(this.timer);
     this.timer = window.setTimeout(() => this.clearChord(), CHORD_MS);
+    this.updateModeBadge();
+  }
+
+  enterResizeMode() {
+    this.clearChord();
+    this.mode = "resize_pane";
+    this.updateModeBadge();
+  }
+
+  exitResizeMode() {
+    this.mode = "";
+    this.updateModeBadge();
+  }
+
+  resizePane(direction) {
+    const leaf = this.app.workspace.activeLeaf;
+    if (!leaf) return;
+    const wantDir = direction === "left" || direction === "right" ? "vertical" : "horizontal";
+    let node = leaf.parent;
+    let split = node?.parent;
+    while (split && (split.direction !== wantDir || (split.children?.length ?? 0) < 2)) {
+      node = split;
+      split = node.parent;
+    }
+    if (!split || !Array.isArray(split.children)) return;
+    const idx = split.children.indexOf(node);
+    if (idx < 0) return;
+
+    const isLast = idx === split.children.length - 1;
+    const siblingIdx = isLast ? idx - 1 : idx + 1;
+    const sibling = split.children[siblingIdx];
+    if (!sibling || typeof node.setDimension !== "function" || typeof sibling.setDimension !== "function") {
+      return;
+    }
+
+    const fallback = 100 / split.children.length;
+    const curSelf = typeof node.dimension === "number" ? node.dimension : fallback;
+    const curSibling = typeof sibling.dimension === "number" ? sibling.dimension : fallback;
+    const step = 5;
+    const grow = direction === "right" || direction === "down";
+    let delta = grow ? step : -step;
+    if (isLast) delta = -delta;
+
+    const minDim = 10;
+    const total = curSelf + curSibling;
+    const nextSelf = Math.min(total - minDim, Math.max(minDim, curSelf + delta));
+    const nextSibling = total - nextSelf;
+    node.setDimension(nextSelf);
+    sibling.setDimension(nextSibling);
+    this.app.workspace.requestSaveLayout?.();
+    window.dispatchEvent(new Event("resize"));
   }
 
   surface() {
@@ -209,9 +363,26 @@ module.exports = class ReadingVimPlugin extends Plugin {
   onKeydown(evt) {
     if (evt.metaKey || evt.altKey || evt.isComposing) return;
     const key = evt.key;
+    if (this.mode === "resize_pane") {
+      evt.preventDefault();
+      evt.stopPropagation();
+      if (key === "Enter" || key === "Escape" || key === "q" || (evt.ctrlKey && key.toLowerCase() === "c")) {
+        this.exitResizeMode();
+        return;
+      }
+      const resizeDir = { h: "left", j: "down", k: "up", l: "right" }[key];
+      if (resizeDir) this.resizePane(resizeDir);
+      return;
+    }
     if (this.chord === "C-q") {
-      const direction = { h: "left", j: "bottom", k: "top", l: "right" }[key];
       this.clearChord();
+      if (key === "s") {
+        evt.preventDefault();
+        evt.stopPropagation();
+        this.enterResizeMode();
+        return;
+      }
+      const direction = { h: "left", j: "bottom", k: "top", l: "right" }[key];
       if (!direction) return;
       evt.preventDefault();
       evt.stopPropagation();

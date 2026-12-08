@@ -31,11 +31,22 @@ const composing = { isComposing: true, keyCode: 229 };
 
 let state = guard.initialImeState();
 let result = step(state, Object.assign({}, normalJ, composing, { now: 10 }));
-assert.strictEqual(result.action, "drop");
+assert.strictEqual(result.action, "resync");
 assert.strictEqual(result.consume, true);
 
 result = step(state, Object.assign({}, normalJ, { keyCode: 229, now: 10 }));
-assert.strictEqual(result.action, "drop");
+assert.strictEqual(result.action, "resync");
+assert.strictEqual(result.consume, true);
+
+// 再同期のあと、次のキーは 1 回の移動として通る（resync は重複判定の状態を汚さない）
+result = step(result.state, Object.assign({}, normalJ, { now: 30 }));
+assert.strictEqual(result.action, "pass");
+assert.strictEqual(result.consume, false);
+// かなのまま j / k / i が続けて来ても、毎回その場で再同期する
+for (const code of ["KeyJ", "KeyK", "KeyI"]) {
+  result = step(guard.initialImeState(), { code: code, keyCode: 229, vimMode: "normal", now: 5 });
+  assert.strictEqual(result.action, "resync");
+}
 
 result = step(state, Object.assign({}, normalJ, { now: 100 }));
 assert.strictEqual(result.action, "pass");
@@ -50,7 +61,29 @@ result = step(result.state, Object.assign({}, normalJ, { repeat: true, now: 110 
 assert.strictEqual(result.action, "pass");
 
 result = step(state, { code: "KeyJ", keyCode: 229, isComposing: true, vimMode: "visual", now: 1 });
-assert.strictEqual(result.action, "drop");
+assert.strictEqual(result.action, "resync");
+result = step(state, { code: "KeyJ", keyCode: 229, isComposing: true, vimMode: "visual block", now: 1 });
+assert.strictEqual(result.action, "resync");
+
+// インサート/リプレースの変換中は resync しない（文字入力を邪魔しない）
+for (const vimMode of ["insert", "replace"]) {
+  result = step(guard.initialImeState(), { code: "KeyA", keyCode: 229, isComposing: true, vimMode: vimMode, now: 1 });
+  assert.notStrictEqual(result.action, "resync");
+  assert.strictEqual(result.consume, false);
+}
+
+// 入力ソースの通知: ノーマル/ビジュアルでかななら ABC へ戻す。インサート/リプレース/不明は触らない
+const kana = "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese\time";
+const abc = "com.apple.keylayout.ABC\tascii";
+assert.strictEqual(guard.needsAbc("normal", kana), true);
+assert.strictEqual(guard.needsAbc("visual", kana), true);
+assert.strictEqual(guard.needsAbc("visual block", kana), true);
+assert.strictEqual(guard.needsAbc("normal", abc), false);
+assert.strictEqual(guard.needsAbc("insert", kana), false);
+assert.strictEqual(guard.needsAbc("replace", kana), false);
+assert.strictEqual(guard.needsAbc("", kana), false);
+assert.strictEqual(guard.needsAbc("normal", ""), false);
+assert.strictEqual(guard.needsAbc("normal", undefined), false);
 
 state = guard.initialImeState();
 result = step(state, Object.assign({}, insertJ, { now: 0 }));
@@ -124,6 +157,13 @@ assert.strictEqual(
   true
 );
 assert.strictEqual(guard.compositionBeforeInput({ isComposing: false, inputType: "insertText" }), false);
+
+// ime.js が再同期・通知購読・フォーカス再同期を持つ
+const imeSource = fs.readFileSync(path.join(__dirname, "ime.js"), "utf8");
+assert.ok(imeSource.includes('result.action === "resync"'));
+assert.ok(imeSource.includes("api.watch("));
+assert.ok(imeSource.includes('"focusin"'));
+assert.ok(imeSource.includes('trace("resync '));
 
 const main = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
 assert.ok(main.includes("if (evt.metaKey || evt.altKey || evt.isComposing) return;"));

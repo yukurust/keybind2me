@@ -37,6 +37,13 @@ function inputSourceForMode(mode) {
   return null;
 }
 
+// ネイティブの current() は "<id>\t<ascii|ime>"。ノーマル/ビジュアルで ASCII 以外なら ABC へ戻す。
+function needsAbc(mode, current) {
+  if (inputSourceForMode(mode) !== "abc") return false;
+  if (typeof current !== "string" || !current) return false;
+  return current.split("\t")[1] !== "ascii";
+}
+
 function reduceImeKey(state, evt) {
   const now = evt.now;
   const mode = evt.vimMode;
@@ -72,7 +79,8 @@ function reduceImeKey(state, evt) {
 
   if (isCommandMode(mode)) {
     if (isComposingEvent(evt)) {
-      return { action: "drop", consume: true, state: state };
+      // かなのまま来たキー。落として、呼び出し側が ABC へ戻す。次のキーは通常どおり 1 回で動く。
+      return { action: "resync", consume: true, state: state };
     }
     if (evt.code && evt.code === state.suppressCode && now < state.suppressUntil) {
       return { action: "drop", consume: true, state: state };
@@ -150,6 +158,7 @@ module.exports = {
   SUPPRESS_MS: SUPPRESS_MS,
   initialImeState: initialImeState,
   inputSourceForMode: inputSourceForMode,
+  needsAbc: needsAbc,
   reduceImeKey: reduceImeKey,
   restoreRange: restoreRange,
   offsetToPos: offsetToPos,

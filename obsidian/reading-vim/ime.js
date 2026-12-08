@@ -7,6 +7,7 @@ const {
   compositionEdit,
   initialImeState,
   inputSourceForMode,
+  needsAbc,
   reduceImeKey,
 } = require("./ime-guard");
 
@@ -132,6 +133,31 @@ function applyInputSource(box, mode) {
   }
 }
 
+// ノーマル/ビジュアルで入力ソースがかなのままなら、その場で ABC へ戻す。
+function resyncAbc(box, why, mode) {
+  const before = callInputSource(box, "current");
+  if (!needsAbc(mode, before)) return false;
+  box.snap = null;
+  const after = callInputSource(box, "abc");
+  trace("resync " + why + " mode=" + mode + " from=" + before.split("\t")[0] + " to=" + after.split("\t")[0]);
+  return true;
+}
+
+function editorFocused(view) {
+  if (typeof document === "undefined" || !document.hasFocus()) return false;
+  return isEditorTarget(view, document.activeElement);
+}
+
+// 外からの入力ソース変更やフォーカス移動のあと、編集画面にフォーカスがあれば ABC に揃える。
+function resyncActive(plugin, box, why) {
+  if (!vimOn(plugin)) return;
+  const view = activeEdit(plugin);
+  if (!view || !editorFocused(view)) return;
+  const mode = vimModeOf(adapterOf(view));
+  if (!mode) return;
+  resyncAbc(box, why, mode);
+}
+
 function cancelAndLeave(plugin, box, view, snap) {
   const editor = view.editor;
   const content = view.containerEl && view.containerEl.querySelector(".cm-content");
@@ -199,6 +225,7 @@ function handleKey(plugin, box, evt) {
     now: Date.now(),
   });
   box.state = result.state;
+  if (result.action === "resync") resyncAbc(box, "composing-key", mode);
   if (watch) {
     trace(
       "key code=" +
@@ -293,7 +320,31 @@ function attachIme(plugin) {
   window.addEventListener("beforeinput", onBefore, true);
   plugin.register(() => window.removeEventListener("keydown", onKeydown, true));
   plugin.register(() => window.removeEventListener("beforeinput", onBefore, true));
-  const sync = () => syncActive(plugin, box);
+  const api = loadInputSource(box);
+  if (api && typeof api.watch === "function") {
+    try {
+      api.watch(() => resyncActive(plugin, box, "source-changed"));
+      trace("watch input source");
+      plugin.register(() => {
+        try {
+          api.unwatch();
+        } catch (err) {
+          /* 解除済み */
+        }
+      });
+    } catch (err) {
+      trace("watch fail " + (err && err.message ? err.message : err));
+    }
+  }
+  const onFocus = () => resyncActive(plugin, box, "focus");
+  window.addEventListener("focusin", onFocus, true);
+  window.addEventListener("focus", onFocus, true);
+  plugin.register(() => window.removeEventListener("focusin", onFocus, true));
+  plugin.register(() => window.removeEventListener("focus", onFocus, true));
+  const sync = () => {
+    syncActive(plugin, box);
+    window.setTimeout(() => resyncActive(plugin, box, "leaf-change"), 100);
+  };
   plugin.registerEvent(plugin.app.workspace.on("active-leaf-change", sync));
   plugin.registerEvent(plugin.app.workspace.on("file-open", sync));
   plugin.app.workspace.onLayoutReady(() => {

@@ -56,6 +56,7 @@ Markdown の閲覧画面、Hearth Home、PDF 閲覧タブでは [`reading-vim`](
 
 - `imap jj <Esc>`: 英字入力の `jj` でインサートモードを抜ける。かなの変換中はプラグインが `event.code` の `KeyJ` を見る
 - ノーマルとビジュアルでは入力ソースを ABC にし、インサートとリプレースでは直前の非 ASCII 入力ソースに戻す。切替は Obsidian のプロセスに読み込む `~/.config/keybind2me/input-source.node`。同じ操作のコマンドは `~/.config/keybind2me/input-source`
+- ノーマルとビジュアルの間にかなへ戻っても、入力ソースの変更通知（`kTISNotifySelectedKeyboardInputSourceChanged`）、フォーカス移動、変換中扱い（`isComposing` / `keyCode` 229）のキーのどれかで、その場で ABC に戻す。そのキー自体は捨てるが、次のキーから 1 回で動く。戻した記録は `~/.config/keybind2me/ime-trace.log` の `resync` 行に残る
 - `noremap Y y$`: `Y` でカーソル位置から行末までヤンクする（行全体は `yy`）
 - `set clipboard=unnamed`: ヤンクと貼り付けをシステムクリップボードと共有する
 - `Space` リーダー系（`Space Space`, `Space /`, `Space t`, `Space q`, `Space Q`）、`gt` / `gT`、`<C-q>` + `hjkl`

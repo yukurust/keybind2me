@@ -15,18 +15,36 @@
 	<key>label-font-size</key>
 	<real>14</real>
 	<key>theme-id</key>
-	<string>dark</string>
+	<string>original</string>
 	<key>soundEffectVolume</key>
 	<real>0.4</real>
+	<key>auto-activate-mission-control</key>
+	<false/>
+	<key>auto-deactivate-scrolling</key>
+	<true/>
 	<key>is-scroll-shortcuts-enabled</key>
 	<true/>
 	<key>scroll-show-numbers</key>
 	<true/>
 	<key>scroll-keys</key>
 	<string>hjkl</string>
+	<key>disabled-bundle-paths</key>
+	<array>
+		<string>/Applications/WezTerm.app</string>
+	</array>
+	<key>non-search-shortcut</key>
+	<string>⌃F</string>
 	<key>search-shortcut</key>
 	<string>⇧⌘Space</string>
 	<key>scroll-shortcut</key>
-	<string>⇧⌘J</string>
+	<string>⌃J</string>
+	<key>shortcuts-migrated-v1</key>
+	<true/>
+	<key>KeyboardShortcuts_clickMode</key>
+	<string>{"carbonKeyCode":3,"carbonModifiers":4096,"mouseButtonNumbers":[],"modifierKeyCodes":[]}</string>
+	<key>KeyboardShortcuts_searchMode</key>
+	<string>{"carbonKeyCode":49,"carbonModifiers":768,"mouseButtonNumbers":[],"modifierKeyCodes":[]}</string>
+	<key>KeyboardShortcuts_scrollMode</key>
+	<string>{"carbonKeyCode":38,"carbonModifiers":4096,"mouseButtonNumbers":[],"modifierKeyCodes":[]}</string>
 </dict>
 </plist>

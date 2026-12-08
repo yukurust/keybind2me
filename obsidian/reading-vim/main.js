@@ -1,4 +1,5 @@
 const { MarkdownView, Plugin } = require("obsidian");
+const { attachIme } = require("./ime");
 
 const CHORD_MS = 1000;
 
@@ -77,6 +78,7 @@ module.exports = class ReadingVimPlugin extends Plugin {
         callback: () => this.focusDirection(direction),
       });
     }
+    attachIme(this);
   }
 
   setupModeBadge() {

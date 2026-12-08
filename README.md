@@ -29,7 +29,8 @@
   - Zen を終了した状態で `vimium/apply.sh` を実行すると、その内容が Vimium に入る
 - **Homerow**
   - AeroSpace でフォーカスした前面ウィンドウのボタンとスクロールをキーボードで操作する
-  - クリックは `Command-Shift-Space`、スクロールは `Command-Shift-J` のあと `hjkl`
+  - クリックは `Control-F`（検索付きは `Command-Shift-Space`）、スクロールは `Control-J` のあと `hjkl`
+  - `WezTerm` は無効化対象（`disabled-bundle-paths`）
   - 設定は [`homerow/com.superultra.Homerow.plist`](homerow/com.superultra.Homerow.plist)。`homerow/apply.sh` で読み込む
 - **Obsidian Vim**
   - 編集画面は Obsidian 標準の Vim モードと [`obsidian/.obsidian.vimrc`](obsidian/.obsidian.vimrc)
@@ -123,15 +124,16 @@ obsidian/apply.sh
 
 ## Homerow
 
-AeroSpace で選んだ前面ウィンドウの中を操作します。Zen のページ内は Vimium のままです。
+AeroSpace で選んだ前面ウィンドウの中を操作します。`WezTerm` は `disabled-bundle-paths` で対象外にしており、Zen のページ内は Vimium を使います。
 
 | キー | 動作 |
 | :--- | :--- |
-| `Command + Shift + Space` | ボタンに文字を付けてクリック |
-| `Command + Shift + J` | スクロール。`j` / `k`、`d` / `u`、`gg` / `G` |
+| `Control + F` | ボタンに文字を付けてクリック（Click Mode） |
+| `Command + Shift + Space` | 検索付きでクリック（Search Mode） |
+| `Control + J` | スクロール（Scroll Mode）。`j` / `k`、`d` / `u`、`gg` / `G`（選択後に自動終了） |
 | `Esc` | 終了 |
 
-設定を変えたあとは `homerow/apply.sh` を実行します。初回起動時に、システム設定の「プライバシーとセキュリティ > アクセシビリティ」で Homerow を許可します。
+設定を変えたあとは `homerow/apply.sh` を実行します（Homerow 3 の `KeyboardShortcuts_*` と旧ショートカットキーの両方を反映します）。初回起動時に、システム設定の「プライバシーとセキュリティ > アクセシビリティ」で Homerow を許可します。
 
 ---
 

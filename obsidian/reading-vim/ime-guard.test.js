@@ -158,12 +158,94 @@ assert.strictEqual(
 );
 assert.strictEqual(guard.compositionBeforeInput({ isComposing: false, inputType: "insertText" }), false);
 
+// 合成キー: IME に吸われた 229 のキーから、Vim へ渡す本来のキーを求める
+const synth = (partial) => guard.syntheticKeyInit(Object.assign({ code: "", shiftKey: false }, partial));
+const expectKey = {
+  KeyI: ["i", 73],
+  KeyA: ["a", 65],
+  KeyO: ["o", 79],
+  KeyJ: ["j", 74],
+  KeyK: ["k", 75],
+  KeyH: ["h", 72],
+  KeyL: ["l", 76],
+  KeyD: ["d", 68],
+  KeyX: ["x", 88],
+};
+for (const code of Object.keys(expectKey)) {
+  const init = synth({ code: code, keyCode: 229 });
+  assert.strictEqual(init.key, expectKey[code][0]);
+  assert.strictEqual(init.keyCode, expectKey[code][1]);
+  assert.strictEqual(init.isComposing, false);
+  assert.strictEqual(init.bubbles, true);
+  assert.strictEqual(init.cancelable, true);
+}
+assert.strictEqual(synth({ code: "KeyG", shiftKey: true }).key, "G");
+assert.strictEqual(synth({ code: "Semicolon", shiftKey: true }).key, ":");
+assert.strictEqual(synth({ code: "Digit4", shiftKey: true }).key, "$");
+assert.strictEqual(synth({ code: "Digit0" }).key, "0");
+assert.strictEqual(synth({ code: "Slash" }).key, "/");
+assert.strictEqual(synth({ code: "Escape" }).key, "Escape");
+assert.strictEqual(synth({ code: "KeyD", ctrlKey: true }).ctrlKey, true);
+assert.strictEqual(synth({ code: "Lang1" }), null);
+assert.strictEqual(synth({ code: "" }), null);
+
+class FakeKeyboardEvent {
+  constructor(type, init) {
+    this.type = type;
+    Object.assign(this, init);
+    this.keyCode = 0; // init の keyCode を拾わない環境を想定
+    this.which = 0;
+    this.defaultPrevented = false;
+  }
+}
+const sentEvents = [];
+const fakeTarget = {
+  dispatchEvent(ev) {
+    sentEvents.push(ev);
+    if (ev.key === "i") ev.defaultPrevented = true;
+    return true;
+  },
+};
+let sent = guard.dispatchSyntheticKey(fakeTarget, { code: "KeyI", keyCode: 229, isComposing: false }, FakeKeyboardEvent);
+assert.strictEqual(sent.key, "i");
+assert.strictEqual(sent.handled, true);
+assert.strictEqual(sentEvents.length, 1);
+assert.strictEqual(sentEvents[0].type, "keydown");
+assert.strictEqual(sentEvents[0].keyCode, 73);
+assert.strictEqual(sentEvents[0].which, 73);
+assert.strictEqual(guard.isSyntheticKey(sentEvents[0]), true);
+assert.strictEqual(guard.isSyntheticKey({ code: "KeyI", keyCode: 73 }), false);
+sent = guard.dispatchSyntheticKey(fakeTarget, { code: "KeyJ", keyCode: 229 }, FakeKeyboardEvent);
+assert.strictEqual(sent.handled, false);
+assert.strictEqual(guard.dispatchSyntheticKey(fakeTarget, { code: "Lang1", keyCode: 229 }, FakeKeyboardEvent), null);
+assert.strictEqual(guard.dispatchSyntheticKey(null, { code: "KeyI" }, FakeKeyboardEvent), null);
+assert.strictEqual(sentEvents.length, 2);
+
+// 現在値の判定は id と ascii/ime の組で見る
+assert.strictEqual(guard.sourceId(kana), "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese");
+assert.strictEqual(guard.sourceId(abc), "com.apple.keylayout.ABC");
+assert.strictEqual(guard.sourceId(undefined), "");
+// 通知が来ない・切替が効かない場合でも、229 は必ず resync(合成で通す)になり、現在値に依存しない
+for (const vimMode of ["normal", "visual"]) {
+  for (const code of ["KeyI", "KeyA", "KeyO", "KeyJ", "KeyK", "KeyD", "KeyX"]) {
+    const r = step(guard.initialImeState(), { code: code, keyCode: 229, vimMode: vimMode, now: 9 });
+    assert.strictEqual(r.action, "resync");
+    assert.strictEqual(r.consume, true);
+  }
+}
+
 // ime.js が再同期・通知購読・フォーカス再同期を持つ
 const imeSource = fs.readFileSync(path.join(__dirname, "ime.js"), "utf8");
 assert.ok(imeSource.includes('result.action === "resync"'));
 assert.ok(imeSource.includes("api.watch("));
 assert.ok(imeSource.includes('"focusin"'));
 assert.ok(imeSource.includes('trace("resync '));
+assert.ok(imeSource.includes("dispatchSyntheticKey(evt.target, evt, window.KeyboardEvent)"));
+assert.ok(imeSource.includes("if (isSyntheticKey(evt)) return;"));
+assert.ok(imeSource.includes('"watch changed from="'));
+assert.ok(imeSource.includes('"input-source", "current"') || imeSource.includes('["current"]'));
+assert.ok(imeSource.includes("function freshCurrent"));
+assert.ok(imeSource.includes("reason="));
 
 const main = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
 assert.ok(main.includes("if (evt.metaKey || evt.altKey || evt.isComposing) return;"));

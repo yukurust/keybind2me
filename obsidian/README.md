@@ -56,7 +56,7 @@ Markdown の閲覧画面、Hearth Home、PDF 閲覧タブでは [`reading-vim`](
 
 - `imap jj <Esc>`: 英字入力の `jj` でインサートモードを抜ける。かなの変換中はプラグインが `event.code` の `KeyJ` を見る
 - ノーマルとビジュアルでは入力ソースを ABC にし、インサートとリプレースでは直前の非 ASCII 入力ソースに戻す。切替は Obsidian のプロセスに読み込む `~/.config/keybind2me/input-source.node`。同じ操作のコマンドは `~/.config/keybind2me/input-source`
-- ノーマルとビジュアルの間にかなへ戻っても、入力ソースの変更通知（`kTISNotifySelectedKeyboardInputSourceChanged`）、フォーカス移動、変換中扱い（`isComposing` / `keyCode` 229）のキーのどれかで、その場で ABC に戻す。そのキー自体は捨てるが、次のキーから 1 回で動く。戻した記録は `~/.config/keybind2me/ime-trace.log` の `resync` 行に残る
+- ノーマルとビジュアルの間にかなへ戻っても、Vim のキーは効く。`keyCode` 229 のキーが来たら、`event.code` から本来のキー（`KeyI` → `i` など。US 配列の物理キー位置が前提）を求めて、同じ要素へ合成の `keydown` を送る。合成イベントには印を付け、プラグイン側では二重に処理しない。IME が未確定文字を残したときは、コマンドの結果を基準に戻す。そのうえで ABC への切替も試みる（切替は最適化で、効かなくても操作できる）。現在の入力ソースは Obsidian 内の値が古いままになることがあるため、`input-source current` を別プロセスで呼んで毎回読み直す。入力ソースの変更通知、フォーカス移動でも ABC に揃える。判断の根拠は `~/.config/keybind2me/ime-trace.log` の `resync` / `synth` / `watch changed` 行に残る
 - `noremap Y y$`: `Y` でカーソル位置から行末までヤンクする（行全体は `yy`）
 - `set clipboard=unnamed`: ヤンクと貼り付けをシステムクリップボードと共有する
 - `Space` リーダー系（`Space Space`, `Space /`, `Space t`, `Space q`, `Space Q`）、`gt` / `gT`、`<C-q>` + `hjkl`

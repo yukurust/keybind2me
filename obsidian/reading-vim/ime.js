@@ -1,3 +1,4 @@
+const childProcess = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -5,13 +6,18 @@ const { MarkdownView } = require("obsidian");
 const {
   compositionBeforeInput,
   compositionEdit,
+  dispatchSyntheticKey,
   initialImeState,
+  isComposingEvent,
+  isSyntheticKey,
   inputSourceForMode,
   needsAbc,
   reduceImeKey,
+  sourceId,
 } = require("./ime-guard");
 
 const ADDON = path.join(os.homedir(), ".config", "keybind2me", "input-source.node");
+const CLI = path.join(os.homedir(), ".config", "keybind2me", "input-source");
 const TRACE = path.join(os.homedir(), ".config", "keybind2me", "ime-trace.log");
 
 function trace(message) {
@@ -133,13 +139,61 @@ function applyInputSource(box, mode) {
   }
 }
 
+// いまの入力ソースを返す。Obsidian のプロセス内の TISCopyCurrentKeyboardInputSource は、
+// 外からの切替(かなキーなど)を拾わず古い値を返し続けることがある。
+// そのため別プロセスの input-source current で毎回読み直し、読めないときだけ in-process の値を使う。
+function freshCurrent(box) {
+  try {
+    if (fs.existsSync(CLI)) {
+      const out = childProcess.execFileSync(CLI, ["current"], { timeout: 500, encoding: "utf8" }).trim();
+      if (out) {
+        box.lastSource = out;
+        return { value: out, via: "cli" };
+      }
+    }
+  } catch (err) {
+    /* 下の in-process 値へ */
+  }
+  const cached = callInputSource(box, "current");
+  if (cached) box.lastSource = cached;
+  return { value: cached, via: "cache" };
+}
+
+function describeSource(cur) {
+  return (sourceId(cur.value) || "unknown") + "(" + cur.via + ")";
+}
+
 // ノーマル/ビジュアルで入力ソースがかなのままなら、その場で ABC へ戻す。
-function resyncAbc(box, why, mode) {
-  const before = callInputSource(box, "current");
-  if (!needsAbc(mode, before)) return false;
+// force は、キーが IME に吸われたと分かっているとき。現在値が ABC と言っていても切り替える。
+// 判断の根拠は毎回 trace に残す。
+function resyncAbc(box, why, mode, opts) {
+  const force = Boolean(opts && opts.force);
+  const before = (opts && opts.before) || freshCurrent(box);
+  const wanted = needsAbc(mode, before.value);
+  if (!wanted && !force) {
+    let reason = "no-need";
+    if (inputSourceForMode(mode) !== "abc") reason = "mode-not-command";
+    else if (!before.value) reason = "source-unknown";
+    else reason = "already-ascii";
+    trace("resync skip " + why + " mode=" + mode + " before=" + describeSource(before) + " reason=" + reason);
+    return false;
+  }
   box.snap = null;
-  const after = callInputSource(box, "abc");
-  trace("resync " + why + " mode=" + mode + " from=" + before.split("\t")[0] + " to=" + after.split("\t")[0]);
+  callInputSource(box, "abc");
+  let after = freshCurrent(box);
+  let kicked = false;
+  if (needsAbc(mode, after.value)) {
+    // 切替が効いていない。一度かなへ戻してから ABC を選び直す。
+    kicked = true;
+    callInputSource(box, "restore");
+    callInputSource(box, "abc");
+    after = freshCurrent(box);
+  }
+  trace(
+    "resync " + why + " mode=" + mode + " forced=" + force + " kicked=" + kicked +
+      " from=" + describeSource(before) + " to=" + describeSource(after)
+  );
+  if (needsAbc(mode, after.value)) trace("resync abc-failed " + why + " source=" + describeSource(after));
   return true;
 }
 
@@ -149,13 +203,98 @@ function editorFocused(view) {
 }
 
 // 外からの入力ソース変更やフォーカス移動のあと、編集画面にフォーカスがあれば ABC に揃える。
-function resyncActive(plugin, box, why) {
+function resyncActive(plugin, box, why, before) {
   if (!vimOn(plugin)) return;
   const view = activeEdit(plugin);
-  if (!view || !editorFocused(view)) return;
+  if (!view) {
+    trace("resync skip " + why + " reason=no-edit");
+    return;
+  }
+  if (!editorFocused(view)) {
+    trace("resync skip " + why + " reason=editor-not-focused");
+    return;
+  }
   const mode = vimModeOf(adapterOf(view));
-  if (!mode) return;
-  resyncAbc(box, why, mode);
+  if (!mode) {
+    trace("resync skip " + why + " reason=no-mode");
+    return;
+  }
+  resyncAbc(box, why, mode, { before: before });
+}
+
+function onSourceEvent(plugin, box) {
+  box.watchEvents += 1;
+  if (box.watchTimer) return;
+  box.watchTimer = window.setTimeout(() => {
+    box.watchTimer = null;
+    const events = box.watchEvents;
+    box.watchEvents = 0;
+    const prev = box.lastSource;
+    const cur = freshCurrent(box);
+    trace("watch changed from=" + (sourceId(prev) || "unknown") + " to=" + describeSource(cur) + " events=" + events);
+    resyncActive(plugin, box, "source-changed", cur);
+  }, 30);
+}
+
+function runUndo(view, snap) {
+  try {
+    undoComposition(view.editor, snap);
+  } catch (err) {
+    console.error("keybind2me ime restore", err);
+  }
+}
+
+function flushCleanup(box) {
+  const pending = box.cleanup;
+  box.cleanup = null;
+  if (pending) runUndo(pending.view, pending.snap);
+}
+
+// IME に吸われたキーは、コマンドとして Vim へ合成して渡す。切替の成否には頼らない。
+// 吸われたキーが未確定文字(「い」など)としてノートに入った場合は、コマンドの結果を基準に戻す。
+function handleImeCommandKey(plugin, box, view, evt, mode) {
+  flushCleanup(box);
+  const sent = dispatchSyntheticKey(evt.target, evt, window.KeyboardEvent);
+  const after = vimModeOf(adapterOf(view)) || mode;
+  trace(
+    "synth code=" + evt.code + " key=" + (sent ? JSON.stringify(sent.key) : "none") +
+      " handled=" + Boolean(sent && sent.handled) + " mode=" + mode + "->" + after
+  );
+  const snap = snapshot(view);
+  const token = { view: view, snap: snap };
+  box.cleanup = token;
+  const undo = () => {
+    if (box.cleanup === token) runUndo(view, snap);
+  };
+  const content = view.containerEl && view.containerEl.querySelector(".cm-content");
+  if (content && typeof content.addEventListener === "function") {
+    const onEnd = () => {
+      content.removeEventListener("compositionend", onEnd, true);
+      window.setTimeout(undo, 0);
+    };
+    content.addEventListener("compositionend", onEnd, true);
+    window.setTimeout(() => content.removeEventListener("compositionend", onEnd, true), 400);
+  }
+  if (inputSourceForMode(after) === "abc") {
+    resyncAbc(box, "composing-key", after, { force: true });
+    window.setTimeout(undo, 0);
+    window.setTimeout(undo, 50);
+    window.setTimeout(() => {
+      undo();
+      if (box.cleanup === token) box.cleanup = null;
+    }, 150);
+    return;
+  }
+  // i などでインサートに入った。吸われたかなの未確定文字を捨てるため、ABC を挟んでからかなへ戻す。
+  callInputSource(box, "abc");
+  window.setTimeout(undo, 0);
+  window.setTimeout(() => {
+    undo();
+    if (box.cleanup === token) box.cleanup = null;
+    const nowMode = vimModeOf(adapterOf(view));
+    trace("synth restore mode=" + nowMode);
+    if (inputSourceForMode(nowMode) === "kana") callInputSource(box, "restore");
+  }, 40);
 }
 
 function cancelAndLeave(plugin, box, view, snap) {
@@ -197,6 +336,7 @@ function cancelAndLeave(plugin, box, view, snap) {
 }
 
 function handleKey(plugin, box, evt) {
+  if (isSyntheticKey(evt)) return;
   const watch = watchKey(evt);
   if (!vimOn(plugin)) {
     if (watch) trace("key skip vim-off");
@@ -225,7 +365,6 @@ function handleKey(plugin, box, evt) {
     now: Date.now(),
   });
   box.state = result.state;
-  if (result.action === "resync") resyncAbc(box, "composing-key", mode);
   if (watch) {
     trace(
       "key code=" +
@@ -240,6 +379,13 @@ function handleKey(plugin, box, evt) {
         result.action
     );
   }
+  if (result.action === "resync") {
+    evt.preventDefault();
+    evt.stopPropagation();
+    handleImeCommandKey(plugin, box, view, evt, mode);
+    return;
+  }
+  if (box.cleanup && !isComposingEvent(evt)) box.cleanup = null;
   if (result.action === "arm" && result.state.jCount === 1) box.snap = snapshot(view);
   if (result.action === "pass" && result.state.jCount === 0) box.snap = null;
   if (result.consume) {
@@ -313,6 +459,10 @@ function attachIme(plugin) {
     loaded: false,
     api: null,
     warnedAbc: false,
+    lastSource: "",
+    watchEvents: 0,
+    watchTimer: null,
+    cleanup: null,
   };
   const onKeydown = (evt) => handleKey(plugin, box, evt);
   const onBefore = (evt) => handleBefore(plugin, evt);
@@ -323,7 +473,7 @@ function attachIme(plugin) {
   const api = loadInputSource(box);
   if (api && typeof api.watch === "function") {
     try {
-      api.watch(() => resyncActive(plugin, box, "source-changed"));
+      api.watch(() => onSourceEvent(plugin, box));
       trace("watch input source");
       plugin.register(() => {
         try {

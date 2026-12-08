@@ -1,5 +1,51 @@
 const { MarkdownView, Plugin } = require("obsidian");
-const { attachIme } = require("./ime");
+
+// Obsidian は main.js を eval する。その require は "./ime" を解決できない。
+function loadLocal(nodeRequire, file, cache) {
+  const path = nodeRequire("path");
+  const fs = nodeRequire("fs");
+  const resolved = path.resolve(file);
+  if (cache.has(resolved)) return cache.get(resolved).exports;
+  const source = fs.readFileSync(resolved, "utf8");
+  const module = { exports: {} };
+  cache.set(resolved, module);
+  const dir = path.dirname(resolved);
+  const localRequire = (id) => {
+    if (id === "." || id.startsWith("./") || id.startsWith("../")) {
+      let next = path.resolve(dir, id);
+      if (!next.endsWith(".js")) next += ".js";
+      return loadLocal(nodeRequire, next, cache);
+    }
+    return nodeRequire(id);
+  };
+  const vm = nodeRequire("vm");
+  const fn = vm.runInThisContext(
+    "(function (require, module, exports) {\n" + source + "\n})",
+    { filename: resolved }
+  );
+  fn(localRequire, module, module.exports);
+  return module.exports;
+}
+
+function pluginFile(plugin, name) {
+  const path = require("path");
+  const adapter = plugin.app.vault.adapter;
+  const base = typeof adapter.getBasePath === "function" ? adapter.getBasePath() : adapter.basePath;
+  return path.join(base, plugin.manifest.dir, name);
+}
+
+function traceLoad(message) {
+  try {
+    const fs = require("fs");
+    const os = require("os");
+    const path = require("path");
+    const file = path.join(os.homedir(), ".config", "keybind2me", "ime-trace.log");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, new Date().toISOString() + " " + message + "\n");
+  } catch (err) {
+    /* 追跡は本処理を止めない */
+  }
+}
 
 const CHORD_MS = 1000;
 
@@ -23,7 +69,7 @@ function scrollEdge(el, top) {
   el?.scrollTo({ top });
 }
 
-module.exports = class ReadingVimPlugin extends Plugin {
+const ReadingVimPlugin = class extends Plugin {
   onload() {
     this.chord = "";
     this.mode = "";
@@ -78,7 +124,15 @@ module.exports = class ReadingVimPlugin extends Plugin {
         callback: () => this.focusDirection(direction),
       });
     }
-    attachIme(this);
+    try {
+      traceLoad("onload ime");
+      const ime = loadLocal(require, pluginFile(this, "ime.js"), new Map());
+      ime.attachIme(this);
+      traceLoad("onload ime ok");
+    } catch (err) {
+      traceLoad("onload ime fail " + (err && err.message ? err.message : err));
+      console.error("keybind2me ime", err);
+    }
   }
 
   setupModeBadge() {
@@ -486,3 +540,5 @@ module.exports = class ReadingVimPlugin extends Plugin {
     }
   }
 };
+module.exports = ReadingVimPlugin;
+module.exports.loadLocal = loadLocal;

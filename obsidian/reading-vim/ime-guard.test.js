@@ -127,5 +127,23 @@ assert.strictEqual(guard.compositionBeforeInput({ isComposing: false, inputType:
 
 const main = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
 assert.ok(main.includes("if (evt.metaKey || evt.altKey || evt.isComposing) return;"));
+assert.ok(!main.includes('require("./ime")'));
+
+function pluginRequire(id) {
+  if (id === "obsidian") return { MarkdownView: function MarkdownView() {}, Plugin: class Plugin {} };
+  return require(id);
+}
+assert.throws(
+  () => {
+    const broken = eval('(function anonymous(require, module, exports){ return require("./ime"); })');
+    broken(pluginRequire, { exports: {} }, {});
+  },
+  (err) => err && err.code === "MODULE_NOT_FOUND"
+);
+const host = { exports: {} };
+const loaded = eval("(function anonymous(require, module, exports){\n" + main + "\n})");
+loaded(pluginRequire, host, host.exports);
+const ime = host.exports.loadLocal(pluginRequire, path.join(__dirname, "ime.js"), new Map());
+assert.strictEqual(typeof ime.attachIme, "function");
 
 console.log("ime-guard ok");

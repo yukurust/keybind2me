@@ -11,6 +11,20 @@ const {
 } = require("./ime-guard");
 
 const ADDON = path.join(os.homedir(), ".config", "keybind2me", "input-source.node");
+const TRACE = path.join(os.homedir(), ".config", "keybind2me", "ime-trace.log");
+
+function trace(message) {
+  try {
+    fs.mkdirSync(path.dirname(TRACE), { recursive: true });
+    fs.appendFileSync(TRACE, new Date().toISOString() + " " + message + "\n");
+  } catch (err) {
+    /* 追跡は本処理を止めない */
+  }
+}
+
+function watchKey(evt) {
+  return Boolean(evt && (evt.code === "KeyJ" || evt.isComposing || evt.keyCode === 229));
+}
 
 function loadInputSource(box) {
   if (box.loaded) return box.api;
@@ -18,15 +32,18 @@ function loadInputSource(box) {
   if (!fs.existsSync(ADDON)) {
     console.error("keybind2me input-source がありません: " + ADDON);
     box.api = null;
+    trace("dlopen missing " + ADDON);
     return null;
   }
   try {
     const mod = { exports: {} };
     process.dlopen(mod, ADDON);
     box.api = mod.exports;
+    trace("dlopen ok " + (typeof box.api.current === "function" ? box.api.current() : "no-current"));
   } catch (err) {
     console.error("keybind2me input-source", err);
     box.api = null;
+    trace("dlopen fail " + (err && err.message ? err.message : err));
   }
   return box.api;
 }
@@ -154,11 +171,21 @@ function cancelAndLeave(plugin, box, view, snap) {
 }
 
 function handleKey(plugin, box, evt) {
-  if (!vimOn(plugin)) return;
+  const watch = watchKey(evt);
+  if (!vimOn(plugin)) {
+    if (watch) trace("key skip vim-off");
+    return;
+  }
   const view = activeEdit(plugin);
-  if (!view || !isEditorTarget(view, evt.target)) return;
+  if (!view || !isEditorTarget(view, evt.target)) {
+    if (watch) trace("key skip target");
+    return;
+  }
   const mode = vimModeOf(adapterOf(view));
-  if (!mode) return;
+  if (!mode) {
+    if (watch) trace("key skip no-mode");
+    return;
+  }
   const result = reduceImeKey(box.state, {
     code: evt.code,
     keyCode: evt.keyCode,
@@ -172,6 +199,20 @@ function handleKey(plugin, box, evt) {
     now: Date.now(),
   });
   box.state = result.state;
+  if (watch) {
+    trace(
+      "key code=" +
+        evt.code +
+        " keyCode=" +
+        evt.keyCode +
+        " composing=" +
+        Boolean(evt.isComposing) +
+        " mode=" +
+        mode +
+        " action=" +
+        result.action
+    );
+  }
   if (result.action === "arm" && result.state.jCount === 1) box.snap = snapshot(view);
   if (result.action === "pass" && result.state.jCount === 0) box.snap = null;
   if (result.consume) {
@@ -200,9 +241,11 @@ function bindMode(plugin, box, cm) {
   const handler = (event) => {
     if (adapterOf(activeEdit(plugin)) !== cm) return;
     const mode = event && typeof event.mode === "string" ? event.mode : vimModeOf(cm);
+    trace("vim-mode-change " + mode);
     applyInputSource(box, mode);
   };
   cm.on("vim-mode-change", handler);
+  trace("bind vim-mode-change");
   box.bound.add(cm);
   plugin.register(() => {
     try {
@@ -214,17 +257,28 @@ function bindMode(plugin, box, cm) {
 }
 
 function syncActive(plugin, box) {
-  if (!vimOn(plugin)) return;
+  if (!vimOn(plugin)) {
+    trace("sync skip vim-off");
+    return;
+  }
   const view = activeEdit(plugin);
-  if (!view) return;
+  if (!view) {
+    trace("sync skip no-edit");
+    return;
+  }
   const cm = adapterOf(view);
-  if (!cm) return;
+  if (!cm) {
+    trace("sync skip no-cm");
+    return;
+  }
   bindMode(plugin, box, cm);
   const mode = vimModeOf(cm);
+  trace("sync mode " + (mode || "empty"));
   if (mode) applyInputSource(box, mode);
 }
 
 function attachIme(plugin) {
+  trace("attach");
   const box = {
     state: initialImeState(),
     snap: null,

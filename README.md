@@ -8,7 +8,7 @@
 ## ✨ Features
 
 - **AeroSpace (Tiling Window Manager)**
-  - 用途別ワークスペース（`Development`, `Browser`, `Note`, `Chat`, `AI`, `1`）
+  - 用途別ワークスペース（`Development`, `Browser`, `Note`, `Chat`, `AI`, `Other`）
   - キーボードショートカットで瞬時にアプリ・画面切り替え
   - アプリ自動ルーティング（Cursor, WezTerm, Linear, Obsidian, Slack, LINE など）
   - Finder のオーバーレイ（フローティング）表示
@@ -112,8 +112,8 @@ obsidian/apply.sh
 | `Option + N` | **Note** へ移動 (Obsidian, Apple Notes) |
 | `Option + C` | **Chat** へ移動 (Discord, LINE, Slack) |
 | `Option + A` | **AI** へ移動 (ChatGPT, Muse, Grok Bot, Gemini) |
-| `Option + 1` | **1 (その他)** へ移動 (Bambu Studio, NordPass, NordVPN など未分類アプリ) |
-| `Option + Shift + [D/B/N/C/A/1]` | フォーカス中のウィンドウを指定ワークスペースへ送る |
+| `Option + O` | **Other** へ移動 (Bambu Studio, NordPass, NordVPN など未分類アプリ) |
+| `Option + Shift + [D/B/N/C/A/O]` | フォーカス中のウィンドウを指定ワークスペースへ送る |
 | `Option + H / J / K / L` | フォーカスを 左 / 下 / 上 / 右 へ移動 (Vim キーバインド) |
 | `Option + Shift + H / J / K / L` | ウィンドウ位置を 左 / 下 / 上 / 右 へ入れ替え |
 | `Option + - / ;` | フォーカス中のウィンドウを 縮小 / 拡大 |

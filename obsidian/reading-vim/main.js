@@ -86,14 +86,16 @@ const ReadingVimPlugin = class extends Plugin {
     this.register(() => window.removeEventListener("keydown", onKeydown, true));
     this.register(() => window.removeEventListener("keyup", onRefreshBadge, true));
     this.register(() => window.removeEventListener("click", onRefreshBadge, true));
+    this.setupFocusGuardian();
     this.registerEvent(
       this.app.workspace.on("active-leaf-change", (leaf) => {
         this.updateModeBadge();
+        this.scheduleFocusCheck("active-leaf-change");
         if (!leaf?.view) return;
         window.setTimeout(() => {
           if (this.app.workspace.activeLeaf !== leaf) return;
+          if (this.overlayOpen()) return;
           const active = document.activeElement;
-          if (active instanceof Element && active.closest(".modal-container")) return;
           if (active instanceof Node && leaf.view.containerEl?.contains(active)) return;
           this.focusLeaf(leaf);
         }, 0);
@@ -133,6 +135,145 @@ const ReadingVimPlugin = class extends Plugin {
       traceLoad("onload ime fail " + (err && err.message ? err.message : err));
       console.error("keybind2me ime", err);
     }
+  }
+
+  // ---- focus guardian: フォーカスが body に落ちたらアクティブリーフへ戻す ----
+
+  setupFocusGuardian() {
+    this.focusGuard = null;
+    this.focusLast = null;
+    this.focusTimers = new Set();
+    this.composing = false;
+    this.mouseDown = false;
+    try {
+      this.focusGuard = loadLocal(require, pluginFile(this, "focus-guard.js"), new Map());
+    } catch (err) {
+      this.traceFocus("load-fail " + (err && err.message ? err.message : err));
+      console.error("keybind2me focus-guard", err);
+      return;
+    }
+    const on = (target, type, handler) => {
+      target.addEventListener(type, handler, true);
+      this.register(() => target.removeEventListener(type, handler, true));
+    };
+    on(document, "focusout", (evt) => {
+      if (evt.relatedTarget) return;
+      this.scheduleFocusCheck("focusout");
+    });
+    on(window, "focus", () => this.scheduleFocusCheck("window-focus"));
+    on(window, "blur", () => {
+      this.mouseDown = false;
+      this.composing = false;
+    });
+    on(window, "mousedown", () => {
+      this.mouseDown = true;
+    });
+    on(window, "mouseup", () => {
+      this.mouseDown = false;
+      this.scheduleFocusCheck("mouseup");
+    });
+    on(window, "compositionstart", () => {
+      this.composing = true;
+    });
+    on(window, "compositionend", () => {
+      this.composing = false;
+      this.scheduleFocusCheck("compositionend");
+    });
+    this.registerEvent(
+      this.app.workspace.on("layout-change", () => this.scheduleFocusCheck("layout-change"))
+    );
+    this.register(() => {
+      for (const timer of this.focusTimers) window.clearTimeout(timer);
+      this.focusTimers.clear();
+    });
+  }
+
+  traceFocus(message) {
+    try {
+      const fs = require("fs");
+      const os = require("os");
+      const path = require("path");
+      const now = Date.now();
+      if (this.focusGuard && !this.focusGuard.shouldLog(this.focusLast, message, now)) return;
+      this.focusLast = { line: message, at: now };
+      const file = path.join(os.homedir(), ".config", "keybind2me", "focus-trace.log");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.appendFileSync(file, new Date(now).toISOString() + " " + message + "\n");
+    } catch (err) {
+      /* 追跡は本処理を止めない */
+    }
+  }
+
+  describeElement(el) {
+    if (!(el instanceof Element)) return "-";
+    if (el === document.body) return "body";
+    const cls = typeof el.className === "string" ? el.className.trim().split(/\s+/)[0] : "";
+    return el.tagName.toLowerCase() + (cls ? "." + cls : "");
+  }
+
+  overlayOpen() {
+    return Boolean(
+      document.querySelector(
+        ".modal-container, .modal-bg, .prompt, .suggestion-container, .menu"
+      )
+    );
+  }
+
+  activeLeafForGuard() {
+    const workspace = this.app.workspace;
+    const leaf = workspace.activeLeaf;
+    if (leaf?.view?.containerEl) return leaf;
+    const recent = workspace.getMostRecentLeaf?.(workspace.rootSplit);
+    if (recent?.view?.containerEl) return recent;
+    return this.pickMainLeaf();
+  }
+
+  scheduleFocusCheck(why) {
+    if (!this.focusGuard) return;
+    // Obsidian がレイアウト変更の後でフォーカスを動かすことがあるので、二度見る。
+    for (const delay of [0, 80]) {
+      const timer = window.setTimeout(() => {
+        this.focusTimers.delete(timer);
+        this.checkFocus(why);
+      }, delay);
+      this.focusTimers.add(timer);
+    }
+  }
+
+  checkFocus(why) {
+    const guard = this.focusGuard;
+    if (!guard) return false;
+    const el = document.activeElement;
+    const kind = guard.activeKindOf({
+      exists: el instanceof Element,
+      isRoot: el === document.body || el === document.documentElement,
+      isTyping: el instanceof Element && typingTarget(el),
+    });
+    if (kind === "other") return false;
+    const leaf = this.activeLeafForGuard();
+    const decision = guard.decideRefocus({
+      hasFocus: document.hasFocus(),
+      activeKind: kind,
+      overlay: this.overlayOpen(),
+      popout: Boolean(leaf?.view?.containerEl && leaf.view.containerEl.ownerDocument !== document),
+      composing: this.composing,
+      mouseDown: this.mouseDown,
+      hasLeaf: Boolean(leaf),
+    });
+    if (decision.action === "none") return false;
+    if (decision.action === "skip") {
+      if (kind === "body") this.traceFocus(guard.formatSkip(why, decision.reason));
+      return false;
+    }
+    const from = this.describeElement(el);
+    if (leaf !== this.app.workspace.activeLeaf) {
+      this.app.workspace.setActiveLeaf(leaf, { focus: true });
+    }
+    const target = this.focusLeaf(leaf);
+    this.traceFocus(
+      guard.formatRefocus(why, from, this.describeElement(target), leaf.view?.getViewType?.())
+    );
+    return true;
   }
 
   setupModeBadge() {
@@ -360,33 +501,70 @@ const ReadingVimPlugin = class extends Plugin {
     return first ?? workspace.activeLeaf ?? null;
   }
 
+  // どのビュータイプでも、リーフ内のどれかの要素へフォーカスを載せる。載せた要素を返す。
   focusLeaf(leaf) {
     const view = leaf?.view;
-    if (!view) return;
+    if (!view) return null;
+    const root = view.containerEl;
+    const inLeaf = () => {
+      const now = document.activeElement;
+      return now instanceof HTMLElement && now !== document.body && root?.contains(now);
+    };
+    const focusEl = (el) => {
+      if (!(el instanceof HTMLElement)) return false;
+      if (!el.hasAttribute("tabindex") && !el.matches("input, textarea, select, button, a[href], [contenteditable]")) {
+        el.setAttribute("tabindex", "-1");
+      }
+      el.focus({ preventScroll: true });
+      return document.activeElement === el;
+    };
     const active = document.activeElement;
-    if (active instanceof HTMLElement && !view.containerEl?.contains(active)) {
+    if (active instanceof HTMLElement && !root?.contains(active)) {
       active.blur();
     }
     if (typeof view.focus === "function") view.focus();
     view.emulator?.terminal?.focus?.();
-    const xtermInput = view.containerEl?.querySelector(".xterm-helper-textarea");
-    if (xtermInput instanceof HTMLElement) xtermInput.focus();
-    if (view instanceof MarkdownView && view.getMode() !== "preview") {
-      view.editor?.focus();
-    }
+    const xtermInput = root?.querySelector(".xterm-helper-textarea");
+    const previewEl = root?.querySelector(".markdown-reading-view");
+    const isMarkdown = view instanceof MarkdownView;
+    const kind = this.focusGuard
+      ? this.focusGuard.pickFocusTarget({
+          viewType: view.getViewType?.(),
+          isMarkdown,
+          mode: isMarkdown ? view.getMode() : "",
+          hasEditor: Boolean(view.editor),
+          hasXterm: xtermInput instanceof HTMLElement,
+          hasPreviewEl: previewEl instanceof HTMLElement,
+        })
+      : "container";
+    if (kind === "terminal") focusEl(xtermInput);
+    else if (kind === "editor") view.editor?.focus();
+    else if (kind === "preview") focusEl(previewEl);
+    // 上の手で載らなかったときや、空リーフ・キャンバス・グラフ・PDF・画像はコンテナへ。
+    if (!inLeaf()) focusEl(root);
+    return document.activeElement;
   }
 
   focusDirection(direction) {
     const workspace = this.app.workspace;
-    const current = workspace.activeLeaf?.view;
-    const next = workspace.getAdjacentLeafInDirection?.(workspace.activeLeaf, direction);
-    if (!next) return;
-    if (String(current?.getViewType?.() ?? "").toLowerCase().includes("terminal")) {
+    // フォーカスが body にあっても、アクティブリーフを基準に隣を選ぶ。
+    const base = this.activeLeafForGuard();
+    if (!base) return;
+    const current = base.view;
+    const next = workspace.getAdjacentLeafInDirection?.(base, direction);
+    if (!next) {
+      // 隣が無くても、フォーカスは body に残さない。
+      this.focusLeaf(base);
+      this.scheduleFocusCheck("focus-direction");
+      return;
+    }
+    if (this.focusGuard ? this.focusGuard.isTerminalType(current?.getViewType?.()) : false) {
       const active = document.activeElement;
       if (active instanceof HTMLElement) active.blur();
     }
     workspace.setActiveLeaf(next, { focus: true });
     this.focusLeaf(next);
+    this.scheduleFocusCheck("focus-direction");
   }
 
   terminalView(evt) {
@@ -449,6 +627,8 @@ const ReadingVimPlugin = class extends Plugin {
       if (evt.target instanceof Element && evt.target.closest(".modal-container")) return;
       evt.preventDefault();
       evt.stopPropagation();
+      // body にフォーカスがあるなら、続く h/j/k/l の前にリーフへ戻しておく。
+      this.checkFocus("chord");
       this.armChord("C-q");
       return;
     }

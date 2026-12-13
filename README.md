@@ -54,7 +54,7 @@ curl -fsSL https://raw.githubusercontent.com/yukurust/keybind2me/main/install.sh
 4. `JankyBorders` (`borders`) をインストール（Homebrew 失敗時はソースから自動ビルド）
 5. AeroSpace の設定を即時リロードし、`borders` を起動
 6. `vimium/key-mappings` を `~/.config/aerospace/vimium-key-mappings` にリンクし、Zen が終了していれば Vimium に書き込む
-7. `obsidian/.obsidian.vimrc` を各保管庫の `.obsidian.vimrc` にリンクする
+7. `obsidian/apply.sh` で各保管庫へ Vim 設定を反映し、入力ソース切替コマンドを `~/.config/keybind2me/input-source` に置く
 8. Homerow をインストールし、[`homerow/com.superultra.Homerow.plist`](homerow/com.superultra.Homerow.plist) を設定へ読み込む
 
 ---

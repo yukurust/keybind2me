@@ -6,7 +6,9 @@ Obsidian 内の操作を Vim 基準に揃えるための設定とプラグイン
 
 | 操作 | キー | 説明 |
 | :--- | :--- | :--- |
-| インサート → ノーマル | `jj` | 編集画面のインサートモードを抜ける（`imap jj <Esc>`） |
+| インサート → ノーマル | `jj` | 編集画面のインサートモードを抜ける。英字は `imap jj <Esc>`。かなの変換中は物理キー `KeyJ` が2回で抜け、未確定の文字は残さない |
+| ノーマル / ビジュアル | 入力ソース ABC | `com.apple.keylayout.ABC` にする。キーは IME を通さない |
+| インサート / リプレース | 直前のかな | 切り替える直前の非 ASCII 入力ソースに戻す。Apple 日本語と Google 日本語は決め打ちしない |
 | 閲覧 → 編集（インサート） | `i` | 閲覧画面から編集画面へ切り替え、そのままインサートモードに入る |
 | 編集 ⇄ 閲覧 | `Command + E` | Live Preview（編集）と Reading view（閲覧）を切り替える |
 | 編集 ⇄ ソースモード | `Command + Shift + E` | Live Preview とソースモードを切り替える |
@@ -52,11 +54,13 @@ Markdown の閲覧画面、Hearth Home、PDF 閲覧タブでは [`reading-vim`](
 
 編集画面のノーマルモード・インサートモードでは、Vim / Neovim の初期キーに加えて次の割り当てが入っています。
 
-- `imap jj <Esc>`: `jj` でインサートモードを抜ける
+- `imap jj <Esc>`: 英字入力の `jj` でインサートモードを抜ける。かなの変換中はプラグインが `event.code` の `KeyJ` を見る
+- ノーマルとビジュアルでは入力ソースを ABC にし、インサートとリプレースでは直前の非 ASCII 入力ソースに戻す。切替は Obsidian のプロセスに読み込む `~/.config/keybind2me/input-source.node`。同じ操作のコマンドは `~/.config/keybind2me/input-source`
+- ノーマルとビジュアルの間にかなへ戻っても、Vim のキーは効く。`keyCode` 229 のキーが来たら、`event.code` から本来のキー（`KeyI` → `i` など。US 配列の物理キー位置が前提）を求めて、同じ要素へ合成の `keydown` を送る。合成イベントには印を付け、プラグイン側では二重に処理しない。IME が未確定文字を残したときは、コマンドの結果を基準に戻す。そのうえで ABC への切替も試みる（切替は最適化で、効かなくても操作できる）。現在の入力ソースは Obsidian 内の値が古いままになることがあるため、`input-source current` を別プロセスで呼んで毎回読み直す。入力ソースの変更通知、フォーカス移動でも ABC に揃える。判断の根拠は `~/.config/keybind2me/ime-trace.log` の `resync` / `synth` / `watch changed` 行に残る
 - `noremap Y y$`: `Y` でカーソル位置から行末までヤンクする（行全体は `yy`）
 - `set clipboard=unnamed`: ヤンクと貼り付けをシステムクリップボードと共有する
 - `Space` リーダー系（`Space Space`, `Space /`, `Space t`, `Space q`, `Space Q`）、`gt` / `gT`、`<C-q>` + `hjkl`
 
 ## 反映方法
 
-`obsidian/apply.sh` を実行したあと、Obsidian を再起動します。保管庫側にシンボリックリンクではなく実ファイルがすでにある場合は上書きされないため、必要に応じて正本からコピーするかシンボリックリンクへ置き換えてください。
+`obsidian/apply.sh` を実行したあと、Obsidian を再起動します。正本は keybind2me の `obsidian/` です。保管庫に実ファイルがある場合も、その内容を正本で更新します。まだ無い場合はシンボリックリンクを作ります。`apply.sh` は `obsidian/input-source.c` をコンパイルし、コマンドを `~/.config/keybind2me/input-source` に、Obsidian が読むモジュールを `~/.config/keybind2me/input-source.node` に置きます。

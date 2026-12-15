@@ -28,6 +28,7 @@ from .calibration import (
     RecenterSession,
 )
 from .config import Config
+from .cornix import CornixMonitor
 from .cursor import Cursor, accessibility_trusted
 from .filters import OneEuroFilter
 from .magnet import AXProvider, MagnetSnapper
@@ -97,6 +98,7 @@ class Controller:
         ax_provider: AXProvider | None = None,
         trusted_checker: Callable[[], bool | None] = accessibility_trusted,
         magnet_async_poll: bool = True,
+        cornix_monitor: CornixMonitor | None = None,
     ):
         if use_saved_calibration:
             has_saved_calibration = True
@@ -130,6 +132,9 @@ class Controller:
             trusted_checker=trusted_checker,
             async_poll=magnet_async_poll,
         )
+        self._cornix = cornix_monitor
+        self._cornix_press_started: float | None = None
+        self._cornix_fine_active = False
 
         self._lost_since: float | None = None
         self._pending: str | None = None  # "fresh" | "rebase": what to do on the next pose
@@ -199,11 +204,22 @@ class Controller:
     @property
     def fine_requested(self) -> bool:
         with self._lock:
-            return self._fine_requested
+            manual = self._fine_requested
+        return manual or self._cornix_fine_active
 
     @property
     def fine_status(self) -> str:
         return "Fine: on" if self._fine_active else "Fine: off"
+
+    @property
+    def cornix_status(self) -> str:
+        if self._cornix is None or not self.config.cornix.enabled:
+            return "Cornix: off"
+        try:
+            return self._cornix.status_label()
+        except Exception:
+            log.debug("could not read Cornix status", exc_info=True)
+            return "⚠️ Cornix: on (unavailable)"
 
     # ------------------------------------------------------------------ thread-safe requests
     def request_pause(self) -> None:
@@ -308,6 +324,12 @@ class Controller:
             self._stopped = True
             self._fine_requested = False
         self._clear_fine_worker_state()
+        self._clear_cornix_fine()
+        if self._cornix is not None:
+            try:
+                self._cornix.close()
+            except Exception:
+                log.debug("could not close Cornix monitor", exc_info=True)
         self._magnet.reset()
         self._magnet.close()
 
@@ -318,6 +340,8 @@ class Controller:
     # ------------------------------------------------------------------ main entry
     def process(self, pose: Pose | None, now: float) -> FrameResult:
         self._drain_commands(now)
+        self._ensure_cornix_started()
+        self._update_cornix_fine(now, pose)
         state = self.state
 
         if state == State.CALIBRATING:
@@ -402,7 +426,52 @@ class Controller:
         """Disable fine mode completely so no anchor or held state survives."""
         with self._lock:
             self._fine_requested = False
+        self._clear_cornix_fine()
         self._clear_fine_worker_state()
+
+    def _clear_cornix_fine(self) -> None:
+        self._cornix_press_started = None
+        self._cornix_fine_active = False
+
+    def _ensure_cornix_started(self) -> None:
+        if (
+            not self._stopped
+            and self._cornix is not None
+            and self.config.cornix.enabled
+            and not self._cornix.running
+        ):
+            try:
+                self._cornix.start()
+            except Exception:
+                log.debug("could not start Cornix monitor", exc_info=True)
+
+    def _update_cornix_fine(self, now: float, pose: Pose | None) -> None:
+        """Track the Cornix fine key press and its hold_ms threshold."""
+        enabled = (
+            not self._stopped
+            and self._cornix is not None
+            and self.config.cornix.enabled
+            and self.config.fine_mode.enabled
+            and self.state == State.RUNNING
+            and pose is not None
+            and not self._awaiting_initial_neutral
+        )
+        if not enabled:
+            self._clear_cornix_fine()
+            return
+        assert self._cornix is not None
+        try:
+            pressed = bool(self._cornix.pressed)
+        except Exception:
+            log.debug("could not read Cornix monitor state", exc_info=True)
+            pressed = False
+        if not pressed:
+            self._clear_cornix_fine()
+            return
+        if self._cornix_press_started is None:
+            self._cornix_press_started = now
+        held_ms = (now - self._cornix_press_started) * 1000.0
+        self._cornix_fine_active = held_ms >= self.config.cornix.hold_ms
 
     def _update_status(self) -> None:
         if self.state == State.CALIBRATING and self._session is not None:
@@ -604,12 +673,13 @@ class Controller:
                 else:
                     with self._lock:
                         self._fine_requested = False
-                    if not self._fine_active:
+                    if not self._fine_active and not self._cornix_fine_active:
                         self._clear_fine_worker_state()
             elif name == "reload":
                 assert isinstance(arg, tuple)
                 new_cfg, has_saved = arg
                 assert isinstance(new_cfg, Config)
+                previous_cornix = self.config.cornix
                 in_session = self.state in _SAMPLING_STATES
                 if in_session or not has_saved:
                     self.config = replace(new_cfg, calibration=self.config.calibration)
@@ -623,6 +693,18 @@ class Controller:
                     if self.calibration_source == "default":
                         self.calibration_source = "saved"
                 self._rebuild()
+                if self._cornix is not None:
+                    try:
+                        self._cornix.configure(self.config.cornix)
+                    except Exception:
+                        log.debug("could not configure Cornix monitor", exc_info=True)
+                    if self.config.cornix.enabled:
+                        self._ensure_cornix_started()
+                if (
+                    not self.config.cornix.enabled
+                    or self.config.cornix != previous_cornix
+                ):
+                    self._clear_cornix_fine()
                 if not self.config.fine_mode.enabled:
                     self._clear_fine()
                 self._update_status()
@@ -663,7 +745,7 @@ class Controller:
         nx, ny = fx + self._offset[0], fy + self._offset[1]
         raw_target = normalized_to_point(nx, ny, rect.width, rect.height, origin)
 
-        if self._fine_requested and self.config.fine_mode.enabled:
+        if (self._fine_requested or self._cornix_fine_active) and self.config.fine_mode.enabled:
             if not self._fine_active or self._fine_anchor_cursor is None:
                 self._fine_active = True
                 self._fine_anchor_cursor = self._cursor.position()

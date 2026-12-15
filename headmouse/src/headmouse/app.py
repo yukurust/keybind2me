@@ -60,6 +60,7 @@ class HeadMouseApp(rumps.App):
         self._status_item = rumps.MenuItem("Starting…")
         self._cal_status_item = rumps.MenuItem(self._controller.calibration_status)
         self._magnet_status_item = rumps.MenuItem(self._controller.magnet_status)
+        self._cornix_status_item = rumps.MenuItem(self._controller.cornix_status)
         self._fine_status_item = rumps.MenuItem(self._controller.fine_status)
         self._hotkey_warn_item = rumps.MenuItem("")
         self._pause_item = rumps.MenuItem(
@@ -80,6 +81,7 @@ class HeadMouseApp(rumps.App):
             self._status_item,
             self._cal_status_item,
             self._magnet_status_item,
+            self._cornix_status_item,
             self._fine_status_item,
             self._hotkey_warn_item,
             None,
@@ -177,6 +179,7 @@ class HeadMouseApp(rumps.App):
         state = self._controller.state
         self._cal_status_item.title = self._controller.calibration_status
         self._magnet_status_item.title = self._controller.magnet_status
+        self._cornix_status_item.title = self._controller.cornix_status
         self._fine_status_item.title = self._controller.fine_status
         self._sync_hotkey_labels()
         if self._fatal:

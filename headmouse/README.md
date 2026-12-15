@@ -5,6 +5,7 @@
 - 動かすのはカーソルだけです。クリック、ドラッグ、スクロール、ドウェルは実装していません（クリックは別のキーボード側で行う前提です）。マウスボタンのイベントは合成しません。
 - 近くのボタンやリンクには、Accessibility API で見えた押せる要素の中心へカーソルを寄せるマグネット吸着があります。吸着もカーソルの移動だけで、要素の押下は行いません。詳細は [マグネット吸着](#マグネット吸着) です。
 - キーを押している間だけカーソルをゆっくり動かす微調整モード（fine mode）があります。既定ホットキーは `⌃⌥⌘F` で、離すと通常の絶対位置の座標へすぐ戻ります。詳細は [微調整モード（fine mode）](#微調整モードfine-mode) です。
+- Cornix LP の右手スペース（`LT(2, Spc)`）を押している間も、Layer 2 と同時に fine mode になります。headmouse が Cornix の Vial Raw HID のスイッチマトリクスを直接監視するので、Cornix 側のキー割り当てを増やさずに済みます。詳細は [Cornix LP の右手スペースで fine mode](#cornix-lp-の右手スペースで-fine-mode) です。
 - 他のプロジェクトからは独立していて、EyeTrax には依存しません。
 - v1 の対象はメインディスプレイ 1 枚です（[既知の制約](#既知の制約)）。
 
@@ -41,7 +42,10 @@ uv run headmouse --calibrate                  # 起動時に 5 点キャリブ�
 uv run headmouse trigger simple-calibrate     # すでに起動中の headmouse で簡易キャリブレーションを実行
 uv run headmouse --dry-run                    # カーソルを動かさず yaw/pitch と対応先をログに出す
 uv run headmouse --no-magnet                  # マグネット吸着をオフにして起動する
+uv run headmouse --no-cornix                  # Cornix LP の Raw HID 監視（右手スペース fine mode）をオフにして起動する
 uv run headmouse trigger fine-on              # 起動中の headmouse で微調整モードをオンにする（fine-off / toggle-fine も可）
+uv run headmouse cornix-watch                 # カメラ・カーソル制御なしで Cornix のキーマトリクスだけを監視する
+uv run headmouse cornix-learn                 # 次に押した Cornix のキーを cornix.fine_keys に保存する
 uv run headmouse --gain 1.5 --curve 1.3       # 設定ファイルの値を一時的に上書きする
 uv run headmouse --no-menubar                 # メニューバーなしでターミナルだけで動かす（Ctrl-C で終了）
 uv run headmouse --help
@@ -60,6 +64,7 @@ uv run headmouse --help
 | `--auto-recenter` | | 起動後に顔が安定したら 1.5 秒の `center` キューを出し、ニュートラルを自動採取する（既定オフ） |
 | `--use-saved-calibration` | | 後方互換のエイリアス（既定動作と同じ） |
 | `--dry-run` | | カーソルを動かさずログだけ出す |
+| `--no-cornix` | `cornix.enabled` | Cornix LP の Raw HID 監視（右手スペース fine mode）をオフにして起動する |
 | `--no-menubar` | | メニューバーを出さずに動かす |
 | `--log-interval S` | | `--dry-run` / `-v` のログ間隔（既定 0.2 秒） |
 | `-v` | | 動作中も yaw/pitch のログを出す |
@@ -186,7 +191,7 @@ u = d * gain / (center - min)   (d <  0 のとき)
 
 ## 微調整モード（fine mode）
 
-Cornix LP のキーを押している間だけ、カーソルをゆっくり細かく動かすモードです。押しっぱなしにしている間は頭の向きに対するカーソルの移動量が `fine_mode.gain` 倍に縮み、離すと即座に通常の絶対位置マッピングの座標へ戻ります。アニメーションやイージングはありません。
+Cornix LP のキーを押している間だけ、カーソルをゆっくり細かく動かすモードです。押しっぱなしにしている間は頭の向きに対するカーソルの移動量が `fine_mode.gain` 倍に縮み、離すと即座に通常の絶対位置マッピングの座標へ戻ります。アニメーションやイージングはありません。既存の `hotkeys.fine_mode`（既定 `⌃⌥⌘F`）に加えて、Cornix LP の右手スペース（`LT(2, Spc)`）を押している間も fine mode になります（[Cornix LP の右手スペースで fine mode](#cornix-lp-の右手スペースで-fine-mode)）。どちらか一方でも押されている間は fine mode で、両方押された場合は両方離れるまで維持します。
 
 1. キーを押した瞬間のカーソル位置 `anchor_cursor` と、その時点の通常の絶対マッピング先 `anchor_target`（平滑化後の値）を記録します。
 2. 押している間は `cursor = anchor_cursor + (raw_target - anchor_target) * fine_mode.gain` を画面の内側にクランプして出力します。`raw_target` はその時点の通常の絶対マッピング先です。`fine_mode.gain` の既定は 0.25 で、0 に近いほど遅く細かくなります（0 以下は設定エラー）。
@@ -214,6 +219,58 @@ Cornix LP からの設定例:
 - 単一キー: `config.json` の `"hotkeys": {"fine_mode": "F20"}` にして `Reload config` し、Cornix 側の好きなキーに `KC_F20`（ZMK なら `&kp F20`）を割り当てます。押している間だけ fine mode になり、離すと通常の絶対位置へ戻ります。
 - mbp5 環境では `F18` / `F19` は SunshineIMERemap と競合するため、fine mode やほかのホットキーに `F18` / `F19` は使わず、`F13`〜`F17` や `F20` を使ってください。
 
+## Cornix LP の右手スペースで fine mode
+
+Cornix LP は右手のスペースに `Spc` とレイヤー切り替えの `LT(2, Spc)` を割り当てています。ここに長押し用の別コマンドを足すとレイヤー切り替えと両立しにくいため、headmouse 側で Cornix の物理キー入力を監視し、右手スペースを押している間を fine mode として扱います。Cornix 側のキー割り当ては変更不要です。右手スペースを押すと、Cornix の Layer 2 と headmouse の fine mode が同時に有効になります。
+
+### 仕組み
+
+- Cornix LP は Vial ファームウェアで、BLE 接続の Raw HID インターフェース（Vendor `0xE118`、Product `0x0001`、UsagePage `0xFF60`、Usage `0x61`）を公開しています。
+- headmouse は `hidapi`（macOS では IOKit HID）経由でこのデバイスを開き、バックグラウンドのデーモンスレッドから `cornix.poll_ms`（既定 50ms）ごとに 32 バイトの出力レポート `[0x02, 0x03, 0, ...]`（VIA: `GET_KEYBOARD_VALUE` / `SWITCH_MATRIX_STATE`）を送り、入力レポート `[0x02, 0x03, <matrix state bytes>...]` を読みます。30fps の追跡ループは待ちません。
+- 応答の先頭が `0x02, 0x03` のときだけ受理します。`matrix state` は行ごとのビットマスク（各バイトの bit が列）で、行・列のインデックスは Vial の layout 順です。Cornix は 8 行 × 6 列で、右手スペースは既定で `row 7 col 5` です。
+- `cornix.fine_keys` に指定したセルのどれかが `cornix.hold_ms`（既定 120ms）以上連続して押されたら fine mode を開始します。短いスペースタップ（120ms 未満）では開始しません。
+- セルが離されたら fine mode を終了し、既存の fine mode と同じく即座に通常の絶対位置マッピング座標へ戻ります。アニメーションはありません。
+- 既存の `hotkeys.fine_mode`（既定 `⌃⌥⌘F`）による押下中 fine mode もそのまま残ります。ホットキーと Cornix のどちらか一方でも押されている間は fine mode で、両方押された場合は両方離れるまで維持します。
+- ポーズ中、キャリブレーション中、顔が検出できない間は既存どおり fine mode を解除して状態を残しません。顔が戻ったときに Cornix キーを押し続けていても、新しい押下として `hold_ms` を待ってから現在のカーソル位置を基準に fine mode を始めるので、勝手に絶対位置がずれることはありません。
+- メニューバーの状態行 `Fine: on` / `Fine: off` に反映されます。Cornix の接続状態は `Cornix: on` / `Cornix: off` と `⚠️ Cornix: on (not connected)` などの行に表示されます。
+
+### 確認方法（`cornix-watch`）
+
+右手スペースのセルが実際に `row 7 col 5` か確認したいときや、別のキーを fine mode にしたいときは、カメラ・カーソル制御なしで Raw HID だけを監視するコマンドを使います。
+
+```sh
+cd headmouse
+uv run headmouse cornix-watch
+```
+
+1. 起動すると `Watching Cornix LP raw HID ...` と `fine_keys: row 7 col 5` が表示されます。
+2. Cornix LP の右手スペースを押します。押下は `down: row 7 col 5  (in cornix.fine_keys)`、解放は `up:   row 7 col 5`、現在押されているセルは `pressed: row 7 col 5` のように表示されます。
+3. 右手スペースが `row 7 col 5` 以外だった場合は、表示された `row` / `col` を `~/.config/headmouse/config.json` の `cornix.fine_keys` に書いて `Reload config`（または再起動）します。
+4. `uv run headmouse cornix-learn` を使うと、次に押したセルを検出して `cornix.fine_keys` に保存できます（既存の値を残して追加するときは `--add`）。Ctrl-C で終了します。
+
+### 設定
+
+```json
+"cornix": {
+  "enabled": true,
+  "poll_ms": 50,
+  "hold_ms": 120,
+  "fine_keys": [{ "row": 7, "col": 5 }]
+}
+```
+
+- `enabled`: Cornix 監視を使うか。`false` または起動時の `--no-cornix` で無効になります。無効でも既存のホットキー fine mode はそのまま使えます。
+- `poll_ms`: Raw HID をポーリングする間隔（ms、0 より大きい値）。
+- `hold_ms`: fine mode を開始するまでに必要な連続押下時間（ms、0 より大きい値）。短いスペースタップで誤発動させないために使います。
+- `fine_keys`: fine mode の対象セルの配列（1 つ以上）。各要素は `{"row": 行番号, "col": 列番号}` で、複数セルを指定できます。行は 0〜29、列は 0〜7 の整数です。
+- `Reload config` で `enabled` / `poll_ms` / `hold_ms` / `fine_keys` を反映できます。既存の `config.json` に `cornix` がない場合も、既定値（有効、50ms、120ms、`row 7 col 5`）で動きます。
+
+### BLE 切断・権限なし・CornixShow 併用時の注意
+
+- Cornix LP と BLE で接続されていない、デバイスが見つからない、`Input Monitoring` などの権限がない、応答がない、応答が壊れているといった場合は、クラッシュせず警告をログとメニューに一度だけ出し、Cornix 監視だけを無効化します。既存のカーソル制御、マグネット吸着、ホットキー fine mode はそのまま動きます。
+- 切断や応答なしのあとは一定間隔で再接続を試み、復旧すると警告が消えて Cornix 監視が再開します。切断中にキーを押していても fine mode は解除されます。
+- CornixShow も同じ Raw HID の `SWITCH_MATRIX_STATE` をポーリングしていることがあります。複数クライアントで同じコマンドを送っても応答は同内容なので、headmouse は先頭が `0x02, 0x03` の応答を受理し、別コマンドの応答は読み飛ばします。両方同時に起動して構いませんが、CornixShow など別のアプリがデバイスを排他使用している環境では `Cornix: on (not connected)` になることがあります。その場合は片方を終了してから `Reload config` または再起動してください。
+
 ## 設定ファイル
 
 `~/.config/headmouse/config.json`（初回起動時に既定値で作成されます）。メニューの Open config でテキストエディタで開き、Reload config で反映します。
@@ -235,6 +292,12 @@ Cornix LP からの設定例:
     "poll_ms": 100,
     "require_slow": true,
     "max_speed_px_per_s": 40
+  },
+  "cornix": {
+    "enabled": true,
+    "poll_ms": 50,
+    "hold_ms": 120,
+    "fine_keys": [{ "row": 7, "col": 5 }]
   },
   "fine_mode": {
     "enabled": true,
@@ -276,12 +339,16 @@ Cornix LP からの設定例:
 | `magnet.poll_ms` | 100 | Accessibility へ問い合わせる間隔（ms、0 より大きい値） |
 | `magnet.require_slow` | true | true のとき、遅い動きのときだけ新しい吸着を始める |
 | `magnet.max_speed_px_per_s` | 40 | `require_slow` のときの上限速度（px/秒、0 より大きい値） |
+| `cornix.enabled` | true | Cornix LP の Raw HID 監視（右手スペース fine mode）を使うか |
+| `cornix.poll_ms` | 50 | Cornix のスイッチマトリクスをポーリングする間隔（ms、0 より大きい値） |
+| `cornix.hold_ms` | 120 | fine mode を開始するまでの連続押下時間（ms、0 より大きい値） |
+| `cornix.fine_keys` | `[{"row": 7, "col": 5}]` | fine mode の対象セルの配列（1 つ以上）。`{"row": 行, "col": 列}`、行 0〜29、列 0〜7 |
 | `fine_mode.enabled` | true | fine mode を使うか |
 | `fine_mode.gain` | 0.25 | fine mode 中の移動量の倍率（0 より大きい値）。小さいほど遅く細かい |
 | `calibration.*` | 下記 | 中立と 4 端の角度（rad）。Simple calibration、Recenter、5 点キャリブレーションで保存されます |
 | `voice_prompts` | true | キャリブレーションおよび `--auto-recenter` の音声案内 |
 
-すでに `~/.config/headmouse/config.json` がある場合、そこに書かれた `magnet.radius_px` / `release_factor` / `max_speed_px_per_s` の古い値（16 / 1.25 / 60 など）が優先されます。新しい既定値を試すには、その項目を削除するか `10` / `1.15` / `40` に書き換えて（`magnet.strength` は未指定なら `0.5`）、`Reload config` または再起動してください。`fine_mode` や `hotkeys.fine_mode` がない場合も、未指定のキーは既定値（`enabled: true`、`gain: 0.25`、`"⌃⌥⌘F"`）で動きます。
+すでに `~/.config/headmouse/config.json` がある場合、そこに書かれた `magnet.radius_px` / `release_factor` / `max_speed_px_per_s` の古い値（16 / 1.25 / 60 など）が優先されます。新しい既定値を試すには、その項目を削除するか `10` / `1.15` / `40` に書き換えて（`magnet.strength` は未指定なら `0.5`）、`Reload config` または再起動してください。`fine_mode` や `hotkeys.fine_mode`、`cornix` がない場合も、未指定のキーは既定値（`fine_mode`: `enabled: true`、`gain: 0.25`、`hotkeys.fine_mode`: `"⌃⌥⌘F"`、`cornix`: `enabled: true`、`poll_ms: 50`、`hold_ms: 120`、`fine_keys: [{"row": 7, "col": 5}]`）で動きます。
 
 初回起動時に作成される `config.json` には `calibration` キーを含めません。Simple calibration、Recenter、5 点キャリブレーションのいずれかを一度保存すると `calibration` が書き込まれ、次回以降の起動で自動読み込みされます。`calibration` の `yaw_min` は左端、`yaw_max` は右端、`pitch_min` は下端、`pitch_max` は上端を向いたときの角度です。既定の角度半幅は yaw ±0.35 rad（約 ±20°）、pitch ±0.21 rad（約 ±12°）です。中立から各端まで 0.03 rad（約 1.7°）以上離れていない値は無効として扱います。
 
@@ -306,13 +373,14 @@ One Euro フィルタは画面に対する割合（0 から 1。1 が画面の�
 | 状態表示 | | `Running` / `Paused` / `No face (waiting)` / `Waiting for stable face…` / `Simple calibrating: …` / `Recentering: …` / `Calibrating n/5` / カメラの問題。fine mode 中は別の状態行が `Fine: on` になる |
 | キャリブレーション状態 | | `Calibration: saved` / `Calibration: default` / `Calibration: last simple HH:MM:SS` / `Calibration: last recenter HH:MM:SS` |
 | マグネット状態 | | `Magnet: on (N nearby)` / `Magnet: on, snapped (N nearby)` / `Magnet: off` / `⚠️ Magnet: on (no Accessibility permission)` |
-| fine mode 状態 | | `Fine: on`（押している間） / `Fine: off` |
+| Cornix 状態 | | `Cornix: on` / `Cornix: on (fine key pressed)` / `Cornix: off` / `⚠️ Cornix: on (not connected)` など |
+| fine mode 状態 | | `Fine: on`（ホットキーまたは Cornix のキーを押している間） / `Fine: off` |
 | `Pause` / `Resume` | `⌃⌥⌘H` | 一時停止と再開 |
 | `Magnet snap` | `⌃⌥⌘M` | マグネット吸着のオン / オフ。状態行に on / off、吸着中、近くの候補数、許可の警告を出す |
 | `Simple calibration (center only)` | `⌃⌥⌘C` | 画面中央を見た状態で約 1.2 秒サンプリングし、中立と角度範囲（既定 ±0.35 / ±0.21 rad）を更新・保存 |
 | `Recenter — look at center` | `⌃⌥⌘R` | 画面中央を見た状態で約 1 秒サンプリングし、角度幅を保ったまま中立だけを更新・保存 |
 | `Full calibration` | | 5 点キャリブレーション（完了まで停止し、中立と 4 端の範囲を保存） |
-| `Reload config` | | 設定ファイル、ホットキー、マグネット吸着、fine mode の再読み込み（`camera_index` を除く） |
+| `Reload config` | | 設定ファイル、ホットキー、マグネット吸着、Cornix 監視、fine mode の再読み込み（`camera_index` を除く） |
 | `Open config` | | 設定ファイルをテキストエディタで開く |
 | `Quit` | | 終了 |
 
@@ -376,6 +444,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 | --- | --- | --- |
 | カメラ | システム設定 > プライバシーとセキュリティ > カメラ | 頭の向きの推定 |
 | アクセシビリティ | システム設定 > プライバシーとセキュリティ > アクセシビリティ | カーソル移動、グローバルホットキー、マグネット吸着（環境によっては入力監視の許可も必要） |
+| 入力監視（Input Monitoring） | システム設定 > プライバシーとセキュリティ > 入力監視 | Cornix LP の Raw HID 監視（BLE 接続している場合のみ。不要なら `cornix.enabled` を false にする） |
 
 許可を変えたあとは、ターミナルアプリを再起動してから `headmouse` を起動し直してください。
 
@@ -386,6 +455,8 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 | `⌃⌥⌘H` / `⌃⌥⌘R` / `⌃⌥⌘C` / `⌃⌥⌘M` / `⌃⌥⌘F` が反応しない | アクセシビリティ（または入力監視）の許可を確認します。メニューバーの各項目や `uv run headmouse trigger simple-calibrate` / `fine-on` で代用できます。設定ファイルでキーを変更した場合は `Reload config` を実行します |
 | ボタンに近づいてもカーソルが寄らない。メニューが `⚠️ Magnet: on (no Accessibility permission)` | マグネット吸着にはアクセシビリティ許可が必要です。許可すると吸着が戻り、カーソル移動自体は許可の状態に従います。メニューの `Magnet snap` がオフ、ポーズ中、キャリブレーション中、顔なし、fine mode 中、速く通過しているときも寄りません。`magnet.strength` が小さいと寄る量も小さくなります |
 | `⌃⌥⌘F` を押してもカーソルが遅くならない。`Fine: on` にならない | `config.json` の `fine_mode.enabled` が true か、`hotkeys.fine_mode` が他のホットキーと衝突していないかを確認し、`Reload config` を実行します。ポーズ中、キャリブレーション中、顔なしのあいだは無効です。離したときに元の位置へ戻らないときは、押している間ずっと `Fine: on` が出ているか確認します |
+| Cornix の右手スペースで `Fine: on` にならない。メニューが `⚠️ Cornix: on (not connected)` になる | Cornix LP が BLE で接続されているか、`Input Monitoring` の許可があるか確認します。`uv run headmouse cornix-watch` を実行して右手スペースのセルが `row 7 col 5` と表示されるか確認し、違う場合は `cornix.fine_keys` をその値に書き換えて `Reload config` を実行します。`cornix.enabled` が true で `hold_ms` 以上押していることも確認します。許可や接続を直したあとは `Reload config` または再起動します |
+| `cornix-watch` に何も表示されない、`⚠️ Cornix unavailable: not connected` と出る | Cornix LP が BLE 接続されているか、ターミナルアプリに `Input Monitoring` の許可があるかを確認します。CornixShow などがデバイスを排他使用している場合は、そちらを終了してから再実行します |
 | 座り直したら中央の位置がずれた | 画面中央を見た状態で、範囲ごと合わせ直すなら `⌃⌥⌘C`（Simple calibration）、5 点の範囲を保ったまま中立だけ直すなら `⌃⌥⌘R`（Recenter）を押し、約 1 秒そのまま保ちます |
 | 顔が検出されず `No face (waiting)` のまま | 明るさ、カメラの向き、顔がフレームに入っているかを確認します |
 | 動きの向きが逆に感じる | 角度の定義とキャリブレーションの順番を確認します。実機で yaw の符号が想定と違う場合は報告してください |
@@ -425,6 +496,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 7. ポーズと顔なし・Quit: `⌃⌥⌘H` でポーズと再開ができること、カメラを手で覆って外したときに勝手にリセンターされず元の位置から続きで動くこと、Quit でカーソル制御とカメラが止まること、Cornix LP キーボードでのクリックが頭で動かしたカーソル位置で効くこと。
 8. マグネット吸着: アクセシビリティを許可したうえで、システム設定や Finder のボタンに頭をごくゆっくり向けると、ボタンの矩形から半径 10px 以内に入ったときだけ半分（`magnet.strength` 0.5）だけ寄ること。同じボタンの上を速く通り過ぎると寄らないこと。一度寄ったあとは少し動かしても留まり、矩形から 11.5px より離すと外れること。`⌃⌥⌘H` のポーズ中、キャリブレーション中、顔を隠しているあいだは寄らないこと。`⌃⌥⌘M` またはメニューの `Magnet snap` でオフにすると寄らなくなること。`magnet.strength` を 1.0 にすると従来の完全スナップ、0.0 にすると吸着しなくなることを確認する。Chrome のボタンやリンクでも試し、Unity やキャンバスの UI では寄らないことがあることを確認する。許可を外すとメニューが `⚠️ Magnet: on (no Accessibility permission)` になり、カーソルは頭の向きだけで動くこと。
 9. fine mode（hold-to-slow）: 画面中央付近を見ている状態で `⌃⌥⌘F`（Cornix LP からは `LCAG(KC_F)` または単一キー `F20`。mbp5 では `F18` / `F19` を使わない）を押しっぱなしにし、メニューの状態行が `Fine: on` になること。押している間に頭を動かすと、通常の 1/4（`fine_mode.gain` 0.25）の移動量でゆっくり動くこと。キーを離すと即座に通常の絶対位置の座標へ戻り、`Fine: off` になること。押している間はボタンに吸着しないこと。ポーズ中・キャリブレーション中・顔を隠しているあいだにキーを押しても状態が残らず、再開後にもう一度押すまで fine mode にならないこと。
+10. Cornix 右手スペースの fine mode: まず `uv run headmouse cornix-watch` を実行し、Cornix LP の右手スペースを押して `down: row 7 col 5  (in cornix.fine_keys)` と `up:   row 7 col 5` が出ることを確認する（違うセルならその `row` / `col` を `cornix.fine_keys` に書く）。次に通常の headmouse を起動し、右手スペースを押している間だけメニューが `Fine: on` になって頭の動きが 1/4 に縮み、Layer 2 と同時に fine mode になること。短く押して離したときは fine mode にならないこと。離すと即座に通常の絶対位置へ戻ること。`⌃⌥⌘F` と右手スペースを両方押した場合は両方離すまで fine mode が続くこと。ポーズ・キャリブレーション・顔を隠している間は解除され、顔を戻してキーを押し続けていても勝手に位置がずれないこと。Cornix LP の BLE を切ると `⚠️ Cornix: on (not connected)` になり、警告は一度だけで、頭のカーソル制御と `⌃⌥⌘F` はそのまま動くこと。
 
 気に入った値が見つかったら、設定ファイルに書くか、起動コマンドにオプションとして付けてください。
 
@@ -449,6 +521,7 @@ uv run ruff check .
 | `src/headmouse/runner.py` | カメラから制御までの 30 fps ループ |
 | `src/headmouse/cursor.py` | Quartz のカーソル操作と、テスト・`--dry-run` 用の仮想カーソル |
 | `src/headmouse/magnet.py` | 近くの押せる要素へのマグネット吸着（Accessibility のヒットテスト、`strength` による部分スナップ） |
+| `src/headmouse/cornix.py` | Cornix LP の Vial Raw HID スイッチマトリクス監視（`hidapi`、バックグラウンドポーリング、再接続） |
 | `src/headmouse/ipc.py` | `headmouse trigger` 用のローカル Unix ドメインソケット制御 |
 | `src/headmouse/app.py`, `hotkey.py`, `announcer.py` | メニューバー、設定可能なグローバルホットキー、音声案内 |
 

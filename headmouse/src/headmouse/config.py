@@ -11,6 +11,15 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from .cornix import (
+    DEFAULT_CORNIX_HOLD_MS,
+    DEFAULT_CORNIX_POLL_MS,
+    DEFAULT_FINE_KEYS,
+    MAX_MATRIX_COLS,
+    MAX_MATRIX_ROWS,
+    CornixCell,
+    CornixSettings,
+)
 from .hotkey import (
     DEFAULT_FINE_MODE_BINDING,
     DEFAULT_MAGNET_TOGGLE_BINDING,
@@ -43,6 +52,7 @@ from .mapping import (
 )
 
 MagnetConfig = MagnetSettings
+CornixConfig = CornixSettings
 
 log = logging.getLogger(__name__)
 
@@ -118,6 +128,7 @@ class Config:
     yaw_half_range: float = DEFAULT_YAW_HALF_RANGE
     pitch_half_range: float = DEFAULT_PITCH_HALF_RANGE
     magnet: MagnetConfig = field(default_factory=MagnetConfig)
+    cornix: CornixConfig = field(default_factory=CornixConfig)
     fine_mode: FineModeConfig = field(default_factory=FineModeConfig)
     hotkeys: HotkeyConfig = field(default_factory=HotkeyConfig)
     # Speak the calibration prompts ("left", "right", ...) with macOS `say`.
@@ -144,6 +155,14 @@ class Config:
                 "poll_ms": self.magnet.poll_ms,
                 "require_slow": self.magnet.require_slow,
                 "max_speed_px_per_s": self.magnet.max_speed_px_per_s,
+            },
+            "cornix": {
+                "enabled": self.cornix.enabled,
+                "poll_ms": self.cornix.poll_ms,
+                "hold_ms": self.cornix.hold_ms,
+                "fine_keys": [
+                    {"row": cell.row, "col": cell.col} for cell in self.cornix.fine_keys
+                ],
             },
             "fine_mode": {
                 "enabled": self.fine_mode.enabled,
@@ -276,6 +295,49 @@ def _fine_mode_from_dict(data: dict[str, Any]) -> FineModeConfig:
     return FineModeConfig(enabled=enabled, gain=gain)
 
 
+def _cornix_cell_from_dict(entry: Any, index: int) -> CornixCell:
+    if not isinstance(entry, dict):
+        raise ConfigError(f"'cornix.fine_keys[{index}]' must be an object, got {entry!r}")
+    row = entry.get("row")
+    col = entry.get("col")
+    if isinstance(row, bool) or not isinstance(row, int):
+        raise ConfigError(f"'cornix.fine_keys[{index}].row' must be an integer, got {row!r}")
+    if isinstance(col, bool) or not isinstance(col, int):
+        raise ConfigError(f"'cornix.fine_keys[{index}].col' must be an integer, got {col!r}")
+    if not 0 <= row < MAX_MATRIX_ROWS:
+        raise ConfigError(
+            f"'cornix.fine_keys[{index}].row' must be between 0 and {MAX_MATRIX_ROWS - 1}, "
+            f"got {row!r}"
+        )
+    if not 0 <= col < MAX_MATRIX_COLS:
+        raise ConfigError(
+            f"'cornix.fine_keys[{index}].col' must be between 0 and {MAX_MATRIX_COLS - 1}, "
+            f"got {col!r}"
+        )
+    return CornixCell(row=row, col=col)
+
+
+def _cornix_from_dict(data: dict[str, Any]) -> CornixConfig:
+    raw = _section(data, "cornix")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"'cornix.enabled' must be true or false, got {enabled!r}")
+    poll_ms = _number(raw, "poll_ms", DEFAULT_CORNIX_POLL_MS, positive=True)
+    hold_ms = _number(raw, "hold_ms", DEFAULT_CORNIX_HOLD_MS, positive=True)
+    if "fine_keys" not in raw:
+        fine_keys = DEFAULT_FINE_KEYS
+    else:
+        raw_keys = raw["fine_keys"]
+        if not isinstance(raw_keys, list):
+            raise ConfigError(f"'cornix.fine_keys' must be a list, got {raw_keys!r}")
+        if not raw_keys:
+            raise ConfigError("'cornix.fine_keys' must contain at least one cell")
+        fine_keys = tuple(
+            _cornix_cell_from_dict(entry, index) for index, entry in enumerate(raw_keys)
+        )
+    return CornixConfig(enabled=enabled, poll_ms=poll_ms, hold_ms=hold_ms, fine_keys=fine_keys)
+
+
 def config_from_dict(data: Any) -> Config:
     """Build a validated Config from parsed JSON. Missing keys take defaults."""
     if not isinstance(data, dict):
@@ -323,6 +385,7 @@ def config_from_dict(data: Any) -> Config:
 
     hotkeys = _hotkeys_from_dict(data)
     magnet = _magnet_from_dict(data)
+    cornix = _cornix_from_dict(data)
     fine_mode = _fine_mode_from_dict(data)
 
     return Config(
@@ -335,6 +398,7 @@ def config_from_dict(data: Any) -> Config:
         yaw_half_range=yaw_half,
         pitch_half_range=pitch_half,
         magnet=magnet,
+        cornix=cornix,
         fine_mode=fine_mode,
         hotkeys=hotkeys,
         voice_prompts=voice,
@@ -415,6 +479,49 @@ def save_calibration(calibration: Calibration, path: Path = CONFIG_PATH) -> None
     _atomic_write(path, json.dumps(data, indent=2) + "\n")
 
 
+def save_cornix_fine_keys(
+    fine_keys: tuple[CornixCell, ...],
+    path: Path = CONFIG_PATH,
+    *,
+    append: bool = False,
+) -> None:
+    """Store ``cornix.fine_keys`` while keeping the rest of the file as the user wrote it."""
+    if not fine_keys:
+        raise ConfigError("refusing to save an empty cornix.fine_keys list")
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ConfigError(f"{path}: top level is not an object; not overwriting it")
+    except FileNotFoundError:
+        data = Config().to_dict()
+        del data["calibration"]
+    except json.JSONDecodeError as e:
+        raise ConfigError(f"{path} is not valid JSON ({e}); not overwriting it") from e
+    raw_section = data.get("cornix")
+    if raw_section is None:
+        section: dict[str, Any] = {
+            "enabled": True,
+            "poll_ms": DEFAULT_CORNIX_POLL_MS,
+            "hold_ms": DEFAULT_CORNIX_HOLD_MS,
+        }
+    elif isinstance(raw_section, dict):
+        section = dict(raw_section)
+    else:
+        raise ConfigError(f"'cornix' must be an object, got {raw_section!r}")
+    existing: list[CornixCell] = []
+    if append:
+        existing = list(_cornix_from_dict(data).fine_keys)
+    merged = existing + [cell for cell in fine_keys if cell not in existing]
+    section["fine_keys"] = [{"row": cell.row, "col": cell.col} for cell in merged]
+    data["cornix"] = section
+    try:
+        config_from_dict(data)
+    except ConfigError as e:
+        raise ConfigError(f"refusing to save invalid config: {e}") from e
+    _atomic_write(path, json.dumps(data, indent=2) + "\n")
+
+
 def ensure_config_file(path: Path = CONFIG_PATH) -> None:
     """Create a default config file if none exists (so 'Open config' has something to open).
 
@@ -439,6 +546,7 @@ class Overrides:
     min_cutoff: float | None = None
     beta: float | None = None
     magnet_enabled: bool | None = None
+    cornix_enabled: bool | None = None
 
     def apply(self, config: Config) -> Config:
         updates: dict[str, Any] = {}
@@ -449,6 +557,8 @@ class Overrides:
         out = replace(config, **updates)
         if self.magnet_enabled is not None:
             out = replace(out, magnet=replace(out.magnet, enabled=self.magnet_enabled))
+        if self.cornix_enabled is not None:
+            out = replace(out, cornix=replace(out.cornix, enabled=self.cornix_enabled))
         if self.min_cutoff is not None or self.beta is not None:
             out = replace(
                 out,

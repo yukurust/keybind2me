@@ -7,6 +7,7 @@ import logging
 import signal
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from . import __version__
@@ -19,8 +20,15 @@ from .config import (
     ensure_config_file,
     load_config_state,
     save_calibration,
+    save_cornix_fine_keys,
 )
 from .controller import Controller
+from .cornix import (
+    CornixCell,
+    CornixMonitor,
+    CornixSettings,
+    pressed_cells_in_matrix,
+)
 from .cursor import QuartzCursor, ScreenRect, VirtualCursor, primary_display_rect
 from .ipc import CONTROL_SOCKET_PATH, TRIGGER_ACTIONS, ControlError, ControlServer, send_trigger
 from .magnet import MacOSAXProvider, NoopAXProvider
@@ -36,7 +44,10 @@ def build_parser() -> argparse.ArgumentParser:
         "Moves the cursor only; never clicks.",
         epilog=(
             "To trigger an action on a running headmouse instance from the command line:\n"
-            f"  headmouse trigger {{{','.join(TRIGGER_ACTIONS)}}}"
+            f"  headmouse trigger {{{','.join(TRIGGER_ACTIONS)}}}\n"
+            "To inspect the Cornix LP key matrix without the camera or cursor control:\n"
+            "  headmouse cornix-watch\n"
+            "  headmouse cornix-learn"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -60,6 +71,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-magnet",
         action="store_true",
         help="disable AX magnetic snap to actionable UI elements",
+    )
+    p.add_argument(
+        "--no-cornix",
+        action="store_true",
+        help="disable Cornix LP raw HID monitoring (Cornix space fine mode)",
     )
     p.add_argument(
         "--dry-run",
@@ -119,6 +135,36 @@ def build_trigger_parser() -> argparse.ArgumentParser:
     return p
 
 
+def build_cornix_watch_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="headmouse cornix-watch",
+        description="Watch the Cornix LP raw HID switch matrix and print pressed row/col cells. "
+        "Does not use the camera or move the cursor.",
+    )
+    p.add_argument("--config", type=Path, default=CONFIG_PATH, help=f"config file ({CONFIG_PATH})")
+    p.add_argument(
+        "--poll-ms",
+        type=float,
+        default=None,
+        help="override the polling interval in milliseconds",
+    )
+    return p
+
+
+def build_cornix_learn_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="headmouse cornix-learn",
+        description="Wait for the next pressed Cornix LP cell and save it to cornix.fine_keys.",
+    )
+    p.add_argument("--config", type=Path, default=CONFIG_PATH, help=f"config file ({CONFIG_PATH})")
+    p.add_argument(
+        "--add",
+        action="store_true",
+        help="append the detected cell to the existing cornix.fine_keys instead of replacing it",
+    )
+    return p
+
+
 def overrides_from_args(args: argparse.Namespace) -> Overrides:
     return Overrides(
         camera_index=args.camera_index,
@@ -128,6 +174,7 @@ def overrides_from_args(args: argparse.Namespace) -> Overrides:
         min_cutoff=args.min_cutoff,
         beta=args.beta,
         magnet_enabled=False if args.no_magnet else None,
+        cornix_enabled=False if args.no_cornix else None,
     )
 
 
@@ -191,10 +238,129 @@ def _run_trigger(argv: list[str]) -> int:
     return 0
 
 
+def _format_cells(cells: tuple[CornixCell, ...] | list[CornixCell]) -> str:
+    return ", ".join(cell.label() for cell in cells) if cells else "none"
+
+
+def _load_cornix_settings(path: Path, *, poll_ms: float | None = None) -> CornixSettings:
+    config, _ = load_config_state(path)
+    settings = replace(config.cornix, enabled=True)
+    if poll_ms is not None:
+        if not poll_ms > 0:
+            raise ConfigError(f"--poll-ms must be > 0, got {poll_ms!r}")
+        settings = replace(settings, poll_ms=float(poll_ms))
+    return settings
+
+
+def _run_cornix_watch(argv: list[str]) -> int:
+    args = build_cornix_watch_parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        datefmt="%H:%M:%S",
+    )
+    try:
+        settings = _load_cornix_settings(args.config, poll_ms=args.poll_ms)
+    except ConfigError as e:
+        print(f"headmouse: config error: {e}", file=sys.stderr)
+        return 2
+    monitor = CornixMonitor(settings)
+    monitor.start()
+    print(
+        f"Watching Cornix LP raw HID (poll {settings.poll_ms:g} ms). "
+        "Does not use the camera or move the cursor."
+    )
+    print(f"fine_keys: {_format_cells(settings.fine_keys)}")
+    print("Press keys to see their row / col; Ctrl-C to quit.")
+    last_cells: tuple[CornixCell, ...] | None = None
+    last_warning: str | None = None
+    try:
+        while True:
+            warning = monitor.warning
+            if warning != last_warning:
+                if warning:
+                    print(f"⚠️  Cornix unavailable: {warning} (retrying)", flush=True)
+                elif last_warning is not None:
+                    print("Cornix connected.", flush=True)
+                last_warning = warning
+            matrix = monitor.matrix
+            cells = pressed_cells_in_matrix(matrix) if matrix is not None else ()
+            if cells != last_cells:
+                if last_cells is None:
+                    if cells:
+                        print(f"pressed: {_format_cells(cells)}", flush=True)
+                else:
+                    added = tuple(c for c in cells if c not in last_cells)
+                    removed = tuple(c for c in last_cells if c not in cells)
+                    if added:
+                        line = f"down: {_format_cells(added)}"
+                        if any(c in settings.fine_keys for c in added):
+                            line += "  (in cornix.fine_keys)"
+                        print(line, flush=True)
+                    if removed:
+                        print(f"up:   {_format_cells(removed)}", flush=True)
+                    print(f"pressed: {_format_cells(cells)}", flush=True)
+                last_cells = cells
+            time.sleep(0.02)
+    except KeyboardInterrupt:
+        print()
+        return 0
+    finally:
+        monitor.close()
+
+
+def _run_cornix_learn(argv: list[str]) -> int:
+    args = build_cornix_learn_parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        datefmt="%H:%M:%S",
+    )
+    try:
+        settings = _load_cornix_settings(args.config)
+    except ConfigError as e:
+        print(f"headmouse: config error: {e}", file=sys.stderr)
+        return 2
+    monitor = CornixMonitor(settings)
+    monitor.start()
+    print(
+        "Waiting for the next Cornix LP key press to learn its fine_keys cell "
+        "(Ctrl-C to cancel)…"
+    )
+    try:
+        # Wait until the device has answered at least once.
+        while monitor.matrix is None:
+            time.sleep(0.02)
+        cell: CornixCell | None = None
+        while cell is None:
+            cells = pressed_cells_in_matrix(monitor.matrix or b"")
+            if cells:
+                cell = cells[0]
+                break
+            time.sleep(0.02)
+        print(f"Detected: {cell.label()}")
+        try:
+            save_cornix_fine_keys((cell,), args.config, append=args.add)
+        except ConfigError as e:
+            print(f"headmouse: could not save config: {e}", file=sys.stderr)
+            return 2
+        print(f"Saved cornix.fine_keys in {args.config}")
+        return 0
+    except KeyboardInterrupt:
+        print("\nCancelled.")
+        return 0
+    finally:
+        monitor.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if raw_argv and raw_argv[0] == "trigger":
         return _run_trigger(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "cornix-watch":
+        return _run_cornix_watch(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "cornix-learn":
+        return _run_cornix_learn(raw_argv[1:])
 
     args = build_parser().parse_args(raw_argv)
     logging.basicConfig(
@@ -242,6 +408,7 @@ def main(argv: list[str] | None = None) -> int:
         simple_calibrate=args.simple_calibrate,
         auto_recenter=args.auto_recenter,
         ax_provider=ax_provider,
+        cornix_monitor=CornixMonitor(config.cornix),
     )
     log_interval = args.log_interval if (args.dry_run or args.verbose) else None
     loop = TrackingLoop(controller, config.camera_index, log_interval=log_interval)

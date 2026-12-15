@@ -39,7 +39,7 @@ class Announcer:
             return None
 
     def handle(self, kind: str, **info: object) -> None:
-        """Event callback for the controller (calibration_* events)."""
+        """Event callback for the controller (calibration_* and recenter_* events)."""
         if kind == "calibration_step":
             step = info["step"]
             log.info("calibration %s/%s: %s", int(info["index"]) + 1, info["total"], step.prompt)
@@ -55,4 +55,19 @@ class Announcer:
             self._speak("again")
         elif kind == "calibration_done":
             log.info("calibration done")
+            self._sound("Glass")
+        elif kind == "recenter_waiting":
+            log.info("auto-recenter: waiting for stable face")
+        elif kind == "recenter_cue":
+            log.info("auto-recenter: %s (%.1fs)", info.get("prompt"), info.get("hold_seconds", 1.5))
+            self._sound("Tink")
+            self._speak(str(info.get("voice", "center")))
+        elif kind == "recenter_start":
+            log.info("recentering: %s (%.1fs)", info.get("prompt"), info.get("hold_seconds", 1.0))
+            self._sound("Tink")
+        elif kind == "recenter_retry":
+            log.warning("recenter repeated: %s", info.get("reason"))
+            self._sound("Basso")
+        elif kind == "recenter_done":
+            log.info("recenter done")
             self._sound("Glass")

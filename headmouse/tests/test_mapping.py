@@ -3,6 +3,8 @@ import math
 import pytest
 
 from headmouse.mapping import (
+    DEFAULT_PITCH_HALF_RANGE,
+    DEFAULT_YAW_HALF_RANGE,
     Calibration,
     Mapper,
     apply_curve,
@@ -140,3 +142,30 @@ def test_invalid_calibration_and_params_rejected():
         Mapper(CAL, curve=-1)
     assert not Calibration(yaw_max=math.nan).is_valid()
     assert Calibration().is_valid()
+
+
+def test_default_half_ranges_are_about_20_and_12_degrees():
+    cal = Calibration()
+    assert cal.yaw_max == DEFAULT_YAW_HALF_RANGE == -cal.yaw_min
+    assert cal.pitch_max == DEFAULT_PITCH_HALF_RANGE == -cal.pitch_min
+    assert math.degrees(DEFAULT_YAW_HALF_RANGE) == pytest.approx(20.0, abs=0.5)
+    assert math.degrees(DEFAULT_PITCH_HALF_RANGE) == pytest.approx(12.0, abs=0.5)
+
+
+def test_with_center_updates_neutral_and_preserves_asymmetric_ranges():
+    # CAL has left=0.4, right=0.2, down=0.1, up=0.3 around (0, 0).
+    # Shift neutral far past the old yaw_max=0.2 (simulating a big chair/camera shift).
+    shifted = CAL.with_center(0.5, -0.25)
+    assert shifted.is_valid()
+    assert (shifted.yaw_center, shifted.pitch_center) == pytest.approx((0.5, -0.25))
+    assert shifted.yaw_center - shifted.yaw_min == pytest.approx(0.4)
+    assert shifted.yaw_max - shifted.yaw_center == pytest.approx(0.2)
+    assert shifted.pitch_center - shifted.pitch_min == pytest.approx(0.1)
+    assert shifted.pitch_max - shifted.pitch_center == pytest.approx(0.3)
+
+    m = Mapper(shifted)
+    assert screen(m, 0.5, -0.25) == pytest.approx(((W - 1) / 2, (H - 1) / 2))
+    assert screen(m, 0.5 - 0.4, -0.25)[0] == pytest.approx(0.0)
+    assert screen(m, 0.5 + 0.2, -0.25)[0] == pytest.approx(W - 1)
+    assert screen(m, 0.5, -0.25 + 0.3)[1] == pytest.approx(0.0)
+    assert screen(m, 0.5, -0.25 - 0.1)[1] == pytest.approx(H - 1)

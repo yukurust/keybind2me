@@ -66,7 +66,18 @@ def fast_session(cb):
 
 @pytest.fixture
 def make():
-    def _make(config=None, *, saved=None, events=None, use_saved=False, cursor=None):
+    def _make(
+        config=None,
+        *,
+        saved=None,
+        events=None,
+        has_saved=False,
+        calibrate=False,
+        auto_recenter=False,
+        use_saved=None,
+        cursor=None,
+        **kwargs,
+    ):
         cursor = cursor or VirtualCursor(SCREEN)
         ctrl = Controller(
             config or Config(),
@@ -75,8 +86,12 @@ def make():
             if events is not None
             else None,
             save_calibration=saved.append if saved is not None else None,
+            has_saved_calibration=has_saved,
+            calibrate=calibrate,
+            auto_recenter=auto_recenter,
             use_saved_calibration=use_saved,
             calibration_factory=fast_session,
+            **kwargs,
         )
         return ctrl, cursor, Sim(ctrl, cursor)
 

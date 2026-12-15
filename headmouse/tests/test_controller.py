@@ -7,7 +7,12 @@ from conftest import DT, EXPECTED, SCREEN, TARGETS
 from headmouse.config import Config, OneEuroConfig
 from headmouse.controller import FACE_LOST_TIMEOUT, State
 from headmouse.cursor import VirtualCursor
-from headmouse.mapping import Calibration, Mapper
+from headmouse.mapping import (
+    DEFAULT_PITCH_HALF_RANGE,
+    DEFAULT_YAW_HALF_RANGE,
+    Calibration,
+    Mapper,
+)
 from headmouse.pose import Pose
 
 W, H = SCREEN.width, SCREEN.height
@@ -15,16 +20,85 @@ CX, CY = (W - 1) / 2, (H - 1) / 2
 
 
 def calibrated(make, config=None, **kw):
-    ctrl, cursor, sim = make(config, **kw)
+    ctrl, cursor, sim = make(config, calibrate=True, **kw)
     sim.calibrate()
     assert ctrl.state == State.RUNNING
     return ctrl, cursor, sim
 
 
-# --- start-up
+# --- start-up: saved calibration, default range + initial neutral, --calibrate, --auto-recenter
+def test_default_startup_with_saved_calibration_skips_5point_and_tracks_immediately(make):
+    events = []
+    saved = []
+    cal = Calibration(0.05, -0.02, -0.30, 0.45, -0.25, 0.18)
+    ctrl, cursor, sim = make(Config(calibration=cal), has_saved=True, events=events, saved=saved)
+    assert ctrl.state == State.RUNNING
+    assert ctrl.calibration_status == "Calibration: saved"
+    assert not any(k.startswith(("calibration_", "recenter_")) for k, _ in events)
+    assert saved == []  # loading saved calibration does not rewrite the file
+
+    sim.hold(0.05, -0.02, 0.2)
+    assert cursor.position() == pytest.approx((CX, CY), abs=1.0)
+    sim.hold(0.45, -0.02, 2.0)
+    assert cursor.position()[0] == pytest.approx(W - 1, abs=1.0)
+
+
+def test_default_startup_without_saved_calibration_uses_default_range_and_first_stable_neutral(
+    make,
+):
+    events = []
+    saved = []
+    ctrl, cursor, sim = make(has_saved=False, events=events, saved=saved)
+    assert ctrl.state == State.RUNNING
+    assert ctrl.calibration_status == "Calibration: default"
+    assert ctrl.status == "Waiting for stable face…"
+
+    # Missing face and moving head do not adopt neutral or move the cursor.
+    sim.no_face(0.3)
+    for i in range(10):
+        sim.frame(Pose(-0.25 + 0.05 * i, 0.0))
+    assert cursor.moves == []
+
+    # First stable pose at (0.18, -0.07) is silently adopted as neutral with default half-ranges.
+    neutral_yaw, neutral_pitch = 0.18, -0.07
+    sim.hold(neutral_yaw, neutral_pitch, 0.8)
+    assert ctrl.state == State.RUNNING
+    assert ctrl.status == "Running"
+    assert ctrl.calibration_status == "Calibration: default"
+    assert not any(k.startswith(("calibration_", "recenter_")) for k, _ in events)
+    assert saved == []  # unprompted initial neutral stays in-memory until an explicit recenter
+    assert cursor.position() == pytest.approx((CX, CY), abs=1.0)
+
+    cal = ctrl.config.calibration
+    assert (cal.yaw_center, cal.pitch_center) == pytest.approx((neutral_yaw, neutral_pitch))
+    assert cal.yaw_center - cal.yaw_min == pytest.approx(DEFAULT_YAW_HALF_RANGE)
+    assert cal.yaw_max - cal.yaw_center == pytest.approx(DEFAULT_YAW_HALF_RANGE)
+    assert cal.pitch_center - cal.pitch_min == pytest.approx(DEFAULT_PITCH_HALF_RANGE)
+    assert cal.pitch_max - cal.pitch_center == pytest.approx(DEFAULT_PITCH_HALF_RANGE)
+
+    # Turning by the default half-ranges reaches the screen edges.
+    sim.hold(neutral_yaw + DEFAULT_YAW_HALF_RANGE, neutral_pitch, 2.0)
+    assert cursor.position()[0] == pytest.approx(W - 1, abs=1.0)
+    sim.hold(neutral_yaw, neutral_pitch + DEFAULT_PITCH_HALF_RANGE, 2.0)
+    assert cursor.position()[1] == pytest.approx(0.0, abs=1.0)
+
+
+def test_pause_and_resume_before_initial_neutral_is_captured(make):
+    ctrl, cursor, sim = make(has_saved=False)
+    sim.no_face(0.2)
+    ctrl.request_toggle_pause()
+    sim.frame(Pose(0.1, 0.0))
+    assert ctrl.state == State.PAUSED and cursor.moves == []
+    ctrl.request_toggle_pause()
+    sim.frame(Pose(0.1, 0.0))
+    assert ctrl.state == State.RUNNING and cursor.moves == []  # still waiting for stability
+    sim.hold(0.1, 0.0, 0.7)
+    assert cursor.position() == pytest.approx((CX, CY), abs=1.0)
+
+
 def test_cursor_does_not_move_until_calibration_is_finished(make):
     saved = []
-    ctrl, cursor, sim = make(saved=saved)
+    ctrl, cursor, sim = make(saved=saved, calibrate=True)
     assert ctrl.state == State.CALIBRATING
     while ctrl.state == State.CALIBRATING:
         assert cursor.moves == []
@@ -34,10 +108,22 @@ def test_cursor_does_not_move_until_calibration_is_finished(make):
     assert cursor.moves == []  # finishing calibration itself does not move it either
     assert saved == [ctrl.config.calibration]
     assert ctrl.config.calibration.yaw_max == pytest.approx(EXPECTED.yaw_max)
+    assert ctrl.calibration_status == "Calibration: saved"
+
+
+def test_explicit_calibrate_runs_5point_even_when_saved_calibration_exists(make):
+    saved = []
+    old = Calibration(0.0, 0.0, -0.2, 0.2, -0.1, 0.1)
+    ctrl, cursor, sim = make(Config(calibration=old), has_saved=True, calibrate=True, saved=saved)
+    assert ctrl.state == State.CALIBRATING
+    sim.calibrate()
+    assert ctrl.state == State.RUNNING
+    assert len(saved) == 1
+    assert ctrl.config.calibration.yaw_max == pytest.approx(EXPECTED.yaw_max)
 
 
 def test_nothing_moves_during_calibration_even_with_face_and_pause_ignored(make):
-    ctrl, cursor, sim = make()
+    ctrl, cursor, sim = make(calibrate=True)
     sim.hold(0.0, 0.0, 0.5)
     ctrl.request_pause()
     ctrl.request_toggle_pause()
@@ -45,12 +131,161 @@ def test_nothing_moves_during_calibration_even_with_face_and_pause_ignored(make)
     assert ctrl.state == State.CALIBRATING and cursor.moves == []
 
 
-def test_use_saved_calibration_starts_running(make):
+def test_use_saved_calibration_compat_alias_starts_running(make):
     cal = Calibration(0.0, 0.0, -0.3, 0.3, -0.2, 0.2)
     ctrl, cursor, sim = make(Config(calibration=cal), use_saved=True)
     assert ctrl.state == State.RUNNING
     sim.hold(0.0, 0.0, 0.2)
     assert cursor.position() == pytest.approx((CX, CY), abs=1.0)
+
+
+# --- manual recenter & --auto-recenter
+def test_manual_recenter_updates_only_neutral_preserves_range_and_saves(make):
+    saved = []
+    events = []
+    # Asymmetric saved calibration: left=0.35, right=0.40, down=0.23, up=0.20 around (0.05, -0.02)
+    initial = Calibration(
+        yaw_center=0.05,
+        pitch_center=-0.02,
+        yaw_min=-0.30,
+        yaw_max=0.45,
+        pitch_min=-0.25,
+        pitch_max=0.18,
+    )
+    cfg = Config(
+        gain_x=1.4,
+        gain_y=0.9,
+        curve=1.3,
+        one_euro=OneEuroConfig(min_cutoff=1.2, beta=5.0),
+        calibration=initial,
+    )
+    ctrl, cursor, sim = make(
+        cfg,
+        has_saved=True,
+        saved=saved,
+        events=events,
+        time_formatter=lambda: "19:55:00",
+    )
+    sim.hold(0.05, -0.02, 0.5)
+
+    # Also introduce a resume offset first to confirm recenter clears it cleanly.
+    ctrl.request_pause()
+    sim.frame(Pose(0.05, -0.02))
+    cursor.set_position(100.0, 100.0)
+    ctrl.request_resume()
+    sim.frame(Pose(0.05, -0.02))
+
+    # User shifts chair/camera so screen center is now at (0.50, 0.15) -- past old yaw_max!
+    ctrl.request_recenter()
+    n_moves = len(cursor.moves)
+    sim.hold(0.50, 0.15, 0.4)
+    assert ctrl.state == State.RECENTERING
+    assert len(cursor.moves) == n_moves  # cursor halted while sampling
+    ctrl.request_pause()  # pause ignored while recentering
+    ctrl.request_toggle_pause()
+
+    sim.hold(0.50, 0.15, 0.8)  # total 1.2 s > 1.0 s recenter hold
+    assert ctrl.state == State.RUNNING
+    assert ctrl.calibration_status == "Calibration: last recenter 19:55:00"
+    assert any(k == "recenter_start" for k, _ in events)
+    assert any(k == "recenter_done" for k, _ in events)
+
+    cal = ctrl.config.calibration
+    assert (cal.yaw_center, cal.pitch_center) == pytest.approx((0.50, 0.15))
+    assert cal.yaw_center - cal.yaw_min == pytest.approx(0.35)
+    assert cal.yaw_max - cal.yaw_center == pytest.approx(0.40)
+    assert cal.pitch_center - cal.pitch_min == pytest.approx(0.23)
+    assert cal.pitch_max - cal.pitch_center == pytest.approx(0.20)
+    assert saved == [cal]
+
+    # gain, curve and One Euro parameters are untouched.
+    assert (ctrl.mapper.gain_x, ctrl.mapper.gain_y, ctrl.mapper.curve) == (1.4, 0.9, 1.3)
+    assert (ctrl._fx.min_cutoff, ctrl._fx.beta) == (1.2, 5.0)
+
+    # Looking at the new neutral puts the cursor at the screen center; asymmetric edges still map.
+    sim.hold(0.50, 0.15, 1.0)
+    assert cursor.position() == pytest.approx((CX, CY), abs=1.0)
+    sim.hold(0.50 + 0.40 / 1.4, 0.15, 2.0)
+    assert cursor.position()[0] == pytest.approx(W - 1, abs=1.0)
+
+
+def test_auto_recenter_waits_for_stable_face_cues_1_5s_and_saves(make):
+    saved = []
+    events = []
+    cal = Calibration(0.0, 0.0, -0.30, 0.40, -0.18, 0.22)
+    ctrl, cursor, sim = make(
+        Config(calibration=cal),
+        has_saved=True,
+        auto_recenter=True,
+        saved=saved,
+        events=events,
+        time_formatter=lambda: "20:00:00",
+    )
+    assert ctrl.state == State.RECENTERING
+
+    # 1. No face + moving head: no "center" cue yet, cursor never touched.
+    sim.no_face(0.7)
+    for i in range(12):
+        sim.frame(Pose(-0.3 + 0.05 * i, 0.0))
+    assert not any(k == "recenter_cue" for k, _ in events)
+    assert cursor.moves == []
+
+    # 2. Face stabilizes at (0.20, -0.05) -> triggers the 1.5 s "center" cue.
+    while not any(k == "recenter_cue" for k, _ in events):
+        sim.frame(Pose(0.20, -0.05))
+        assert sim.t < 110.0
+    assert ctrl.status == "Auto-recenter: Look at the CENTER of the screen"
+    cue_events = [info for k, info in events if k == "recenter_cue"]
+    assert len(cue_events) == 1 and cue_events[0]["voice"] == "center"
+
+    # 3. User looks at center (-0.08, 0.03) during the 1.5 s window.
+    # At 1.2 s it must still be sampling (not finished early).
+    sim.hold(-0.08, 0.03, 1.2)
+    assert ctrl.state == State.RECENTERING and cursor.moves == []
+    sim.hold(-0.08, 0.03, 0.4)  # total 1.6 s >= 1.5 s
+    assert ctrl.state == State.RUNNING
+    assert ctrl.calibration_status == "Calibration: last recenter 20:00:00"
+    assert len(saved) == 1
+    assert (saved[0].yaw_center, saved[0].pitch_center) == pytest.approx((-0.08, 0.03))
+    # Preserved the saved asymmetric ranges (-0.30 / +0.40, -0.18 / +0.22).
+    assert saved[0].yaw_center - saved[0].yaw_min == pytest.approx(0.30)
+    assert saved[0].yaw_max - saved[0].yaw_center == pytest.approx(0.40)
+
+    sim.hold(-0.08, 0.03, 0.5)
+    assert cursor.position() == pytest.approx((CX, CY), abs=1.0)
+
+
+@pytest.mark.parametrize("auto_recenter", [False, True])
+def test_face_return_and_large_pose_jumps_never_auto_recenter(make, auto_recenter):
+    saved = []
+    events = []
+    ctrl, cursor, sim = make(
+        has_saved=False,
+        auto_recenter=auto_recenter,
+        saved=saved,
+        events=events,
+    )
+    # Complete initial startup (either silent first stable neutral or --auto-recenter).
+    sim.hold(0.05, -0.02, 2.5)
+    assert ctrl.state == State.RUNNING
+    cal_after_startup = ctrl.config.calibration
+    saved_after_startup = list(saved)
+    events.clear()
+
+    # Lose face long enough to enter FACE_LOST, then return pointing far away and hold steady.
+    sim.no_face(FACE_LOST_TIMEOUT + 1.0)
+    assert ctrl.state == State.FACE_LOST
+    sim.hold(-0.28, 0.16, 2.5)
+    assert ctrl.state == State.RUNNING
+    assert ctrl.config.calibration == cal_after_startup
+    assert saved == saved_after_startup
+    assert not any(k.startswith("recenter_") for k, _ in events)
+
+    # Abruptly turn head to another extreme and hold steady -> still no auto-recenter.
+    sim.hold(0.35, -0.18, 2.5)
+    assert ctrl.config.calibration == cal_after_startup
+    assert saved == saved_after_startup
+    assert not any(k.startswith("recenter_") for k, _ in events)
 
 
 # --- mapping
@@ -279,7 +514,7 @@ def test_reload_changes_gain_and_filter_live(make):
 
 
 def test_reload_during_calibration_keeps_the_running_calibration_session(make):
-    ctrl, cursor, sim = make()
+    ctrl, cursor, sim = make(calibrate=True)
     sim.hold(0.0, 0.0, 0.1)
     ctrl.request_reload(Config(gain_x=2.0))
     sim.calibrate()
@@ -287,12 +522,24 @@ def test_reload_during_calibration_keeps_the_running_calibration_session(make):
     assert ctrl.config.calibration.yaw_max == pytest.approx(EXPECTED.yaw_max)
 
 
+def test_reload_without_saved_calibration_keeps_detected_initial_neutral(make):
+    ctrl, cursor, sim = make(has_saved=False)
+    sim.hold(0.15, -0.05, 0.8)
+    detected = ctrl.config.calibration
+    assert detected.yaw_center == pytest.approx(0.15)
+    ctrl.request_reload(Config(gain_x=2.5), has_saved_calibration=False)
+    sim.frame(Pose(0.15, -0.05))
+    assert ctrl.mapper.gain_x == 2.5
+    assert ctrl.config.calibration == detected
+    assert ctrl.calibration_status == "Calibration: default"
+
+
 def test_failing_save_does_not_break_the_app(make):
     def boom(cal):
         raise OSError("disk full")
 
     events = []
-    ctrl, cursor, sim = make(events=events)
+    ctrl, cursor, sim = make(events=events, calibrate=True)
     ctrl._save_calibration = boom
     sim.calibrate()
     assert ctrl.state == State.RUNNING
@@ -300,7 +547,7 @@ def test_failing_save_does_not_break_the_app(make):
 
 
 def test_status_text_reflects_state(make):
-    ctrl, cursor, sim = make()
+    ctrl, cursor, sim = make(calibrate=True)
     sim.frame(None)
     assert ctrl.status.startswith("Calibrating")
     sim.calibrate()
@@ -308,6 +555,9 @@ def test_status_text_reflects_state(make):
     ctrl.request_pause()
     sim.frame(None)
     assert ctrl.status == "Paused"
+    ctrl.request_recenter()
+    sim.frame(Pose(0.0, 0.0))
+    assert ctrl.status.startswith("Recentering")
 
 
 # --- safety

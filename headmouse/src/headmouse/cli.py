@@ -17,11 +17,12 @@ from .config import (
     ConfigError,
     Overrides,
     ensure_config_file,
-    load_config,
+    load_config_state,
     save_calibration,
 )
 from .controller import Controller
 from .cursor import QuartzCursor, ScreenRect, VirtualCursor, primary_display_rect
+from .hotkey import HOTKEY_LABEL, RECENTER_HOTKEY_LABEL
 from .runner import TrackingLoop
 
 log = logging.getLogger("headmouse")
@@ -47,13 +48,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run",
         action="store_true",
         help="log yaw/pitch and the mapped point, never move the cursor (no menu bar, "
-        "no Accessibility permission needed). Uses the saved calibration unless --calibrate.",
+        "no Accessibility permission needed)",
     )
-    p.add_argument("--calibrate", action="store_true", help="with --dry-run: run calibration first")
-    p.add_argument(
+    cal_group = p.add_mutually_exclusive_group()
+    cal_group.add_argument(
+        "--calibrate",
+        action="store_true",
+        help="run the 5-point calibration flow on startup",
+    )
+    cal_group.add_argument(
+        "--auto-recenter",
+        action="store_true",
+        help="on startup, wait for a stable face, prompt 'center' for 1.5s, and capture neutral",
+    )
+    cal_group.add_argument(
         "--use-saved-calibration",
         action="store_true",
-        help="skip the startup calibration and use the one in the config file",
+        help="skip startup 5-point calibration (default behavior; kept for compatibility)",
     )
     p.add_argument(
         "--no-menubar",
@@ -83,10 +94,36 @@ def overrides_from_args(args: argparse.Namespace) -> Overrides:
 
 
 def _make_loader(path: Path, overrides: Overrides):
-    def load() -> Config:
-        return overrides.apply(load_config(path))
+    def load() -> tuple[Config, bool]:
+        cfg, has_saved = load_config_state(path)
+        return overrides.apply(cfg), has_saved
 
     return load
+
+
+def _startup_message(args: argparse.Namespace, has_saved: bool) -> str:
+    if args.calibrate:
+        return (
+            "headmouse is running in the menu bar (HM). 5-point calibration starts now: "
+            "follow the spoken prompts (center, left, right, up, down)."
+        )
+    if args.auto_recenter:
+        return (
+            "headmouse is running in the menu bar (HM). Auto-recenter will prompt 'center' "
+            f"(1.5s) once your face is stable. ({RECENTER_HOTKEY_LABEL} recenter, "
+            f"{HOTKEY_LABEL} pause)"
+        )
+    if has_saved:
+        return (
+            "headmouse is running in the menu bar (HM) using saved calibration. "
+            f"Look at center and press {RECENTER_HOTKEY_LABEL} to recenter, "
+            f"{HOTKEY_LABEL} to pause."
+        )
+    return (
+        "headmouse is running in the menu bar (HM) with default range (neutral set from first "
+        f"stable face). Look at center and press {RECENTER_HOTKEY_LABEL} to recenter, "
+        f"{HOTKEY_LABEL} to pause."
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -96,14 +133,11 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(message)s",
         datefmt="%H:%M:%S",
     )
-    if args.calibrate and not args.dry_run:
-        print("--calibrate only makes sense with --dry-run (a normal run always calibrates)")
-        return 2
 
     overrides = overrides_from_args(args)
     load = _make_loader(args.config, overrides)
     try:
-        config = load()
+        config, has_saved = load()
         if not args.dry_run:
             ensure_config_file(args.config)
     except ConfigError as e:
@@ -127,13 +161,14 @@ def main(argv: list[str] | None = None) -> int:
     def on_event(kind: str, **info: object) -> None:
         announcer.handle(kind, **info)
 
-    use_saved = args.use_saved_calibration or (args.dry_run and not args.calibrate)
     controller = Controller(
         config,
         cursor,
         on_event=on_event,
         save_calibration=lambda cal: save_calibration(cal, args.config),
-        use_saved_calibration=use_saved,
+        has_saved_calibration=has_saved,
+        calibrate=args.calibrate,
+        auto_recenter=args.auto_recenter,
     )
     log_interval = args.log_interval if (args.dry_run or args.verbose) else None
     loop = TrackingLoop(controller, config.camera_index, log_interval=log_interval)
@@ -145,10 +180,7 @@ def main(argv: list[str] | None = None) -> int:
 
     app = HeadMouseApp(controller, loop, args.config, load)
     loop.on_event = app.on_loop_event
-    print(
-        "headmouse is running in the menu bar (HM). Calibration starts now: follow the spoken "
-        "prompts (center, left, right, up, down)."
-    )
+    print(_startup_message(args, has_saved))
     loop.start()
     try:
         app.run()

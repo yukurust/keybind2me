@@ -5,11 +5,12 @@ import numpy as np
 import pytest
 
 from conftest import SCREEN, TARGETS, fast_session
-from headmouse import runner
+from headmouse import cli, runner
 from headmouse.cli import build_parser, overrides_from_args
-from headmouse.config import Config
+from headmouse.config import Config, has_saved_calibration, save_calibration
 from headmouse.controller import Controller, State
 from headmouse.cursor import VirtualCursor
+from headmouse.mapping import Calibration
 from headmouse.pose import Pose
 from headmouse.runner import TrackingLoop, format_result
 
@@ -58,7 +59,9 @@ def fast_clock(monkeypatch):
 
 def test_loop_end_to_end_with_synthetic_frames_and_clean_shutdown():
     cursor = VirtualCursor(SCREEN)
-    ctrl = Controller(Config(), cursor, calibration_factory=lambda cb: fast_session(cb))
+    ctrl = Controller(
+        Config(), cursor, calibrate=True, calibration_factory=lambda cb: fast_session(cb)
+    )
     est = ScriptedEstimator(ctrl, after=TARGETS["right"])
     loop = TrackingLoop(ctrl, 3, estimator_factory=lambda: est)
     loop.start()
@@ -160,3 +163,109 @@ def test_cli_overrides():
     o = overrides_from_args(args)
     assert (o.gain_x, o.gain_y, o.curve, o.camera_index) == (2, 0.5, 1.5, 1)
     assert overrides_from_args(build_parser().parse_args([])).gain_x is None
+
+
+def test_cli_calibration_mode_flags():
+    p = build_parser()
+    default = p.parse_args([])
+    assert not default.calibrate and not default.auto_recenter and not default.use_saved_calibration
+
+    assert p.parse_args(["--calibrate"]).calibrate
+    assert p.parse_args(["--auto-recenter"]).auto_recenter
+    assert p.parse_args(["--use-saved-calibration"]).use_saved_calibration
+
+    with pytest.raises(SystemExit):
+        p.parse_args(["--calibrate", "--auto-recenter"])
+
+
+def test_cli_main_startup_modes(tmp_path, monkeypatch):
+    created = []
+
+    def fake_run_console(loop, controller, args):
+        created.append(controller)
+        return 0
+
+    monkeypatch.setattr(cli, "_run_console", fake_run_console)
+    monkeypatch.setattr(cli, "QuartzCursor", lambda: VirtualCursor(SCREEN))
+
+    cfg_path = tmp_path / "config.json"
+
+    # 1. Default run without saved calibration: creates config without calibration, awaits neutral.
+    assert cli.main(["--no-menubar", "--config", str(cfg_path)]) == 0
+    assert cfg_path.exists() and not has_saved_calibration(cfg_path)
+    assert created[-1].state == State.RUNNING
+    assert created[-1].calibration_status == "Calibration: default"
+    assert not created[-1].cursor_enabled  # waiting for first stable face
+
+    # 2. Save a calibration, then default run loads it immediately with cursor enabled.
+    cal = Calibration(0.04, -0.01, -0.32, 0.38, -0.20, 0.22)
+    save_calibration(cal, cfg_path)
+    assert cli.main(["--no-menubar", "--config", str(cfg_path)]) == 0
+    assert created[-1].state == State.RUNNING
+    assert created[-1].calibration_status == "Calibration: saved"
+    assert created[-1].cursor_enabled
+    assert created[-1].config.calibration == cal
+
+    # 3. --use-saved-calibration works as a compatibility alias.
+    assert cli.main(["--no-menubar", "--use-saved-calibration", "--config", str(cfg_path)]) == 0
+    assert created[-1].state == State.RUNNING
+    assert created[-1].calibration_status == "Calibration: saved"
+
+    # 4. --calibrate works in normal (non-dry-run) mode and starts 5-point calibration.
+    assert cli.main(["--no-menubar", "--calibrate", "--config", str(cfg_path)]) == 0
+    assert created[-1].state == State.CALIBRATING
+
+    # 5. --auto-recenter starts in recentering mode waiting for a stable face.
+    assert cli.main(["--no-menubar", "--auto-recenter", "--config", str(cfg_path)]) == 0
+    assert created[-1].state == State.RECENTERING
+    assert created[-1].status == "Auto-recenter: waiting for stable face…"
+
+
+def test_menubar_items_and_calibration_status_display(tmp_path):
+    from headmouse.app import HeadMouseApp
+
+    cursor = VirtualCursor(SCREEN)
+    ctrl = Controller(
+        Config(),
+        cursor,
+        has_saved_calibration=False,
+        time_formatter=lambda: "12:34:56",
+    )
+    loop = TrackingLoop(ctrl, 0, estimator_factory=lambda: ScriptedEstimator(ctrl, (0, 0)))
+    app = HeadMouseApp(ctrl, loop, tmp_path / "config.json", lambda: (Config(), False))
+    titles = [item.title for item in app.menu.values() if hasattr(item, "title")]
+    assert "Calibration: default" in titles
+    assert any("Recenter" in t and "⌃⌥⌘R" in t for t in titles)
+    assert "Full calibration" in titles
+
+    # Triggering menu recenter switches the controller into RECENTERING and updates status display.
+    app._first_tick = False
+    app._on_recenter(None)
+    ctrl.process(Pose(0.1, -0.02), 100.0)
+    app._tick(None)
+    assert app.title == "HM 🎯"
+
+    # Once recenter finishes, the menu shows "last recenter <time>".
+    for i in range(1, 40):
+        ctrl.process(Pose(0.1, -0.02), 100.0 + i / 30)
+    app._tick(None)
+    assert app.title == "HM ●"
+    assert app._cal_status_item.title == "Calibration: last recenter 12:34:56"
+
+
+def test_announcer_speaks_center_cue_for_auto_recenter(monkeypatch):
+    from headmouse.announcer import Announcer
+
+    spawned = []
+    ann = Announcer(voice=True)
+    ann._say = "/usr/bin/say"
+    ann._afplay = "/usr/bin/afplay"
+    monkeypatch.setattr(ann, "_spawn", lambda cmd: spawned.append(cmd) or None)
+
+    ann.handle("recenter_cue", prompt="Look at the CENTER of the screen", voice="center")
+    assert ["/usr/bin/say", "center"] in spawned
+    assert any("Tink.aiff" in cmd[-1] for cmd in spawned)
+
+    spawned.clear()
+    ann.handle("recenter_done", center=(0.0, 0.0))
+    assert any("Glass.aiff" in cmd[-1] for cmd in spawned)

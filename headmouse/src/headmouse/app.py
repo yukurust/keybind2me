@@ -13,13 +13,14 @@ import rumps
 from .config import Config, ConfigError
 from .controller import Controller, State
 from .cursor import accessibility_trusted
-from .hotkey import HOTKEY_LABEL, GlobalHotkey
+from .hotkey import HOTKEY_LABEL, RECENTER_HOTKEY_LABEL, GlobalHotkey
 from .runner import TrackingLoop
 
 log = logging.getLogger(__name__)
 
 _TITLES = {
     State.CALIBRATING: "HM 🎯",
+    State.RECENTERING: "HM 🎯",
     State.RUNNING: "HM ●",
     State.PAUSED: "HM ⏸",
     State.FACE_LOST: "HM ◌",
@@ -32,7 +33,7 @@ class HeadMouseApp(rumps.App):
         controller: Controller,
         loop: TrackingLoop,
         config_path: Path,
-        reload_config: Callable[[], Config],
+        reload_config: Callable[[], Config | tuple[Config, bool]],
     ):
         super().__init__("HM", quit_button=None)
         self._controller = controller
@@ -41,15 +42,21 @@ class HeadMouseApp(rumps.App):
         self._reload_config = reload_config
         self._fatal: str | None = None
         self._notice: str | None = None  # transient problem to show in the status line
-        self._hotkey = GlobalHotkey(self._on_hotkey)
+        self._hotkey = GlobalHotkey(self._on_hotkey, self._on_recenter_hotkey)
 
         self._status_item = rumps.MenuItem("Starting…")
+        self._cal_status_item = rumps.MenuItem(self._controller.calibration_status)
         self._pause_item = rumps.MenuItem(f"Pause ({HOTKEY_LABEL})", callback=self._on_pause)
         self.menu = [
             self._status_item,
+            self._cal_status_item,
             None,
             self._pause_item,
-            rumps.MenuItem("Recalibrate", callback=self._on_recalibrate),
+            rumps.MenuItem(
+                f"Recenter — look at center ({RECENTER_HOTKEY_LABEL})",
+                callback=self._on_recenter,
+            ),
+            rumps.MenuItem("Full calibration", callback=self._on_recalibrate),
             rumps.MenuItem("Reload config", callback=self._on_reload),
             rumps.MenuItem("Open config", callback=self._on_open_config),
             None,
@@ -99,12 +106,14 @@ class HeadMouseApp(rumps.App):
             if accessibility_trusted() is False:
                 log.warning(
                     "Accessibility permission is missing for this app/terminal. Cursor movement "
-                    "and the %s hotkey may not work; see the README.",
+                    "and the %s / %s hotkeys may not work; see the README.",
                     HOTKEY_LABEL,
+                    RECENTER_HOTKEY_LABEL,
                 )
         if self._loop.stopped:
             return
         state = self._controller.state
+        self._cal_status_item.title = self._controller.calibration_status
         if self._fatal:
             self.title = "HM ⚠️"
             self._status_item.title = f"Stopped: {self._fatal.splitlines()[0]}"
@@ -117,20 +126,30 @@ class HeadMouseApp(rumps.App):
     def _on_hotkey(self) -> None:
         self._controller.request_toggle_pause()
 
+    def _on_recenter_hotkey(self) -> None:
+        self._controller.request_recenter()
+
     def _on_pause(self, _item: rumps.MenuItem) -> None:
         self._controller.request_toggle_pause()
+
+    def _on_recenter(self, _item: rumps.MenuItem) -> None:
+        self._controller.request_recenter()
 
     def _on_recalibrate(self, _item: rumps.MenuItem) -> None:
         self._controller.request_recalibrate()
 
     def _on_reload(self, _item: rumps.MenuItem) -> None:
         try:
-            config = self._reload_config()
+            loaded = self._reload_config()
         except ConfigError as e:
             log.error("reload failed: %s", e)
             rumps.alert("headmouse: config not reloaded", str(e))
             return
-        self._controller.request_reload(config)
+        if isinstance(loaded, tuple):
+            config, has_saved = loaded
+            self._controller.request_reload(config, has_saved_calibration=has_saved)
+        else:
+            self._controller.request_reload(loaded)
 
     def _on_open_config(self, _item: rumps.MenuItem) -> None:
         subprocess.Popen(["open", "-t", str(self._config_path)])

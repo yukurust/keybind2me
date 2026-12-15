@@ -1,7 +1,15 @@
 import pytest
 
 from conftest import DT, EXPECTED, TARGETS, fast_session
-from headmouse.calibration import STEPS, CalibrationSession, build_calibration
+from headmouse.calibration import (
+    AUTO_RECENTER_HOLD_SECONDS,
+    RECENTER_HOLD_SECONDS,
+    STEPS,
+    CalibrationSession,
+    PoseStabilizer,
+    RecenterSession,
+    build_calibration,
+)
 from headmouse.mapping import Calibration
 from headmouse.pose import Pose
 
@@ -116,3 +124,100 @@ def test_build_calibration_uses_the_right_axis_of_each_step():
         }
     )
     assert cal == Calibration(0.1, 0.2, -0.5, 0.6, -0.4, 0.7)
+
+
+def test_pose_stabilizer_rejects_motion_and_locks_once_steady():
+    stab = PoseStabilizer(window_seconds=0.5, min_samples=10, max_spread=0.05)
+    t = 0.0
+    # Sweeping head across 0.4 rad over 0.8 s -> never stable
+    for i in range(round(0.8 / DT)):
+        t += DT
+        assert stab.update(Pose(-0.2 + 0.02 * i, 0.0), t) is None
+    # Now hold steady at (0.12, -0.04) for ~0.6 s -> locks in
+    got = None
+    for _ in range(round(0.6 / DT)):
+        t += DT
+        got = stab.update(Pose(0.12, -0.04), t)
+        if got is not None:
+            break
+    assert got == pytest.approx((0.12, -0.04))
+
+
+def test_pose_stabilizer_resets_after_face_dropout():
+    stab = PoseStabilizer(window_seconds=0.5, min_samples=10, max_spread=0.05, max_gap=0.2)
+    t = 0.0
+    for _ in range(8):  # < 0.5 s
+        t += DT
+        assert stab.update(Pose(0.1, 0.0), t) is None
+    for _ in range(10):  # > 0.2 s without face
+        t += DT
+        assert stab.update(None, t) is None
+    # One more frame is not enough; needs a fresh 0.5 s window
+    t += DT
+    assert stab.update(Pose(0.1, 0.0), t) is None
+
+
+def test_manual_recenter_session_default_1s_and_median_ignores_outliers():
+    events = []
+    s = RecenterSession(lambda k, **i: events.append(k))
+    assert s.hold_seconds == RECENTER_HOLD_SECONDS == 1.0
+    t = 0.0
+    i = 0
+    while not s.done:
+        t += DT
+        i += 1
+        yaw = 0.08 + (2.0 if i == 5 else 0.0)
+        s.update(Pose(yaw, -0.03), t)
+        assert t < 5.0
+    assert t == pytest.approx(1.0 + DT, abs=2 * DT)
+    assert s.result == pytest.approx((0.08, -0.03))
+    assert events == ["start", "done"]
+
+
+def test_manual_recenter_session_retries_when_face_missing():
+    events = []
+    s = RecenterSession(lambda k, **i: events.append(k), hold_seconds=0.3, min_samples=5)
+    t = 0.0
+    while "retry" not in events:
+        t += DT
+        s.update(None, t)
+        assert t < 5.0
+    assert not s.done
+    while not s.done:
+        t += DT
+        s.update(Pose(0.04, 0.01), t)
+        assert t < 10.0
+    assert s.result == pytest.approx((0.04, 0.01))
+
+
+def test_auto_recenter_session_waits_for_stability_then_cues_1_5s():
+    events = []
+    s = RecenterSession(
+        lambda k, **i: events.append((k, i)),
+        hold_seconds=AUTO_RECENTER_HOLD_SECONDS,
+        wait_for_stable=True,
+    )
+    assert s.hold_seconds == 1.5
+    t = 0.0
+    # No face for 0.8 s -> still waiting, no cue yet
+    for _ in range(round(0.8 / DT)):
+        t += DT
+        s.update(None, t)
+    assert [k for k, _ in events] == ["waiting"]
+
+    # Face stabilizes at (0.2, 0.0)
+    while not any(k == "cue" for k, _ in events):
+        t += DT
+        s.update(Pose(0.2, 0.0), t)
+        assert t < 5.0
+    cue_t = t
+    cue_info = dict(events[-1][1])
+    assert cue_info["voice"] == "center"
+
+    # User looks at center (-0.05, 0.02) during the 1.5 s cue window
+    while not s.done:
+        t += DT
+        s.update(Pose(-0.05, 0.02), t)
+        assert t < 10.0
+    assert (t - cue_t) == pytest.approx(1.5, abs=2 * DT)
+    assert s.result == pytest.approx((-0.05, 0.02))

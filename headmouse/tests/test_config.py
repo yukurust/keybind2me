@@ -8,7 +8,9 @@ from headmouse.config import (
     Overrides,
     config_from_dict,
     ensure_config_file,
+    has_saved_calibration,
     load_config,
+    load_config_state,
     save_calibration,
     write_config,
 )
@@ -84,11 +86,18 @@ def test_save_invalid_calibration_refused(tmp_path):
 
 def test_ensure_config_file_creates_defaults_once(tmp_path):
     path = tmp_path / "c.json"
+    assert not has_saved_calibration(path)
     ensure_config_file(path)
     assert load_config(path) == Config()
+    # A freshly ensured default config file has no saved calibration yet.
+    assert not has_saved_calibration(path)
     path.write_text(json.dumps({"gain_x": 3}))
     ensure_config_file(path)
-    assert load_config(path).gain_x == 3
+    cfg, has_saved = load_config_state(path)
+    assert cfg.gain_x == 3 and not has_saved
+    save_calibration(CAL, path)
+    cfg2, has_saved2 = load_config_state(path)
+    assert has_saved2 and cfg2.calibration == CAL and cfg2.gain_x == 3
 
 
 @pytest.mark.parametrize(

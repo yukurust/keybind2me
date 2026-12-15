@@ -12,9 +12,20 @@ import enum
 import logging
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 
-from .calibration import CalibrationSession
+from .calibration import (
+    AUTO_RECENTER_HOLD_SECONDS,
+    RECENTER_HOLD_SECONDS,
+    RECENTER_MIN_SAMPLES,
+    STABLE_MAX_SPREAD,
+    STABLE_MIN_SAMPLES,
+    STABLE_WINDOW_SECONDS,
+    CalibrationSession,
+    PoseStabilizer,
+    RecenterSession,
+)
 from .config import Config
 from .cursor import Cursor
 from .filters import OneEuroFilter
@@ -34,6 +45,7 @@ MIN_WARP_STEP = 0.5  # points; smaller changes are not worth a warp (and let the
 
 class State(enum.StrEnum):
     CALIBRATING = "calibrating"
+    RECENTERING = "recentering"
     RUNNING = "running"
     PAUSED = "paused"  # by the user (menu / hotkey)
     FACE_LOST = "face_lost"  # internal pause: no face for >= FACE_LOST_TIMEOUT
@@ -59,16 +71,36 @@ class Controller:
         *,
         on_event: EventCallback | None = None,
         save_calibration: Callable[[Calibration], None] | None = None,
-        use_saved_calibration: bool = False,
+        has_saved_calibration: bool = False,
+        calibrate: bool = False,
+        auto_recenter: bool = False,
+        use_saved_calibration: bool | None = None,
         calibration_factory: Callable[[EventCallback], CalibrationSession] | None = None,
+        stable_seconds: float = STABLE_WINDOW_SECONDS,
+        stable_min_samples: int = STABLE_MIN_SAMPLES,
+        stable_max_spread: float = STABLE_MAX_SPREAD,
+        recenter_seconds: float = RECENTER_HOLD_SECONDS,
+        auto_recenter_seconds: float = AUTO_RECENTER_HOLD_SECONDS,
+        recenter_min_samples: int = RECENTER_MIN_SAMPLES,
+        time_formatter: Callable[[], str] | None = None,
     ):
+        if use_saved_calibration:
+            has_saved_calibration = True
         self._cursor = cursor
         self._on_event = on_event or (lambda *a, **k: None)
         self._save_calibration = save_calibration
         self._calibration_factory = calibration_factory or (lambda cb: CalibrationSession(cb))
+        self._stable_seconds = stable_seconds
+        self._stable_min_samples = stable_min_samples
+        self._stable_max_spread = stable_max_spread
+        self._recenter_seconds = recenter_seconds
+        self._auto_recenter_seconds = auto_recenter_seconds
+        self._recenter_min_samples = recenter_min_samples
+        self._time_formatter = time_formatter or (lambda: datetime.now().strftime("%H:%M:%S"))
         self._lock = threading.Lock()
         self._commands: list[tuple[str, object]] = []
         self._halt = True  # True: never touch the cursor. Guarded by _lock.
+        self._user_paused = False  # Guarded by _lock.
         self._stopped = False
 
         self.config = config
@@ -82,49 +114,81 @@ class Controller:
         self._last_filtered: tuple[float, float] | None = None
         self._last_target: tuple[float, float] | None = None
         self._session: CalibrationSession | None = None
+        self._recenter_session: RecenterSession | None = None
+        self._initial_stabilizer = self._make_stabilizer()
+        self._awaiting_initial_neutral = False
+        self.calibration_source: str = "saved" if has_saved_calibration else "default"
+        self.last_recenter_time: str | None = None
         self.status = ""
-        self.state = State.CALIBRATING
+        self.state = State.RUNNING
 
-        if use_saved_calibration:
-            self._set_state(State.RUNNING)
+        if calibrate:
+            self._start_calibration()
+        elif auto_recenter:
+            self._start_recenter(auto=True)
+        elif has_saved_calibration:
             self._pending = "fresh"
             self._set_halt(False)
+            self._update_status()
         else:
-            self._start_calibration()
+            self._awaiting_initial_neutral = True
+            self._set_halt(True)
+            self._update_status()
+
+    @property
+    def calibration_status(self) -> str:
+        """Human-readable calibration source for the menu bar (saved / default / last recenter)."""
+        if self.calibration_source == "recenter" and self.last_recenter_time:
+            return f"Calibration: last recenter {self.last_recenter_time}"
+        if self.calibration_source == "saved":
+            return "Calibration: saved"
+        return "Calibration: default"
 
     # ------------------------------------------------------------------ thread-safe requests
     def request_pause(self) -> None:
         """Stop moving the cursor *now*; the state change follows with the next frame."""
         with self._lock:
-            if self.state == State.CALIBRATING:
-                log.info("pause ignored while calibrating")
+            if self.state in (State.CALIBRATING, State.RECENTERING):
+                log.info("pause ignored while %s", self.state.value)
                 return
+            self._user_paused = True
             self._halt = True
             self._commands.append(("pause", None))
 
     def request_resume(self) -> None:
         with self._lock:
+            self._user_paused = False
             self._commands.append(("resume", None))
 
     def request_toggle_pause(self) -> None:
         with self._lock:
-            if self.state == State.CALIBRATING:
-                log.info("pause toggle ignored while calibrating")
+            if self.state in (State.CALIBRATING, State.RECENTERING):
+                log.info("pause toggle ignored while %s", self.state.value)
                 return
-            # "paused" includes a not-yet-processed pause request
-            paused = self._halt
-            if not paused:
+            if self._user_paused:
+                self._user_paused = False
+                self._commands.append(("resume", None))
+            else:
+                self._user_paused = True
                 self._halt = True
-            self._commands.append(("resume" if paused else "pause", None))
+                self._commands.append(("pause", None))
+
+    def request_recenter(self) -> None:
+        """Sample neutral for ~1 s while keeping the current angular half-ranges."""
+        with self._lock:
+            self._user_paused = False
+            self._halt = True
+            self._commands.append(("recenter", None))
 
     def request_recalibrate(self) -> None:
         with self._lock:
+            self._user_paused = False
             self._halt = True
             self._commands.append(("recalibrate", None))
 
-    def request_reload(self, config: Config) -> None:
+    def request_reload(self, config: Config, *, has_saved_calibration: bool = True) -> None:
         with self._lock:
-            self._commands.append(("reload", config))
+            self._commands.append(("reload", (config, has_saved_calibration)))
 
     def stop(self) -> None:
         """Permanently stop moving the cursor (quit)."""
@@ -148,10 +212,19 @@ class Controller:
                 self._finish_calibration(self._session.result)
             return FrameResult(self.state, pose)
 
+        if state == State.RECENTERING:
+            assert self._recenter_session is not None
+            self._recenter_session.update(pose, now)
+            if self._recenter_session.result is not None:
+                self._finish_recenter(self._recenter_session.result)
+            return FrameResult(self.state, pose)
+
         if state == State.PAUSED:
             return FrameResult(state, pose)
 
         if pose is None:
+            if self._awaiting_initial_neutral:
+                self._initial_stabilizer.update(None, now)
             if self._lost_since is None:
                 self._lost_since = now
             if state == State.RUNNING and now - self._lost_since >= FACE_LOST_TIMEOUT:
@@ -159,12 +232,29 @@ class Controller:
             return FrameResult(self.state, None)  # hold: leave the cursor where it is
 
         self._lost_since = None
+
+        if self._awaiting_initial_neutral:
+            if state == State.FACE_LOST:
+                self._set_state(State.RUNNING)
+            center = self._initial_stabilizer.update(pose, now)
+            if center is None:
+                return FrameResult(self.state, pose)
+            self._adopt_initial_neutral(center)
+            return self._track(pose, now)
+
         if state == State.FACE_LOST:
             self._pending = "rebase"
             self._set_state(State.RUNNING)
         return self._track(pose, now)
 
     # ------------------------------------------------------------------ internals
+    def _make_stabilizer(self) -> PoseStabilizer:
+        return PoseStabilizer(
+            window_seconds=self._stable_seconds,
+            min_samples=self._stable_min_samples,
+            max_spread=self._stable_max_spread,
+        )
+
     def _set_halt(self, value: bool) -> None:
         with self._lock:
             self._halt = value or self._stopped
@@ -180,43 +270,100 @@ class Controller:
         if self.state == State.CALIBRATING and self._session is not None:
             i, n = self._session.progress
             self.status = f"Calibrating {i}/{n}: {self._session.step.prompt}"
+        elif self.state == State.RECENTERING and self._recenter_session is not None:
+            if (
+                self._recenter_session.wait_for_stable
+                and self._recenter_session.phase != "hold"
+            ):
+                self.status = "Auto-recenter: waiting for stable face…"
+            elif self._recenter_session.wait_for_stable:
+                self.status = "Auto-recenter: Look at the CENTER of the screen"
+            else:
+                self.status = "Recentering: Look at the CENTER of the screen"
+        elif self.state == State.RUNNING and self._awaiting_initial_neutral:
+            self.status = "Waiting for stable face…"
         else:
             self.status = {
                 State.RUNNING: "Running",
                 State.PAUSED: "Paused",
                 State.FACE_LOST: "No face (waiting)",
                 State.CALIBRATING: "Calibrating",
+                State.RECENTERING: "Recentering",
             }[self.state]
+
+    def _adopt_initial_neutral(self, center: tuple[float, float]) -> None:
+        cal = self.config.calibration.with_center(*center)
+        self.config = replace(self.config, calibration=cal)
+        self._rebuild()
+        self._awaiting_initial_neutral = False
+        self._pending = "fresh"
+        self._set_halt(False)
+        self._update_status()
+        log.info(
+            "adopted initial neutral (default range): yaw=%.3f pitch=%.3f",
+            center[0],
+            center[1],
+        )
 
     def _start_calibration(self) -> None:
         def relay(kind: str, **info: object) -> None:
             self._update_status()
             self._on_event("calibration_" + kind, **info)
 
+        self._recenter_session = None
+        self._awaiting_initial_neutral = False
         self._session = self._calibration_factory(relay)
         self._pending = None
         self._lost_since = None
         self._set_halt(True)
         self._set_state(State.CALIBRATING)
 
-    def _finish_calibration(self, cal: Calibration) -> None:
-        self.config = Config(
-            camera_index=self.config.camera_index,
-            gain_x=self.config.gain_x,
-            gain_y=self.config.gain_y,
-            curve=self.config.curve,
-            one_euro=self.config.one_euro,
-            calibration=cal,
-            voice_prompts=self.config.voice_prompts,
-        )
-        self._rebuild()
+    def _start_recenter(self, *, auto: bool) -> None:
+        def relay(kind: str, **info: object) -> None:
+            self._update_status()
+            self._on_event("recenter_" + kind, **info)
+
         self._session = None
+        self._awaiting_initial_neutral = False
+        self._recenter_session = RecenterSession(
+            relay,
+            hold_seconds=self._auto_recenter_seconds if auto else self._recenter_seconds,
+            min_samples=self._recenter_min_samples,
+            wait_for_stable=auto,
+            stabilizer=self._make_stabilizer(),
+        )
+        self._pending = None
+        self._lost_since = None
+        self._set_halt(True)
+        self._set_state(State.RECENTERING)
+
+    def _persist_calibration(self, cal: Calibration) -> None:
         if self._save_calibration is not None:
             try:
                 self._save_calibration(cal)
             except Exception as e:  # saving must never take the app down
                 log.error("could not save calibration: %s", e)
                 self._on_event("error", message=f"Could not save calibration: {e}")
+
+    def _finish_calibration(self, cal: Calibration) -> None:
+        self.config = replace(self.config, calibration=cal)
+        self._rebuild()
+        self._session = None
+        self.calibration_source = "saved"
+        self.last_recenter_time = None
+        self._persist_calibration(cal)
+        self._pending = "fresh"
+        self._set_halt(False)
+        self._set_state(State.RUNNING)
+
+    def _finish_recenter(self, center: tuple[float, float]) -> None:
+        cal = self.config.calibration.with_center(*center)
+        self.config = replace(self.config, calibration=cal)
+        self._rebuild()
+        self._recenter_session = None
+        self.calibration_source = "recenter"
+        self.last_recenter_time = self._time_formatter()
+        self._persist_calibration(cal)
         self._pending = "fresh"
         self._set_halt(False)
         self._set_state(State.RUNNING)
@@ -236,30 +383,39 @@ class Controller:
                     self._set_state(State.PAUSED)
             elif name == "resume":
                 if self.state in (State.PAUSED, State.FACE_LOST):
-                    # continue from the current head direction, without a jump
-                    self._pending = "rebase"
                     self._lost_since = None
-                    self._set_halt(False)
+                    if self._awaiting_initial_neutral:
+                        self._initial_stabilizer.reset()
+                        self._set_halt(True)
+                    else:
+                        # continue from the current head direction, without a jump
+                        self._pending = "rebase"
+                        self._set_halt(False)
                     self._set_state(State.RUNNING)
-                elif self.state == State.RUNNING:
+                elif self.state == State.RUNNING and not self._awaiting_initial_neutral:
                     self._set_halt(False)
+            elif name == "recenter":
+                self._start_recenter(auto=False)
             elif name == "recalibrate":
                 self._start_calibration()
             elif name == "reload":
-                assert isinstance(arg, Config)
-                keep = self.config.calibration if self.state == State.CALIBRATING else None
-                self.config = arg
-                if keep is not None:
-                    self.config = Config(
-                        camera_index=arg.camera_index,
-                        gain_x=arg.gain_x,
-                        gain_y=arg.gain_y,
-                        curve=arg.curve,
-                        one_euro=arg.one_euro,
-                        calibration=keep,
-                        voice_prompts=arg.voice_prompts,
-                    )
+                assert isinstance(arg, tuple)
+                new_cfg, has_saved = arg
+                assert isinstance(new_cfg, Config)
+                in_session = self.state in (State.CALIBRATING, State.RECENTERING)
+                if in_session or not has_saved:
+                    self.config = replace(new_cfg, calibration=self.config.calibration)
+                else:
+                    self.config = new_cfg
+                    if self._awaiting_initial_neutral:
+                        self._awaiting_initial_neutral = False
+                        self._pending = "fresh"
+                        if self.state == State.RUNNING:
+                            self._set_halt(False)
+                    if self.calibration_source == "default":
+                        self.calibration_source = "saved"
                 self._rebuild()
+                self._update_status()
                 log.info("config reloaded")
 
     def _track(self, pose: Pose, now: float) -> FrameResult:

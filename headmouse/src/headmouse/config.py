@@ -119,19 +119,40 @@ def config_from_dict(data: Any) -> Config:
     )
 
 
-def load_config(path: Path = CONFIG_PATH) -> Config:
-    """Load the config. A missing file gives defaults; a broken file raises ConfigError."""
+def has_calibration_in_dict(data: Any) -> bool:
+    """True when parsed config JSON explicitly carries a non-empty ``calibration`` section."""
+    return isinstance(data, dict) and isinstance(data.get("calibration"), dict) and bool(
+        data["calibration"]
+    )
+
+
+def load_config_state(path: Path = CONFIG_PATH) -> tuple[Config, bool]:
+    """Load ``(config, has_saved_calibration)``.
+
+    A missing file gives ``(Config(), False)``; a file without a ``calibration`` section gives
+    ``has_saved_calibration=False``; a broken file raises :class:`ConfigError`.
+    """
     try:
         text = Path(path).read_text(encoding="utf-8")
     except FileNotFoundError:
-        return Config()
+        return Config(), False
     except OSError as e:
         raise ConfigError(f"cannot read {path}: {e}") from e
     try:
         data = json.loads(text)
     except json.JSONDecodeError as e:
         raise ConfigError(f"{path} is not valid JSON: {e}") from e
-    return config_from_dict(data)
+    return config_from_dict(data), has_calibration_in_dict(data)
+
+
+def load_config(path: Path = CONFIG_PATH) -> Config:
+    """Load the config. A missing file gives defaults; a broken file raises ConfigError."""
+    return load_config_state(path)[0]
+
+
+def has_saved_calibration(path: Path = CONFIG_PATH) -> bool:
+    """Whether ``path`` exists and contains a saved calibration."""
+    return load_config_state(path)[1]
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -173,10 +194,16 @@ def save_calibration(calibration: Calibration, path: Path = CONFIG_PATH) -> None
 
 
 def ensure_config_file(path: Path = CONFIG_PATH) -> None:
-    """Create a default config file if none exists (so 'Open config' has something to open)."""
+    """Create a default config file if none exists (so 'Open config' has something to open).
+
+    Omits ``calibration`` so a freshly created file is not mistaken for a saved calibration
+    before any neutral/recenter/calibration has actually been recorded.
+    """
     path = Path(path)
     if not path.exists():
-        write_config(Config(), path)
+        data = Config().to_dict()
+        del data["calibration"]
+        _atomic_write(path, json.dumps(data, indent=2) + "\n")
 
 
 @dataclass(frozen=True)

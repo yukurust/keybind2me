@@ -14,6 +14,11 @@ from dataclasses import dataclass
 # means the user did not actually turn their head during calibration (or the data is bad).
 MIN_HALF_RANGE = 0.03
 
+# Default angular half-ranges when no saved calibration exists:
+# yaw ±0.35 rad (~20°), pitch ±0.21 rad (~12°).
+DEFAULT_YAW_HALF_RANGE = 0.35
+DEFAULT_PITCH_HALF_RANGE = 0.21
+
 
 @dataclass(frozen=True)
 class Calibration:
@@ -25,10 +30,23 @@ class Calibration:
 
     yaw_center: float = 0.0
     pitch_center: float = 0.0
-    yaw_min: float = -0.35
-    yaw_max: float = 0.35
-    pitch_min: float = -0.2
-    pitch_max: float = 0.2
+    yaw_min: float = -DEFAULT_YAW_HALF_RANGE
+    yaw_max: float = DEFAULT_YAW_HALF_RANGE
+    pitch_min: float = -DEFAULT_PITCH_HALF_RANGE
+    pitch_max: float = DEFAULT_PITCH_HALF_RANGE
+
+    def with_center(self, yaw_center: float, pitch_center: float) -> Calibration:
+        """Shift neutral to ``(yaw_center, pitch_center)``, keeping the angular half-ranges."""
+        dyaw = yaw_center - self.yaw_center
+        dpitch = pitch_center - self.pitch_center
+        return Calibration(
+            yaw_center=yaw_center,
+            pitch_center=pitch_center,
+            yaw_min=self.yaw_min + dyaw,
+            yaw_max=self.yaw_max + dyaw,
+            pitch_min=self.pitch_min + dpitch,
+            pitch_max=self.pitch_max + dpitch,
+        )
 
     def problems(self) -> list[str]:
         """Human-readable reasons why this calibration cannot be used (empty = valid)."""

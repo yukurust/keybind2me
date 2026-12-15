@@ -231,10 +231,12 @@ Cornix LP は右手のスペースに `Spc` とレイヤー切り替えの `LT(2
 ### 仕組み
 
 - Cornix LP は Vial ファームウェアで、BLE 接続の Raw HID インターフェース（Vendor `0xE118`、Product `0x0001`、UsagePage `0xFF60`、Usage `0x61`）を公開しています。
-- headmouse は `hidapi`（macOS では IOKit HID）経由でこのデバイスを開き、バックグラウンドのデーモンスレッドから `cornix.poll_ms`（既定 25ms）ごとに 32 バイトの出力レポート `[0x02, 0x03, 0, ...]`（VIA: `GET_KEYBOARD_VALUE` / `SWITCH_MATRIX_STATE`）を送り、入力レポート `[0x02, 0x03, <matrix state bytes>...]` を読みます。30fps の追跡ループは待ちません。
+- headmouse は `hidapi`（macOS では IOKit HID）経由でこのデバイスを開き、バックグラウンドのデーモンスレッドから `cornix.poll_ms`（既定 25ms）ごとに 32 バイトの出力レポート `[0x02, 0x03, 0, ...]`（VIA: `GET_KEYBOARD_VALUE` / `SWITCH_MATRIX_STATE`）を送り、入力レポート `[0x02, 0x03, <matrix state bytes>...]` を読みます。ポーリングは前回のポーリング開始時刻から `poll_ms` 後に次を実行する固定周期で、読み取りに時間がかかった分だけ待ち時間を詰めます（処理が `poll_ms` を超えたら間隔を空けずに次を実行）。30fps の追跡ループは待ちません。
 - 応答の先頭が `0x02, 0x03` のときだけ受理します。`matrix state` は行ごとのビットマスク（各バイトの bit が列）で、行・列のインデックスは Vial の layout 順です。Cornix は 8 行 × 6 列で、右手スペースは既定で `row 7 col 5` です。
+- リクエスト送信前に timeout 0 で読める入力レポートをすべて読み捨て（ドレイン）、送信後は最初のマトリクス応答を待ってから、すぐに読める追加応答もすべて読んで**最新のマトリクス状態**を採用します。CornixShow など別クライアントの応答が混ざっても古い状態を採用しにくくなります。応答待ちのタイムアウトは 60ms です。
 - Cornix 監視スレッドが、押下を最初に観測したポーリング時刻（`time.monotonic()`）を記録し、そこからの経過時間で `cornix.hold_ms`（既定 40ms）を判定します。追跡ループ（30fps）は監視側が返す `fine_due`（fine mode を開始すべき状態）を次のフレームでそのまま読むだけで、コントローラ側で押下開始時刻を数え直しません。そのため、押下から fine mode 開始までの遅延はおおむね 40〜100ms、典型 70ms 前後になります（`poll_ms` 25ms の観測待ち + `hold_ms` 40ms + 30fps の次フレーム待ち）。
 - `cornix.fine_keys` に指定したセルのどれかが `cornix.hold_ms`（既定 40ms）以上連続して押されたら fine mode を開始します。短いスペースタップ（40ms 未満）では開始しません。
+- 応答が1〜2回タイムアウトしても、トランスポートを閉じず保持タイマーも維持したまま次のポーリングですぐ再試行します（1秒間止まることはありません）。連続 3 回（実機では約 200〜300ms 程度）応答がない場合だけ未押下扱いにし、警告をログとメニューに出してトランスポートを閉じます。再接続は 0.1 秒から最大 1 秒の指数バックオフで行います。
 - セルが離されたら fine mode を終了し、既存の fine mode と同じく即座に通常の絶対位置マッピング座標へ戻ります。アニメーションはありません。解放時は監視側の保持タイマーもクリアされます。
 - 既存の `hotkeys.fine_mode`（既定 `⌃⌥⌘F`）による押下中 fine mode もそのまま残ります。ホットキーと Cornix のどちらか一方でも押されている間は fine mode で、両方押された場合は両方離れるまで維持します。
 - ポーズ中、キャリブレーション中、顔が検出できない間、dark pause 中は既存どおり fine mode を解除して状態を残しません。監視側の保持タイマーもリセットされ、再開時に Cornix キーを押し続けていても、新しい押下として `hold_ms` を待ってから現在のカーソル位置を基準に fine mode を始めるので、勝手に絶対位置がずれることはありません。
@@ -266,16 +268,16 @@ uv run headmouse cornix-watch
 ```
 
 - `enabled`: Cornix 監視を使うか。`false` または起動時の `--no-cornix` で無効になります。無効でも既存のホットキー fine mode はそのまま使えます。
-- `poll_ms`: Raw HID をポーリングする間隔（ms、0 より大きい値）。
+- `poll_ms`: Raw HID をポーリングする間隔（ms、0 より大きい値）。前回のポーリング開始時刻からこの間隔で次を実行します。
 - `hold_ms`: fine mode を開始するまでに必要な連続押下時間（ms、0 より大きい値）。短いスペースタップで誤発動させないために使います。
 - `fine_keys`: fine mode の対象セルの配列（1 つ以上）。各要素は `{"row": 行番号, "col": 列番号}` で、複数セルを指定できます。行は 0〜29、列は 0〜7 の整数です。
 - `Reload config` で `enabled` / `poll_ms` / `hold_ms` / `fine_keys` を反映できます。既存の `config.json` に `cornix` がない場合も、既定値（有効、25ms、40ms、`row 7 col 5`）で動きます。
 
 ### BLE 切断・権限なし・CornixShow 併用時の注意
 
-- Cornix LP と BLE で接続されていない、デバイスが見つからない、`Input Monitoring` などの権限がない、応答がない、応答が壊れているといった場合は、クラッシュせず警告をログとメニューに一度だけ出し、Cornix 監視だけを無効化します。既存のカーソル制御、マグネット吸着、ホットキー fine mode はそのまま動きます。
-- 切断や応答なしのあとは一定間隔で再接続を試み、復旧すると警告が消えて Cornix 監視が再開します。切断中にキーを押していても fine mode は解除されます。
-- CornixShow も同じ Raw HID の `SWITCH_MATRIX_STATE` をポーリングしていることがあります。複数クライアントで同じコマンドを送っても応答は同内容なので、headmouse は先頭が `0x02, 0x03` の応答を受理し、別コマンドの応答は読み飛ばします。両方同時に起動して構いませんが、CornixShow など別のアプリがデバイスを排他使用している環境では `Cornix: on (not connected)` になることがあります。その場合は片方を終了してから `Reload config` または再起動してください。
+- Cornix LP と BLE で接続されていない、デバイスが見つからない、`Input Monitoring` などの権限がない、write/read が例外になる、応答が壊れているといった場合は、クラッシュせず警告をログとメニューに一度だけ出し、Cornix 監視だけを再接続まで止めます。既存のカーソル制御、マグネット吸着、ホットキー fine mode はそのまま動きます。
+- 応答が1〜2回タイムアウトしただけでは切断扱いにせず、トランスポートも保持タイマーも維持したまま次のポーリングで再試行するため、1回の取りこぼしが1秒のラグになることはありません。連続 3 回タイムアウトした場合だけ未押下扱いにして警告を出し、トランスポートを閉じて再接続します。再接続は 0.1 秒から始めて最大 1 秒の指数バックオフで試み、復旧すると警告が消えてログに復旧を出します。切断中にキーを押していても fine mode は解除されます。
+- CornixShow も同じ Raw HID の `SWITCH_MATRIX_STATE` をポーリングしていることがあります。複数クライアントで同じコマンドを送っても応答は同内容なので、headmouse は送信前に古い応答をドレインし、送信後は先頭が `0x02, 0x03` の応答を待って追加応答もすべて読んで最新状態を採用し、別コマンドの応答は読み飛ばします。両方同時に起動して構いませんが、CornixShow など別のアプリがデバイスを排他使用している環境では `Cornix: on (not connected)` になることがあります。その場合は片方を終了してから `Reload config` または再起動してください。
 
 ## 照度センサーによる自動停止（dark pause）
 
@@ -571,7 +573,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 | `⌃⌥⌘H` / `⌃⌥⌘R` / `⌃⌥⌘C` / `⌃⌥⌘M` / `⌃⌥⌘F` が反応しない | アクセシビリティ（または入力監視）の許可を確認します。メニューバーの各項目や `uv run headmouse trigger simple-calibrate` / `fine-on` で代用できます。設定ファイルでキーを変更した場合は `Reload config` を実行します |
 | ボタンに近づいてもカーソルが寄らない。メニューが `⚠️ Magnet: on (no Accessibility permission)` | マグネット吸着にはアクセシビリティ許可が必要です。許可すると吸着が戻り、カーソル移動自体は許可の状態に従います。メニューの `Magnet snap` がオフ、ポーズ中、キャリブレーション中、顔なし、fine mode 中、速く通過しているときも寄りません。`magnet.strength` が小さいと寄る量も小さくなります |
 | `⌃⌥⌘F` を押してもカーソルが遅くならない。`Fine: on` にならない | `config.json` の `fine_mode.enabled` が true か、`hotkeys.fine_mode` が他のホットキーと衝突していないかを確認し、`Reload config` を実行します。ポーズ中、キャリブレーション中、顔なしのあいだは無効です。離したときに元の位置へ戻らないときは、押している間ずっと `Fine: on` が出ているか確認します |
-| Cornix の右手スペースで `Fine: on` にならない。メニューが `⚠️ Cornix: on (not connected)` になる | Cornix LP が BLE で接続されているか、`Input Monitoring` の許可があるか確認します。`uv run headmouse cornix-watch` を実行して右手スペースのセルが `row 7 col 5` と表示されるか確認し、違う場合は `cornix.fine_keys` をその値に書き換えて `Reload config` を実行します。`cornix.enabled` が true で `hold_ms` 以上押していることも確認します。許可や接続を直したあとは `Reload config` または再起動します |
+| Cornix の右手スペースで `Fine: on` にならない。メニューが `⚠️ Cornix: on (not connected)` になる | Cornix LP が BLE で接続されているか、`Input Monitoring` の許可があるか確認します。1回の応答取りこぼしは自動で再試行され、1〜2回のタイムアウトでは警告は出ません。警告が出るのは連続3回の応答なしや接続エラーなどの持続的な失敗のときです。`uv run headmouse cornix-watch` を実行して右手スペースのセルが `row 7 col 5` と表示されるか確認し、違う場合は `cornix.fine_keys` をその値に書き換えて `Reload config` を実行します。`cornix.enabled` が true で `hold_ms` 以上押していることも確認します。許可や接続を直したあとは `Reload config` または再起動します |
 | `cornix-watch` に何も表示されない、`⚠️ Cornix unavailable: not connected` と出る | Cornix LP が BLE 接続されているか、ターミナルアプリに `Input Monitoring` の許可があるかを確認します。CornixShow などがデバイスを排他使用している場合は、そちらを終了してから再実行します |
 | メニューが `Paused: too dark (12 lux)` になり、カーソルが動かない | 部屋が暗くて dark pause 中です。`uv run headmouse light-watch` で現在値を確認できます。明るくするか、`ambient_light.min_lux` / `resume_lux` を下げて `Reload config` します。一時的に切るには `--no-ambient-light` で起動するか `ambient_light.enabled` を false にします |
 | メニューが `⚠️ Light: unavailable (sensor not found)` になる | この Mac に `AppleSPUVD6286` の照度センサーが見つからないか、読み取りに失敗しています。照度ガードだけが無効になり、カーソル制御は通常どおり動きます。`uv run headmouse light-watch` で状態を確認できます |

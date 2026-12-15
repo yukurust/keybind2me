@@ -21,6 +21,7 @@ from headmouse.config import (
 )
 from headmouse.controller import FACE_LOST_TIMEOUT, State
 from headmouse.cornix import (
+    HID_READ_TIMEOUT_MS,
     CornixCell,
     CornixError,
     CornixMonitor,
@@ -232,10 +233,12 @@ def test_cell_press_detection_and_multiple_fine_keys():
 
 
 class FakeHidDevice:
-    def __init__(self, reads, *, write_ret=33):
+    def __init__(self, reads, *, write_ret=33, stale=None):
+        self.stale = list(stale or [])
         self.reads = list(reads)
         self.write_ret = write_ret
         self.written: list[bytes] = []
+        self.read_log: list[tuple[int, int]] = []  # (timeout_ms, writes so far)
         self.closed = False
         self.opened_path = None
 
@@ -247,9 +250,14 @@ class FakeHidDevice:
         return self.write_ret
 
     def read(self, size, timeout_ms=0):
-        if not self.reads:
+        self.read_log.append((timeout_ms, len(self.written)))
+        if not self.written:
+            if self.stale:
+                return self.stale.pop(0)
             return []
-        return self.reads.pop(0)
+        if self.reads:
+            return self.reads.pop(0)
+        return []
 
     def error(self):
         return "simulated error"
@@ -324,6 +332,36 @@ def test_hid_transport_reports_missing_device_write_failure_and_no_response():
     assert silent.read_matrix() is None
 
 
+def test_hid_transport_drains_stale_reports_and_adopts_latest_response():
+    info = {"path": b"/raw", "usage_page": 0xFF60, "usage": 0x61}
+    stale_1 = list(b"\x02\x03" + matrix_with((0, 0)))
+    stale_2 = list(b"\x02\x03" + matrix_with((1, 1)))
+    old = matrix_with((7, 5))
+    newest = matrix_with((7, 5), (0, 1))
+    device = FakeHidDevice(
+        [
+            list(b"\x02\x03" + old),
+            [0x09, 0x09, 0x09],  # unrelated/malformed report: ignore it
+            list(b"\x02\x03" + newest),
+        ],
+        stale=[stale_1, stale_2],
+    )
+    transport = HidCornixTransport(hid_module=FakeHidModule([info], device))
+    transport.open()
+
+    assert transport.read_matrix() == newest
+    assert device.stale == []
+    pre_write = [(timeout, writes) for timeout, writes in device.read_log if writes == 0]
+    assert pre_write == [(0, 0), (0, 0), (0, 0)]
+    post_write = [(timeout, writes) for timeout, writes in device.read_log if writes == 1]
+    assert post_write[0][0] > 0  # wait for the first matching response
+    assert all(timeout == 0 for timeout, _ in post_write[1:])  # drain the rest
+
+
+def test_hid_transport_default_wait_timeout_is_short():
+    assert 50 <= HID_READ_TIMEOUT_MS <= 100
+
+
 # --- monitor behavior --------------------------------------------------------
 
 
@@ -395,13 +433,12 @@ def test_monitor_warns_once_per_outage_and_recovers(caplog):
 @pytest.mark.parametrize(
     "result,expected_warning",
     [
-        (None, "no response"),
         (b"", "invalid response"),
         (object(), "invalid response"),
         (RuntimeError("disconnected"), "connection lost"),
     ],
 )
-def test_monitor_handles_no_response_invalid_response_and_errors(
+def test_monitor_handles_invalid_response_and_errors(
     result, expected_warning
 ):
     transport = ScriptedTransport([result])
@@ -414,6 +451,137 @@ def test_monitor_handles_no_response_invalid_response_and_errors(
     assert transport.closed >= 1
 
 
+def test_monitor_single_no_response_keeps_transport_and_hold_timer():
+    clock = StepClock(10.0)
+    pressed = matrix_with((7, 5))
+    transport = ScriptedTransport([pressed, None, None, pressed])
+    monitor = CornixMonitor(
+        CornixSettings(hold_ms=40.0),
+        transport_factory=lambda: transport,
+        clock=clock,
+        reconnect_delay=0.1,
+    )
+    monitor._poll_once()
+    assert monitor.pressed is True
+    assert monitor.warning is None
+
+    clock.t = 10.015
+    monitor._poll_once()  # one missed reply: keep the transport and hold timer
+    assert monitor.pressed is True
+    assert monitor.warning is None
+    assert monitor._next_retry_at == 0.0
+    assert transport.closed == 0
+    assert monitor.fine_due is False
+
+    clock.t = 10.035
+    monitor._poll_once()  # second miss is still within the transient tolerance
+    assert monitor.pressed is True
+    assert monitor.warning is None
+    assert monitor._next_retry_at == 0.0
+    assert transport.closed == 0
+
+    clock.t = 10.041
+    assert monitor.fine_due is True  # timer still runs from the original press at 10.0
+    monitor._poll_once()
+    assert monitor.pressed is True
+    assert monitor.warning is None
+    assert transport.closed == 0
+
+
+def test_monitor_consecutive_no_responses_reset_pressed_warn_and_reconnect(caplog):
+    clock = StepClock(20.0)
+    pressed = matrix_with((7, 5))
+    first = ScriptedTransport([pressed, None, None, None])
+    second = FixedTransport(pressed)
+    plan = [first, second]
+
+    def factory():
+        return plan.pop(0)
+
+    monitor = CornixMonitor(
+        CornixSettings(hold_ms=40.0),
+        transport_factory=factory,
+        clock=clock,
+        reconnect_delay=0.1,
+        max_reconnect_delay=1.0,
+    )
+    with caplog.at_level(logging.WARNING, logger="headmouse.cornix"):
+        monitor._poll_once()
+        assert monitor.pressed is True
+        clock.t = 20.041
+        assert monitor.fine_due is True
+
+        for timestamp in (20.050, 20.060):
+            clock.t = timestamp
+            monitor._poll_once()
+            assert monitor.pressed is True
+            assert monitor.warning is None
+            assert first.closed == 0
+
+        clock.t = 20.070
+        monitor._poll_once()  # third consecutive miss: persistent failure
+        assert monitor.pressed is False
+        assert monitor.fine_due is False
+        assert monitor.matrix is None
+        assert monitor.warning == "no response"
+        assert first.closed >= 1
+        assert monitor._next_retry_at == pytest.approx(20.170)
+        assert monitor.status_label().startswith("⚠️ Cornix: on (no response)")
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+
+        clock.t = 20.170
+        monitor._poll_once()  # backoff elapsed: reconnect succeeds and clears the warning
+        assert monitor.pressed is True
+        assert monitor.warning is None
+        assert second.closed == 0
+
+
+def test_monitor_reconnect_backoff_exponential_and_resets_after_success(caplog):
+    clock = StepClock(30.0)
+    attempts = []
+    fail = [True]
+    transport = ScriptedTransport(
+        [matrix_with((7, 5)), RuntimeError("BLE link lost")]
+    )
+
+    def factory():
+        if fail[0]:
+            attempts.append(1)
+            raise CornixError("Cornix LP raw HID interface not found")
+        return transport
+
+    monitor = CornixMonitor(
+        CornixSettings(),
+        transport_factory=factory,
+        clock=clock,
+        reconnect_delay=0.1,
+        max_reconnect_delay=1.0,
+    )
+    with caplog.at_level(logging.WARNING, logger="headmouse.cornix"):
+        delays = []
+        for _ in range(6):
+            monitor._poll_once()
+            delays.append(monitor._next_retry_at - clock.t)
+            clock.t = monitor._next_retry_at
+        assert delays == pytest.approx([0.1, 0.2, 0.4, 0.8, 1.0, 1.0])
+        assert monitor.warning == "not connected"
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+
+        fail[0] = False
+        monitor._poll_once()
+        assert monitor.pressed is True
+        assert monitor.warning is None
+
+        clock.t += 0.010
+        monitor._poll_once()  # new outage: backoff starts again from the short delay
+        assert monitor.warning == "connection lost"
+        assert monitor._next_retry_at - clock.t == pytest.approx(0.1)
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 2
+
+
 def test_monitor_open_failure_closes_partial_transport():
     transport = ScriptedTransport([], open_error=OSError("permission denied"))
     monitor = CornixMonitor(CornixSettings(), transport_factory=lambda: transport)
@@ -424,7 +592,7 @@ def test_monitor_open_failure_closes_partial_transport():
 
 def test_monitor_background_thread_polls_reconnects_and_closes():
     pressed = matrix_with((7, 5))
-    first = ScriptedTransport([None])
+    first = ScriptedTransport([RuntimeError("BLE link lost")])
     second = FixedTransport(pressed)
     plan = [first, second]
 
@@ -476,6 +644,90 @@ def test_monitor_configure_disables_and_reenables_polling():
         time.sleep(0.01)
     assert monitor.pressed is True
     monitor.close()
+
+
+def test_monitor_default_reconnect_backoff_is_short():
+    clock = StepClock(0.0)
+
+    def factory():
+        raise CornixError("Cornix LP raw HID interface not found")
+
+    monitor = CornixMonitor(
+        CornixSettings(), transport_factory=factory, clock=clock
+    )
+    monitor._poll_once()
+    assert monitor._next_retry_at == pytest.approx(0.1)
+
+
+def test_monitor_poll_delay_uses_poll_start_and_handles_overrun():
+    clock = StepClock(100.0)
+    monitor = CornixMonitor(CornixSettings(poll_ms=25.0), clock=clock)
+    clock.t = 100.010
+    assert monitor._poll_delay(100.0) == pytest.approx(0.015)
+    clock.t = 100.025
+    assert monitor._poll_delay(100.0) == pytest.approx(0.0)
+    clock.t = 100.040
+    assert monitor._poll_delay(100.0) == 0.0
+
+    with monitor._lock:
+        monitor._next_retry_at = 100.5
+    clock.t = 100.4
+    assert monitor._poll_delay(100.0) == pytest.approx(0.1)
+
+
+def test_monitor_run_schedules_next_poll_from_poll_start():
+    clock = StepClock(0.0)
+    monitor = CornixMonitor(CornixSettings(poll_ms=25.0), clock=clock)
+    timeouts = []
+
+    class FakeWake:
+        def wait(self, timeout):
+            timeouts.append(timeout)
+            clock.t += timeout
+            if len(timeouts) >= 3:
+                monitor._stop.set()
+            return True
+
+        def clear(self):
+            pass
+
+    monitor._wake = FakeWake()
+
+    def poll_once():
+        clock.t += 0.010  # simulate 10 ms of HID read time
+
+    monitor._poll_once = poll_once
+    monitor._run()
+    assert timeouts == pytest.approx([0.015, 0.015, 0.015])
+
+
+def test_monitor_run_skips_wait_when_poll_overruns_period():
+    clock = StepClock(0.0)
+    monitor = CornixMonitor(CornixSettings(poll_ms=20.0), clock=clock)
+    polls = []
+    waits = []
+
+    class FakeWake:
+        def wait(self, timeout):
+            waits.append(timeout)
+            clock.t += timeout
+            return False
+
+        def clear(self):
+            pass
+
+    monitor._wake = FakeWake()
+
+    def poll_once():
+        polls.append(clock.t)
+        clock.t += 0.030  # longer than poll_ms
+        if len(polls) >= 3:
+            monitor._stop.set()
+
+    monitor._poll_once = poll_once
+    monitor._run()
+    assert polls == pytest.approx([0.0, 0.030, 0.060])
+    assert waits == []
 
 
 def test_monitor_fine_due_uses_first_poll_timestamp_and_does_not_restart_on_repolls():

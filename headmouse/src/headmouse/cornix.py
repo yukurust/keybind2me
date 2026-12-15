@@ -38,8 +38,11 @@ DEFAULT_CORNIX_POLL_MS = 25.0
 DEFAULT_CORNIX_HOLD_MS = 40.0
 DEFAULT_CORNIX_ROW = 7
 DEFAULT_CORNIX_COL = 5
-HID_READ_TIMEOUT_MS = 200
-RECONNECT_DELAY_SECONDS = 1.0
+HID_READ_TIMEOUT_MS = 60
+INITIAL_RECONNECT_DELAY_SECONDS = 0.1
+MAX_RECONNECT_DELAY_SECONDS = 1.0
+RECONNECT_DELAY_SECONDS = INITIAL_RECONNECT_DELAY_SECONDS
+MAX_CONSECUTIVE_NO_RESPONSES = 3
 
 
 class CornixError(RuntimeError):
@@ -178,6 +181,9 @@ class HidCornixTransport:
     def read_matrix(self) -> bytes | None:
         if self._device is None:
             raise CornixError("Cornix raw HID device is not open")
+        # Reports from another client (for example CornixShow) may still be queued.
+        # Discard anything that is already waiting before sending a new request.
+        self._drain_pending()
         try:
             written = self._device.write(HID_WRITE_PAYLOAD)
         except Exception as e:
@@ -190,8 +196,11 @@ class HidCornixTransport:
                 pass
             raise CornixError(f"raw HID write failed: {detail or 'unknown error'}")
         deadline = time.monotonic() + max(0.001, self._timeout_ms / 1000.0)
-        while True:
+        latest: bytes | None = None
+        while latest is None:
             remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
             wait_ms = max(1, int(max(0.0, remaining) * 1000))
             try:
                 data = self._device.read(REPORT_SIZE, timeout_ms=wait_ms)
@@ -201,11 +210,30 @@ class HidCornixTransport:
                 return None
             matrix = parse_matrix_response(data)
             if matrix is not None:
-                return matrix
+                latest = matrix
             # A reply for another Vial command (or a malformed report): ignore it and
             # keep waiting briefly for our SWITCH_MATRIX_STATE response.
-            if time.monotonic() >= deadline:
-                return None
+        # Multiple matrix replies may be queued (for example our request and one from
+        # CornixShow). Consume everything immediately readable and keep the newest state.
+        while True:
+            try:
+                data = self._device.read(REPORT_SIZE, timeout_ms=0)
+            except Exception as e:
+                raise CornixError(f"raw HID read failed: {e}") from e
+            if not data:
+                return latest
+            matrix = parse_matrix_response(data)
+            if matrix is not None:
+                latest = matrix
+
+    def _drain_pending(self) -> None:
+        while True:
+            try:
+                data = self._device.read(REPORT_SIZE, timeout_ms=0)
+            except Exception as e:
+                raise CornixError(f"raw HID read failed: {e}") from e
+            if not data:
+                return
 
     def close(self) -> None:
         device, self._device = self._device, None
@@ -226,11 +254,13 @@ class CornixMonitor:
         transport_factory: Callable[[], CornixTransport] = HidCornixTransport,
         clock: Callable[[], float] = time.monotonic,
         reconnect_delay: float = RECONNECT_DELAY_SECONDS,
+        max_reconnect_delay: float = MAX_RECONNECT_DELAY_SECONDS,
     ):
         self._settings = settings or CornixSettings()
         self._transport_factory = transport_factory
         self._clock = clock
-        self._reconnect_delay = reconnect_delay
+        self._reconnect_delay = max(0.001, reconnect_delay)
+        self._max_reconnect_delay = max(self._reconnect_delay, max_reconnect_delay)
 
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -244,6 +274,8 @@ class CornixMonitor:
         self._matrix: bytes | None = None
         self._warning: str | None = None
         self._failing = False
+        self._no_response_count = 0
+        self._failure_count = 0
         self._next_retry_at = 0.0
 
     @property
@@ -322,6 +354,7 @@ class CornixMonitor:
         if settings != old_settings:
             with self._lock:
                 self._pressed_since = None
+                self._no_response_count = 0
         if not settings.enabled:
             self._stop_thread()
             self._close_transport()
@@ -331,7 +364,9 @@ class CornixMonitor:
                 self._matrix = None
                 self._warning = None
                 self._failing = False
-            self._next_retry_at = 0.0
+                self._no_response_count = 0
+                self._failure_count = 0
+                self._next_retry_at = 0.0
             return
         if not old_enabled and self._started and not self.running:
             self._start_thread()
@@ -346,6 +381,7 @@ class CornixMonitor:
             self._pressed = False
             self._pressed_since = None
             self._matrix = None
+            self._no_response_count = 0
 
     def _stop_thread(self) -> None:
         self._stop.set()
@@ -381,17 +417,29 @@ class CornixMonitor:
                     self._wake.wait(timeout=0.5)
                     self._wake.clear()
                     continue
-                now = self._clock()
-                if now >= self._next_retry_at:
+                started_at = self._clock()
+                with self._lock:
+                    should_poll = started_at >= self._next_retry_at
+                if should_poll:
                     self._poll_once()
-                if self._transport is None and self._next_retry_at > self._clock():
-                    delay = max(0.01, self._next_retry_at - self._clock())
-                else:
-                    delay = max(0.005, settings.poll_ms / 1000.0)
+                delay = self._poll_delay(started_at)
+                if delay <= 0.0:
+                    continue
                 self._wake.wait(timeout=delay)
                 self._wake.clear()
         finally:
             self._close_transport()
+
+    def _poll_delay(self, started_at: float) -> float:
+        """Delay until the next poll, measured from the start of the previous poll."""
+        now = self._clock()
+        with self._lock:
+            next_retry_at = self._next_retry_at
+        if self._transport is None and next_retry_at > now:
+            return max(0.0, next_retry_at - now)
+        period = max(0.0, self._settings.poll_ms / 1000.0)
+        elapsed = max(0.0, now - started_at)
+        return max(0.0, period - elapsed)
 
     # ------------------------------------------------------------------ polling
     def _poll_once(self) -> None:
@@ -400,6 +448,12 @@ class CornixMonitor:
         if not settings.enabled:
             self._set_pressed(False, None)
             self._close_transport()
+            with self._lock:
+                self._no_response_count = 0
+                self._failure_count = 0
+                self._failing = False
+                self._warning = None
+                self._next_retry_at = 0.0
             return
 
         transport = self._transport
@@ -421,23 +475,26 @@ class CornixMonitor:
             matrix = transport.read_matrix()
         except Exception as e:
             self._record_failure("connection lost", str(e) or type(e).__name__)
-            self._close_transport()
             return
 
         if matrix is None:
+            with self._lock:
+                self._no_response_count += 1
+                misses = self._no_response_count
+            if misses < MAX_CONSECUTIVE_NO_RESPONSES:
+                # A single missed reply (or two) is usually a BLE/CornixShow hiccup:
+                # keep the connection and hold timer alive and retry on the next poll.
+                return
             self._record_failure("no response", "raw HID returned no matrix response")
-            self._close_transport()
             return
 
         try:
             matrix_bytes = bytes(matrix)
         except (TypeError, ValueError):
             self._record_failure("invalid response", f"unexpected matrix payload {matrix!r}")
-            self._close_transport()
             return
         if not matrix_bytes:
             self._record_failure("invalid response", "empty matrix payload")
-            self._close_transport()
             return
 
         pressed = is_fine_key_pressed(matrix_bytes, settings.fine_keys)
@@ -452,8 +509,10 @@ class CornixMonitor:
             self._pressed = pressed
             was_failing = self._failing
             self._failing = False
+            self._no_response_count = 0
+            self._failure_count = 0
             self._warning = None
-        self._next_retry_at = 0.0
+            self._next_retry_at = 0.0
         if was_failing:
             log.info("Cornix LP raw HID monitor recovered")
 
@@ -462,6 +521,7 @@ class CornixMonitor:
             self._pressed = pressed
             self._pressed_since = None
             self._matrix = matrix
+            self._no_response_count = 0
 
     def _record_failure(self, short: str, detail: str) -> None:
         now = self._clock()
@@ -469,10 +529,18 @@ class CornixMonitor:
             self._pressed = False
             self._pressed_since = None
             self._matrix = None
+            self._no_response_count = 0
             self._warning = short
             first = not self._failing
             self._failing = True
-        self._next_retry_at = now + self._reconnect_delay
+            self._failure_count += 1
+            exponent = min(self._failure_count - 1, 30)
+            delay = min(
+                self._reconnect_delay * (2**exponent),
+                self._max_reconnect_delay,
+            )
+            self._next_retry_at = now + delay
+        self._close_transport()
         if first:
             log.warning(
                 "Cornix LP raw HID monitor unavailable (%s): %s; Cornix fine mode is "

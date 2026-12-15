@@ -13,18 +13,23 @@ import rumps
 from .config import Config, ConfigError
 from .controller import Controller, State
 from .cursor import accessibility_trusted
-from .hotkey import HOTKEY_LABEL, RECENTER_HOTKEY_LABEL, GlobalHotkey
+from .hotkey import GlobalHotkey
 from .runner import TrackingLoop
 
 log = logging.getLogger(__name__)
 
 _TITLES = {
     State.CALIBRATING: "HM 🎯",
+    State.SIMPLE_CALIBRATING: "HM 🎯",
     State.RECENTERING: "HM 🎯",
     State.RUNNING: "HM ●",
     State.PAUSED: "HM ⏸",
     State.FACE_LOST: "HM ◌",
 }
+
+
+def _with_hotkey(title: str, hotkey_label: str) -> str:
+    return f"{title} ({hotkey_label})" if hotkey_label else title
 
 
 class HeadMouseApp(rumps.App):
@@ -42,28 +47,62 @@ class HeadMouseApp(rumps.App):
         self._reload_config = reload_config
         self._fatal: str | None = None
         self._notice: str | None = None  # transient problem to show in the status line
-        self._hotkey = GlobalHotkey(self._on_hotkey, self._on_recenter_hotkey)
+        self._hotkey = GlobalHotkey(
+            self._on_hotkey,
+            self._on_recenter_hotkey,
+            self._on_simple_calibrate_hotkey,
+            bindings=controller.config.hotkeys.bindings(),
+        )
 
+        hk = controller.config.hotkeys
         self._status_item = rumps.MenuItem("Starting…")
         self._cal_status_item = rumps.MenuItem(self._controller.calibration_status)
-        self._pause_item = rumps.MenuItem(f"Pause ({HOTKEY_LABEL})", callback=self._on_pause)
+        self._hotkey_warn_item = rumps.MenuItem("")
+        self._pause_item = rumps.MenuItem(
+            _with_hotkey("Pause", hk.pause), callback=self._on_pause
+        )
+        self._simple_cal_item = rumps.MenuItem(
+            _with_hotkey("Simple calibration (center only)", hk.simple_calibrate),
+            callback=self._on_simple_calibrate,
+        )
+        self._recenter_item = rumps.MenuItem(
+            _with_hotkey("Recenter — look at center", hk.recenter),
+            callback=self._on_recenter,
+        )
         self.menu = [
             self._status_item,
             self._cal_status_item,
+            self._hotkey_warn_item,
             None,
             self._pause_item,
-            rumps.MenuItem(
-                f"Recenter — look at center ({RECENTER_HOTKEY_LABEL})",
-                callback=self._on_recenter,
-            ),
+            self._simple_cal_item,
+            self._recenter_item,
             rumps.MenuItem("Full calibration", callback=self._on_recalibrate),
             rumps.MenuItem("Reload config", callback=self._on_reload),
             rumps.MenuItem("Open config", callback=self._on_open_config),
             None,
             rumps.MenuItem("Quit", callback=self._on_quit),
         ]
+        self._sync_hotkey_labels()
         self._timer = rumps.Timer(self._tick, 0.25)
         self._first_tick = True
+
+    def _sync_hotkey_labels(self) -> None:
+        hk = self._controller.config.hotkeys
+        verb = "Resume" if self._controller.state == State.PAUSED else "Pause"
+        self._pause_item.title = _with_hotkey(verb, hk.pause)
+        self._simple_cal_item.title = _with_hotkey(
+            "Simple calibration (center only)", hk.simple_calibrate
+        )
+        self._recenter_item.title = _with_hotkey("Recenter — look at center", hk.recenter)
+        if hk.warnings:
+            self._hotkey_warn_item.title = f"⚠️ {hk.warnings[0]}"
+            if hasattr(self._hotkey_warn_item, "_menuitem"):
+                self._hotkey_warn_item._menuitem.setHidden_(False)
+        else:
+            self._hotkey_warn_item.title = ""
+            if hasattr(self._hotkey_warn_item, "_menuitem"):
+                self._hotkey_warn_item._menuitem.setHidden_(True)
 
     # ------------------------------------------------------------------ events from worker
     def on_loop_event(self, kind: str, **info: object) -> None:
@@ -102,26 +141,30 @@ class HeadMouseApp(rumps.App):
             except Exception:
                 log.debug("could not install the SIGINT handler", exc_info=True)
             if not self._hotkey.install():
-                log.warning("global hotkey unavailable; use the menu bar to pause")
+                log.warning("global hotkey unavailable; use the menu bar or 'headmouse trigger'")
             if accessibility_trusted() is False:
+                hk = self._controller.config.hotkeys
+                active = " / ".join(
+                    label
+                    for label in (hk.pause, hk.recenter, hk.simple_calibrate)
+                    if label
+                )
                 log.warning(
                     "Accessibility permission is missing for this app/terminal. Cursor movement "
-                    "and the %s / %s hotkeys may not work; see the README.",
-                    HOTKEY_LABEL,
-                    RECENTER_HOTKEY_LABEL,
+                    "and global hotkeys (%s) may not work; see the README.",
+                    active or "none",
                 )
         if self._loop.stopped:
             return
         state = self._controller.state
         self._cal_status_item.title = self._controller.calibration_status
+        self._sync_hotkey_labels()
         if self._fatal:
             self.title = "HM ⚠️"
             self._status_item.title = f"Stopped: {self._fatal.splitlines()[0]}"
             return
         self.title = "HM ⚠️" if self._notice else _TITLES[state]
         self._status_item.title = self._notice or self._controller.status
-        verb = "Resume" if state == State.PAUSED else "Pause"
-        self._pause_item.title = f"{verb} ({HOTKEY_LABEL})"
 
     def _on_hotkey(self) -> None:
         self._controller.request_toggle_pause()
@@ -129,8 +172,14 @@ class HeadMouseApp(rumps.App):
     def _on_recenter_hotkey(self) -> None:
         self._controller.request_recenter()
 
+    def _on_simple_calibrate_hotkey(self) -> None:
+        self._controller.request_simple_calibrate()
+
     def _on_pause(self, _item: rumps.MenuItem) -> None:
         self._controller.request_toggle_pause()
+
+    def _on_simple_calibrate(self, _item: rumps.MenuItem) -> None:
+        self._controller.request_simple_calibrate()
 
     def _on_recenter(self, _item: rumps.MenuItem) -> None:
         self._controller.request_recenter()
@@ -149,7 +198,9 @@ class HeadMouseApp(rumps.App):
             config, has_saved = loaded
             self._controller.request_reload(config, has_saved_calibration=has_saved)
         else:
-            self._controller.request_reload(loaded)
+            config = loaded
+            self._controller.request_reload(config)
+        self._hotkey.set_bindings(config.hotkeys.bindings())
 
     def _on_open_config(self, _item: rumps.MenuItem) -> None:
         subprocess.Popen(["open", "-t", str(self._config_path)])

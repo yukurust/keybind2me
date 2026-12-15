@@ -209,6 +209,73 @@ def test_manual_recenter_updates_only_neutral_preserves_range_and_saves(make):
     assert cursor.position()[0] == pytest.approx(W - 1, abs=1.0)
 
 
+def test_simple_calibration_sets_neutral_and_default_range_around_center_and_saves(make):
+    saved = []
+    events = []
+    # Start from a narrow, asymmetric 5-point calibration so we can prove simple calibration
+    # resets the angular range to ±DEFAULT_YAW_HALF_RANGE / ±DEFAULT_PITCH_HALF_RANGE
+    # (unlike recenter, which preserves the old asymmetric spans).
+    asymmetric = Calibration(
+        yaw_center=-0.10,
+        pitch_center=0.05,
+        yaw_min=-0.25,  # left span 0.15
+        yaw_max=0.35,  # right span 0.45
+        pitch_min=-0.05,  # down span 0.10
+        pitch_max=0.35,  # up span 0.30
+    )
+    ctrl, cursor, sim = make(
+        Config(calibration=asymmetric),
+        has_saved=True,
+        saved=saved,
+        events=events,
+        time_formatter=lambda: "20:25:00",
+    )
+    sim.hold(-0.10, 0.05, 0.3)
+
+    # Trigger Simple calibration while looking at screen center (0.22, -0.06).
+    ctrl.request_simple_calibrate()
+    n_moves = len(cursor.moves)
+    sim.hold(0.22, -0.06, 0.5)
+    assert ctrl.state == State.SIMPLE_CALIBRATING
+    assert ctrl.status.startswith("Simple calibrating:")
+    assert len(cursor.moves) == n_moves  # cursor halted while measuring
+    ctrl.request_pause()  # pause ignored while measuring
+    ctrl.request_toggle_pause()
+
+    sim.hold(0.22, -0.06, 0.9)  # total 1.4 s >= 1.2 s simple calibration hold
+    assert ctrl.state == State.RUNNING
+    assert ctrl.calibration_status == "Calibration: last simple 20:25:00"
+    assert any(k == "simple_calibration_start" for k, _ in events)
+    assert any(k == "simple_calibration_done" for k, _ in events)
+
+    cal = ctrl.config.calibration
+    assert (cal.yaw_center, cal.pitch_center) == pytest.approx((0.22, -0.06))
+    assert cal.yaw_min == pytest.approx(0.22 - DEFAULT_YAW_HALF_RANGE)
+    assert cal.yaw_max == pytest.approx(0.22 + DEFAULT_YAW_HALF_RANGE)
+    assert cal.pitch_min == pytest.approx(-0.06 - DEFAULT_PITCH_HALF_RANGE)
+    assert cal.pitch_max == pytest.approx(-0.06 + DEFAULT_PITCH_HALF_RANGE)
+    assert saved == [cal]
+
+    # Screen center and edges now follow the new symmetric range around (0.22, -0.06).
+    sim.hold(0.22, -0.06, 0.5)
+    assert cursor.position() == pytest.approx((CX, CY), abs=1.0)
+    sim.hold(0.22 - DEFAULT_YAW_HALF_RANGE, -0.06, 2.0)
+    assert cursor.position()[0] == pytest.approx(0.0, abs=1.0)
+    sim.hold(0.22 + DEFAULT_YAW_HALF_RANGE, -0.06, 2.0)
+    assert cursor.position()[0] == pytest.approx(W - 1, abs=1.0)
+
+
+def test_simple_calibration_respects_custom_half_ranges_in_config(make):
+    saved = []
+    cfg = Config(yaw_half_range=0.45, pitch_half_range=0.28)
+    ctrl, cursor, sim = make(cfg, simple_calibrate=True, saved=saved)
+    assert ctrl.state == State.SIMPLE_CALIBRATING
+    sim.hold(0.10, 0.04, 1.4)
+    assert ctrl.state == State.RUNNING
+    expected = Calibration.from_center(0.10, 0.04, yaw_half_range=0.45, pitch_half_range=0.28)
+    assert saved == [expected]
+
+
 def test_auto_recenter_waits_for_stable_face_cues_1_5s_and_saves(make):
     saved = []
     events = []

@@ -71,3 +71,17 @@ class Announcer:
         elif kind == "recenter_done":
             log.info("recenter done")
             self._sound("Glass")
+        elif kind == "simple_calibration_start":
+            log.info(
+                "simple calibration (measuring): %s (%.1fs)",
+                info.get("prompt"),
+                info.get("hold_seconds", 1.2),
+            )
+            self._sound("Tink")
+            self._speak("center")
+        elif kind == "simple_calibration_retry":
+            log.warning("simple calibration repeated: %s", info.get("reason"))
+            self._sound("Basso")
+        elif kind == "simple_calibration_done":
+            log.info("simple calibration done")
+            self._sound("Glass")

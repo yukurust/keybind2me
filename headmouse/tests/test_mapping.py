@@ -169,3 +169,17 @@ def test_with_center_updates_neutral_and_preserves_asymmetric_ranges():
     assert screen(m, 0.5 + 0.2, -0.25)[0] == pytest.approx(W - 1)
     assert screen(m, 0.5, -0.25 + 0.3)[1] == pytest.approx(0.0)
     assert screen(m, 0.5, -0.25 - 0.1)[1] == pytest.approx(H - 1)
+
+
+def test_from_center_builds_symmetric_range_around_center():
+    cal = Calibration.from_center(0.15, -0.08)
+    assert cal.is_valid()
+    assert (cal.yaw_center, cal.pitch_center) == pytest.approx((0.15, -0.08))
+    assert cal.yaw_min == pytest.approx(0.15 - DEFAULT_YAW_HALF_RANGE)
+    assert cal.yaw_max == pytest.approx(0.15 + DEFAULT_YAW_HALF_RANGE)
+    assert cal.pitch_min == pytest.approx(-0.08 - DEFAULT_PITCH_HALF_RANGE)
+    assert cal.pitch_max == pytest.approx(-0.08 + DEFAULT_PITCH_HALF_RANGE)
+
+    custom = Calibration.from_center(0.1, 0.2, yaw_half_range=0.45, pitch_half_range=0.25)
+    assert (custom.yaw_min, custom.yaw_max) == pytest.approx((-0.35, 0.55))
+    assert (custom.pitch_min, custom.pitch_max) == pytest.approx((-0.05, 0.45))

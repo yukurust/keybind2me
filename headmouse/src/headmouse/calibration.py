@@ -19,8 +19,9 @@ STABLE_MIN_SAMPLES = 10
 STABLE_MAX_SPREAD = 0.06  # radians (~3.4 deg) peak-to-peak within the window
 STABLE_MAX_GAP = 0.2  # seconds without a face resets the stability window
 
-# Recentering (updates neutral only, preserves angular ranges).
+# Recentering (updates neutral only, preserves angular ranges) and simple 1-point calibration.
 RECENTER_HOLD_SECONDS = 1.0  # manual recenter (⌃⌥⌘R / menu bar)
+SIMPLE_CALIBRATE_HOLD_SECONDS = 1.2  # simple 1-point calibration (⌃⌥⌘C / menu bar / CLI trigger)
 AUTO_RECENTER_HOLD_SECONDS = 1.5  # --auto-recenter ("center" cue + 1.5 s sampling)
 RECENTER_MIN_SAMPLES = 10
 

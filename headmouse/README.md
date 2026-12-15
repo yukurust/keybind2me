@@ -25,7 +25,7 @@ uv run headmouse
 
 - `~/.config/headmouse/config.json` に保存済みの `calibration` があれば自動で読み込み、すぐにメニューバーの `HM ●` の状態でカーソル制御が始まります（メニュー表示は `Calibration: saved`）。
 - 保存済みのキャリブレーションがないときは、既定の角度範囲（yaw ±0.35 rad＝約 ±20°、pitch ±0.21 rad＝約 ±12°）を使い、最初に約 0.5 秒安定して検出した顔の向きをニュートラル（画面中央）として採用します（メニュー表示は `Calibration: default`）。音声プロンプトや 5 点フローは出しません。
-- 座り位置やカメラの向きが変わって中央がずれたときは、画面中央を見た状態で `⌃⌥⌘R`（またはメニューの `Recenter — look at center (⌃⌥⌘R)`）を押すと、約 1 秒でニュートラルだけを合わせ直せます。
+- 画面中央を見た状態で `⌃⌥⌘C` を押すと、中央 1 点だけで中立と既定の角度範囲の両方を決めて保存する簡易キャリブレーション（Simple calibration）を約 1.2 秒で実行できます。5 点キャリブレーションで測った角度幅を保ったまま中立だけを直したいときは `⌃⌥⌘R`（Recenter）を使います。
 
 終了はメニューの Quit、またはターミナルでの Ctrl-C です。終了時にカーソルは動かしません。
 
@@ -33,10 +33,11 @@ uv run headmouse
 
 ```sh
 uv run headmouse                              # 保存済み設定（なければ既定範囲＋最初の安定姿勢）で起動
+uv run headmouse --simple-calibrate           # 起動時に中央 1 点だけの簡易キャリブレーションを実行
 uv run headmouse --auto-recenter              # 起動後に顔が安定したら 1.5 秒の center 案内を出してニュートラルを採取
 uv run headmouse --calibrate                  # 起動時に 5 点キャリブレーション（中央・左・右・上・下）を実行
+uv run headmouse trigger simple-calibrate     # すでに起動中の headmouse で簡易キャリブレーションを実行
 uv run headmouse --dry-run                    # カーソルを動かさず yaw/pitch と対応先をログに出す
-uv run headmouse --dry-run --calibrate        # 同上。先に 5 点キャリブレーションも行う
 uv run headmouse --gain 1.5 --curve 1.3       # 設定ファイルの値を一時的に上書きする
 uv run headmouse --no-menubar                 # メニューバーなしでターミナルだけで動かす（Ctrl-C で終了）
 uv run headmouse --help
@@ -45,10 +46,12 @@ uv run headmouse --help
 | オプション | 対応する設定 | 内容 |
 | --- | --- | --- |
 | `--config PATH` | | 設定ファイルの場所（既定 `~/.config/headmouse/config.json`） |
+| `--socket PATH` | | `headmouse trigger` 用の制御ソケット（既定 `~/.cache/headmouse/control.sock`） |
 | `--camera N` | `camera_index` | カメラの番号 |
 | `--gain G` / `--gain-x` / `--gain-y` | `gain_x` / `gain_y` | ゲイン。`--gain` は両軸、個別指定が優先 |
 | `--curve C` | `curve` | 応答カーブ |
 | `--min-cutoff F` / `--beta B` | `one_euro` | One Euro フィルタ |
+| `--simple-calibrate` | | 起動時に中央 1 点の簡易キャリブレーションを行う |
 | `--calibrate` | | 起動時に 5 点キャリブレーションを行う |
 | `--auto-recenter` | | 起動後に顔が安定したら 1.5 秒の `center` キューを出し、ニュートラルを自動採取する（既定オフ） |
 | `--use-saved-calibration` | | 後方互換のエイリアス（既定動作と同じ） |
@@ -59,27 +62,46 @@ uv run headmouse --help
 
 コマンドラインの値は設定ファイルより優先され、メニューの Reload config をしても保たれます。
 
-## リセンターと 5 点キャリブレーション
+## 3 種類のキャリブレーションとリセンター
 
-### 手動リセンター（ドリフト時の手順）
+状況に応じて、中央 1 点だけの 2 種類（Simple calibration / Recenter）と 5 点の Full calibration を使い分けられます。
 
-椅子に座り直したりカメラの角度が変わったりして画面中央の位置がずれたときは、5 点キャリブレーションをやり直す必要はありません。
+| 機能 | 既定ホットキー / メニュー / CLI | 見るところ・時間 | 更新される値 | 使いどころ |
+| --- | --- | --- | --- | --- |
+| Simple calibration | `⌃⌥⌘C` / `Simple calibration (center only)` / `trigger simple-calibrate` | 画面中央のみ（約 1.2 秒） | 中立（`yaw_center` / `pitch_center`）と角度範囲の両方（中心の周りに `±yaw_half_range` / `±pitch_half_range` を設定して保存） | 初回の基準づくりや、中央 1 点だけで中立と角度範囲をまとめて決め直したいとき |
+| Recenter | `⌃⌥⌘R` / `Recenter — look at center` / `trigger recenter` | 画面中央のみ（約 1.0 秒） | 中立（`yaw_center` / `pitch_center`）のみ更新して保存。左右・上下の角度幅は保持 | 5 点キャリブレーションで測った非対称な可動域などを保ったまま、座り直しやカメラのずれだけを直したいとき |
+| Full calibration | `Full calibration` / `--calibrate` / `trigger calibrate` | 中央・左・右・上・下の 5 点（計 約 22 秒） | 中立と 4 端すべての実測角度を保存（非対称な可動域に対応） | 左右・上下で首の回りやすさが違うときや、画面サイズに合わせて 4 端の角度自体を測り直したいとき |
+
+### 簡易キャリブレーション（Simple calibration: center only）
+
+画面中央を見るだけで中立と角度範囲の両方を決める方法です。
 
 1. 普段の姿勢で画面中央を見る
-2. `⌃⌥⌘R` を押す（またはメニューバーの `Recenter — look at center (⌃⌥⌘R)` を選ぶ）
-3. `Tink` の音から約 1 秒その向きを保つと `Glass` の音が鳴り、`yaw_center` / `pitch_center` だけが更新される
+2. `⌃⌥⌘C` を押す（またはメニューバーの `Simple calibration (center only)`、`uv run headmouse trigger simple-calibrate` を実行する）
+3. `Tink` の音と `center` の音声が鳴り、メニューバーが `HM 🎯`（`Simple calibrating: Look at the CENTER of the screen`）になって計測が始まる
+4. 約 1.2 秒そのまま中央を見続けると `Glass` の音が鳴って完了し、`HM ●` に戻る
 
-左右・上下の角度幅（5 点キャリブレーションで測った非対称な可動域や、既定の yaw ±20°・pitch ±12°）はそのまま保たれます。結果は `config.json` に保存され、メニューには `Calibration: last recenter HH:MM:SS` と表示されます。
+完了すると `yaw_center` / `pitch_center` が計測した中央値に更新され、その周りに `yaw_half_range`（既定 ±0.35 rad＝約 ±20°）と `pitch_half_range`（既定 ±0.21 rad＝約 ±12°）の対称な角度範囲が設定されて `~/.config/headmouse/config.json` に保存されます。メニューには `Calibration: last simple HH:MM:SS` と表示されます。
+
+### 手動リセンター（Recenter: ドリフト時の手順）
+
+5 点キャリブレーションで測った角度幅（または現在の角度幅）を壊さずに、椅子への座り直しやカメラ角度の変化による中央のずれだけを直したいときに使います。
+
+1. 普段の姿勢で画面中央を見る
+2. `⌃⌥⌘R` を押す（またはメニューバーの `Recenter — look at center` を選ぶ）
+3. `Tink` の音から約 1 秒その向きを保つと `Glass` の音が鳴り、`yaw_center` / `pitch_center` だけが更新・保存される
+
+メニューには `Calibration: last recenter HH:MM:SS` と表示されます。
 
 ### 起動時の自動リセンター（`--auto-recenter`）
 
-`--auto-recenter` を付けて起動すると、顔が約 0.5 秒安定して検出された時点で `center` の音声とステータス表示を出し、1.5 秒間サンプリングしてニュートラルを採取・保存します。既定ではオフで、普段は手動リセンター（`⌃⌥⌘R`）を使う想定です。
+`--auto-recenter` を付けて起動すると、顔が約 0.5 秒安定して検出された時点で `center` の音声とステータス表示を出し、1.5 秒間サンプリングしてニュートラルを採取・保存します。既定ではオフで、普段は `⌃⌥⌘C` または `⌃⌥⌘R` を手動で呼び出す想定です。
 
 なお、顔ロストからの復帰時や大きく頭を動かしたときには自動リセンターを行いません。動作中に基準が勝手に動くと絶対位置の対応がずれるため、ニュートラルの自動採取は起動時の初期検出または `--auto-recenter` に限っています。
 
-### 5 点キャリブレーション（`--calibrate` / `Full calibration`）の使いどころ
+### 5 点キャリブレーション（Full calibration）
 
-既定の角度範囲（yaw ±20°、pitch ±12°）と `--gain` の調整だけでは画面の端まで届きにくいときや、左右・上下で首の可動域が非対称なため 4 端の角度そのものを自分の姿勢に合わせて測り直したいときに使います。`uv run headmouse --calibrate` で起動するか、メニューバーの `Full calibration` からいつでも実行できます。
+既定の角度範囲と `--gain` の調整だけでは画面の端まで届きにくいときや、左右・上下で首の可動域が非対称なため 4 端の角度そのものを測り直したいときに使います。`uv run headmouse --calibrate` で起動するか、メニューバーの `Full calibration` から実行できます。
 
 1. 画面中央を見る（音声は `center`）
 2. 左端を見る（`left`）
@@ -135,6 +157,13 @@ u = d * gain / (center - min)   (d <  0 のとき)
   "gain_y": 1.0,
   "curve": 1.0,
   "one_euro": { "min_cutoff": 1.0, "beta": 6.0 },
+  "yaw_half_range": 0.35,
+  "pitch_half_range": 0.21,
+  "hotkeys": {
+    "pause": "⌃⌥⌘H",
+    "recenter": "⌃⌥⌘R",
+    "simple_calibrate": "⌃⌥⌘C"
+  },
   "calibration": {
     "yaw_center": 0.0, "pitch_center": 0.0,
     "yaw_min": -0.35, "yaw_max": 0.35,
@@ -151,31 +180,79 @@ u = d * gain / (center - min)   (d <  0 のとき)
 | `curve` | 1.0 | 応答カーブの指数（0 より大きい値） |
 | `one_euro.min_cutoff` | 1.0 | One Euro フィルタの静止時のカットオフ周波数（Hz）。小さいほど滑らかで遅れも増えます |
 | `one_euro.beta` | 6.0 | 速く動いたときにカットオフを上げる強さ。大きいほど動作中の遅れが減ります |
-| `calibration.*` | 下記 | 中立と 4 端の角度（rad）。リセンターや 5 点キャリブレーションを実行すると保存されます |
+| `yaw_half_range`, `pitch_half_range` | 0.35, 0.21 | Simple calibration および未保存起動時に中心の周りに設定する角度の半幅（rad、0.03 以上） |
+| `hotkeys.pause` | `"⌃⌥⌘H"` | ポーズ切り替えのホットキー |
+| `hotkeys.recenter` | `"⌃⌥⌘R"` | Recenter（中立のみ更新）のホットキー |
+| `hotkeys.simple_calibrate` | `"⌃⌥⌘C"` | Simple calibration（中央 1 点で中立＋範囲を更新）のホットキー |
+| `calibration.*` | 下記 | 中立と 4 端の角度（rad）。Simple calibration、Recenter、5 点キャリブレーションで保存されます |
 | `voice_prompts` | true | キャリブレーションおよび `--auto-recenter` の音声案内 |
 
-初回起動時に作成される `config.json` には `calibration` キーを含めません。リセンターまたは 5 点キャリブレーションを一度保存すると `calibration` が書き込まれ、次回以降の起動で自動読み込みされます。`calibration` の `yaw_min` は左端、`yaw_max` は右端、`pitch_min` は下端、`pitch_max` は上端を向いたときの角度です。未保存時の既定の角度幅は yaw ±0.35 rad（約 ±20°）、pitch ±0.21 rad（約 ±12°）です。中立から各端まで 0.03 rad（約 1.7°）以上離れていない値は無効として扱います。
+初回起動時に作成される `config.json` には `calibration` キーを含めません。Simple calibration、Recenter、5 点キャリブレーションのいずれかを一度保存すると `calibration` が書き込まれ、次回以降の起動で自動読み込みされます。`calibration` の `yaw_min` は左端、`yaw_max` は右端、`pitch_min` は下端、`pitch_max` は上端を向いたときの角度です。既定の角度半幅は yaw ±0.35 rad（約 ±20°）、pitch ±0.21 rad（約 ±12°）です。中立から各端まで 0.03 rad（約 1.7°）以上離れていない値は無効として扱います。
+
+### ホットキーの変更方法
+
+`hotkeys` セクションでは次の書式でキーを指定できます（Reload config で再起動なしに反映されます）。
+
+- 修飾キー＋通常キー: `"⌃⌥⌘C"`, `"ctrl+opt+cmd+c"`, `"ctrl+shift+r"`, `"cmd+alt+p"` など（修飾キーは `ctrl` / `opt`（`alt`） / `shift` / `cmd`（`gui`）または `⌃` `⌥` `⇧` `⌘`）
+- 単独ファンクションキー（修飾キーなし可）: `"F13"`〜`"F20"`（および `"F1"`〜`"F12"`, `"eisu"`, `"kana"`）
+- 個別の無効化: `"none"`, `""`, または `null`
+
+通常文字キー（`"c"` など）を修飾キーなしで指定した場合や未知のキー名を書いた場合でも、アプリはクラッシュせず警告をログとメニューバー（`⚠️` 行）に出して既定のホットキーにフォールバックします。重複するキーを指定した場合は明示した項目が優先され、衝突した側は自動で無効化されます。
 
 One Euro フィルタは画面に対する割合（0 から 1。1 が画面の幅または高さ 1 つ分）に対してかけます。そのため `beta` の既定値は、角度や画素に対してかける場合よりも大きい 6.0 です。
 
 設定ファイルに不正な値があると、起動時はエラーで終了します（ファイルは書き換えません）。Reload config での不正はダイアログで知らせ、動作中の設定をそのまま使い続けます。キャリブレーションの保存は `calibration` だけを書き換え、ほかの項目や未知のキーは保ちます。
 
-## メニューバーとホットキー
+## メニューバー・ホットキー・外部トリガー
 
-| 項目 | 動作 |
-| --- | --- |
-| 状態表示 | `Running` / `Paused` / `No face (waiting)` / `Waiting for stable face…` / `Recentering: …` / `Calibrating n/5` / カメラの問題 |
-| キャリブレーション状態 | `Calibration: saved` / `Calibration: default` / `Calibration: last recenter HH:MM:SS` |
-| `Pause (⌃⌥⌘H)` / `Resume (⌃⌥⌘H)` | 一時停止と再開 |
-| `Recenter — look at center (⌃⌥⌘R)` | 画面中央を見た状態で約 1 秒サンプリングし、ニュートラルだけを更新・保存 |
-| `Full calibration` | 5 点キャリブレーション（完了まで停止し、中立と 4 端の範囲を保存） |
-| `Reload config` | 設定ファイルの再読み込み（`camera_index` を除く） |
-| `Open config` | 設定ファイルをテキストエディタで開く |
-| `Quit` | 終了 |
+| 項目 | 既定ホットキー | 動作 |
+| --- | --- | --- |
+| 状態表示 | | `Running` / `Paused` / `No face (waiting)` / `Waiting for stable face…` / `Simple calibrating: …` / `Recentering: …` / `Calibrating n/5` / カメラの問題 |
+| キャリブレーション状態 | | `Calibration: saved` / `Calibration: default` / `Calibration: last simple HH:MM:SS` / `Calibration: last recenter HH:MM:SS` |
+| `Pause` / `Resume` | `⌃⌥⌘H` | 一時停止と再開 |
+| `Simple calibration (center only)` | `⌃⌥⌘C` | 画面中央を見た状態で約 1.2 秒サンプリングし、中立と角度範囲（既定 ±0.35 / ±0.21 rad）を更新・保存 |
+| `Recenter — look at center` | `⌃⌥⌘R` | 画面中央を見た状態で約 1 秒サンプリングし、角度幅を保ったまま中立だけを更新・保存 |
+| `Full calibration` | | 5 点キャリブレーション（完了まで停止し、中立と 4 端の範囲を保存） |
+| `Reload config` | | 設定ファイルとホットキーの再読み込み（`camera_index` を除く） |
+| `Open config` | | 設定ファイルをテキストエディタで開く |
+| `Quit` | | 終了 |
 
-アイコンは `HM ●`（動作中）、`HM ⏸`（ポーズ）、`HM ◌`（顔なし）、`HM 🎯`（リセンターまたはキャリブレーション中）、`HM ⚠️`（カメラの問題など）です。
+アイコンは `HM ●`（動作中）、`HM ⏸`（ポーズ）、`HM ◌`（顔なし）、`HM 🎯`（Simple calibration・Recenter・5 点キャリブレーションの計測中）、`HM ⚠️`（カメラの問題など）です。
 
-グローバルホットキーとして、`⌃⌥⌘H` でポーズと再開の切り替え、`⌃⌥⌘R` で手動リセンターを実行できます。受け付けには NSEvent のグローバルモニタを使うため、権限がないと反応しません。メニューバーの各項目は常に使えます。
+グローバルホットキーの受け付けには NSEvent のグローバルモニタを使うため、アクセシビリティ（または入力監視）の権限が必要です。メニューバーの各項目と下記の `headmouse trigger` コマンドは常時使えます。
+
+### Cornix キーボードからのキー割り当て例
+
+Cornix LP などの分割キーボードから任意の 1 キーで Simple calibration やポーズを呼び出すには、次の 2 通りの方法があります。
+
+1. 既定ホットキー（`⌃⌥⌘C` / `⌃⌥⌘R` / `⌃⌥⌘H`）をそのまま送る
+   - Vial / QMK（`vial.rocks`）: 割り当てたいレイヤーのキーを選び、`Quantum` タブの `LCAG(kc)`（Left Ctrl + Alt + GUI）とキーを組み合わせて設定します。
+     - Simple calibration（`⌃⌥⌘C`）: `LCAG(KC_C)`
+     - Recenter（`⌃⌥⌘R`）: `LCAG(KC_R)`
+     - Pause / Resume（`⌃⌥⌘H`）: `LCAG(KC_H)`
+   - ZMK ファームウェア: Simple calibration は `&kp LC(LA(LG(C)))`、Recenter は `&kp LC(LA(LG(R)))`、Pause / Resume は `&kp LC(LA(LG(H)))` を割り当てます。
+2. 未使用のファンクションキー（`F19` など）1 キーに置き換える
+   - `~/.config/headmouse/config.json` で `"hotkeys"` を変更し、メニューの `Reload config` を実行します。
+     ```json
+     "hotkeys": {
+       "pause": "F18",
+       "recenter": "⌃⌥⌘R",
+       "simple_calibrate": "F19"
+     }
+     ```
+   - Cornix 側のキーには修飾キーなしの `KC_F19`（ZMK なら `&kp F19`）を割り当てるだけで動作し、他アプリのショートカットとも干渉しません。
+
+### コマンドラインからの外部トリガー（`headmouse trigger`）
+
+起動中の `headmouse` は `~/.cache/headmouse/control.sock`（パーミッション `0600`）でローカル制御コマンドを受け付けます。別ターミナル、シェルスクリプト、AeroSpace の `exec-and-forget` などから呼び出せます。
+
+```sh
+uv run headmouse trigger simple-calibrate   # 中央 1 点の簡易キャリブレーションを開始
+uv run headmouse trigger recenter           # 中立のみ更新するリセンターを開始
+uv run headmouse trigger calibrate          # 5 点キャリブレーションを開始
+uv run headmouse trigger toggle-pause       # ポーズ／再開を切り替え（pause / resume も可）
+uv run headmouse trigger status             # 現在の状態を表示
+```
 
 ### ポーズと再開、顔が見えないとき
 
@@ -199,8 +276,8 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 | --- | --- |
 | ログに `cannot open camera 0`、または `camera opened but delivers no frames` が出る。メニューバーが `HM ⚠️` になる | カメラの許可がない、別アプリが使用中、または `camera_index` が違います。許可を確認します。許可を出した直後は 2 秒ごとに開き直すので、そのまま待てば動き出します |
 | `--dry-run` では yaw/pitch が出るが、通常起動ではカーソルが動かない | アクセシビリティの許可が必要です。起動時に警告のログが出ます |
-| `⌃⌥⌘H` / `⌃⌥⌘R` が反応しない | アクセシビリティ（または入力監視）の許可を確認します。メニューバーの Pause / Recenter で代用できます |
-| 座り直したら中央の位置がずれた | 画面中央を見た状態で `⌃⌥⌘R`（またはメニューの `Recenter`）を押し、約 1 秒そのまま保ちます |
+| `⌃⌥⌘H` / `⌃⌥⌘R` / `⌃⌥⌘C` が反応しない | アクセシビリティ（または入力監視）の許可を確認します。メニューバーの各項目や `uv run headmouse trigger simple-calibrate` で代用できます |
+| 座り直したら中央の位置がずれた | 画面中央を見た状態で、範囲ごと合わせ直すなら `⌃⌥⌘C`（Simple calibration）、5 点の範囲を保ったまま中立だけ直すなら `⌃⌥⌘R`（Recenter）を押し、約 1 秒そのまま保ちます |
 | 顔が検出されず `No face (waiting)` のまま | 明るさ、カメラの向き、顔がフレームに入っているかを確認します |
 | 動きの向きが逆に感じる | 角度の定義とキャリブレーションの順番を確認します。実機で yaw の符号が想定と違う場合は報告してください |
 
@@ -230,12 +307,12 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 実カメラでの動作は、次の手順で確認してください。
 
 1. 初回起動（保存なし）: `~/.config/headmouse/config.json` がない（または `calibration` が未保存の）状態で `uv run headmouse` を起動し、5 点フローなしで顔が安定した時点から既定範囲（yaw ±20°、pitch ±12°）でカーソルが動くこと、メニューに `Calibration: default` と出ることを確認する。
-2. 手動リセンター: 画面中央を見た状態で `⌃⌥⌘R`（またはメニューの `Recenter — look at center (⌃⌥⌘R)`）を押し、約 1 秒後に中央が合い、メニューが `Calibration: last recenter ...` に変わること、再起動すると保存済みの値（`Calibration: saved`）ですぐ動き出すことを確認する。
-3. 5 点キャリブレーション: 既定の角度範囲が合わない場合や可動域を測り直したい場合に `uv run headmouse --calibrate`（またはメニューの `Full calibration`）を実行し、5 点の音声案内に従って四隅まで届く範囲が保存されることを確認する。
-4. 起動時自動リセンター（任意）: `uv run headmouse --auto-recenter` で起動し、顔が安定したあと `center` の案内（1.5 秒）でニュートラルが採取されることを確認する。
-5. 速度感・応答カーブ・平滑化: `--gain 1.5`、`--curve 1.5`、`--min-cutoff 0.5`、`--beta 10` などを試し、気に入った値を設定ファイルに書く。
-6. ポーズと顔なし: `⌃⌥⌘H` でポーズと再開ができること、カメラを手で覆って外したときに勝手にリセンターされず元の位置から続きで動くことを確認する。
-7. Quit とクリック併用: Quit でカーソル制御とカメラが止まること、Cornix LP キーボードでのクリックが頭で動かしたカーソル位置で効くこと。
+2. 簡易キャリブレーション（Simple calibration）: 画面中央を見た状態で `⌃⌥⌘C`（またはメニューの `Simple calibration (center only)`、別ターミナルからの `uv run headmouse trigger simple-calibrate`）を実行し、`center` の音声と `HM 🎯` 表示のあと約 1.2 秒で `Glass` 音が鳴って中央と範囲が設定・保存され、メニューが `Calibration: last simple ...` になることを確認する。
+3. 手動リセンター（Recenter）: 画面中央を見た状態で `⌃⌥⌘R`（またはメニューの `Recenter — look at center`）を押し、約 1 秒後に既存の角度幅を保ったまま中立だけが更新され、メニューが `Calibration: last recenter ...` に変わること、再起動すると保存済みの値（`Calibration: saved`）ですぐ動き出すことを確認する。
+4. ホットキー変更と Cornix 連携: `config.json` の `hotkeys.simple_calibrate` を `"F19"` などに変えて `Reload config` し、Cornix 側に割り当てたキーから呼び出せることを確認する。
+5. 5 点キャリブレーション: 左右・上下の可動域そのものを実測したい場合に `uv run headmouse --calibrate`（またはメニューの `Full calibration`）を実行し、5 点の音声案内に従って四隅まで届く範囲が保存されることを確認する。
+6. 速度感・応答カーブ・平滑化: `--gain 1.5`、`--curve 1.5`、`--min-cutoff 0.5`、`--beta 10` などを試し、気に入った値を設定ファイルに書く。
+7. ポーズと顔なし・Quit: `⌃⌥⌘H` でポーズと再開ができること、カメラを手で覆って外したときに勝手にリセンターされず元の位置から続きで動くこと、Quit でカーソル制御とカメラが止まること、Cornix LP キーボードでのクリックが頭で動かしたカーソル位置で効くこと。
 
 気に入った値が見つかったら、設定ファイルに書くか、起動コマンドにオプションとして付けてください。
 
@@ -259,6 +336,7 @@ uv run ruff check .
 | `src/headmouse/tracker.py` | カメラ、モデルのダウンロード、FaceLandmarker |
 | `src/headmouse/runner.py` | カメラから制御までの 30 fps ループ |
 | `src/headmouse/cursor.py` | Quartz のカーソル操作と、テスト・`--dry-run` 用の仮想カーソル |
-| `src/headmouse/app.py`, `hotkey.py`, `announcer.py` | メニューバー、ホットキー、音声案内 |
+| `src/headmouse/ipc.py` | `headmouse trigger` 用のローカル Unix ドメインソケット制御 |
+| `src/headmouse/app.py`, `hotkey.py`, `announcer.py` | メニューバー、設定可能なグローバルホットキー、音声案内 |
 
 テストは、既知の yaw / pitch の列を合成して流し、保存済み・未保存の起動、リセンター、5 点キャリブレーションからカーソル位置、ポーズ、再開、顔なし、終了までの動作を確認しています。

@@ -22,7 +22,7 @@ from .config import (
 )
 from .controller import Controller
 from .cursor import QuartzCursor, ScreenRect, VirtualCursor, primary_display_rect
-from .hotkey import HOTKEY_LABEL, RECENTER_HOTKEY_LABEL
+from .ipc import CONTROL_SOCKET_PATH, TRIGGER_ACTIONS, ControlError, ControlServer, send_trigger
 from .runner import TrackingLoop
 
 log = logging.getLogger("headmouse")
@@ -33,8 +33,19 @@ def build_parser() -> argparse.ArgumentParser:
         prog="headmouse",
         description="Move the macOS cursor to an absolute position given by your head pose. "
         "Moves the cursor only; never clicks.",
+        epilog=(
+            "To trigger an action on a running headmouse instance from the command line:\n"
+            f"  headmouse trigger {{{','.join(TRIGGER_ACTIONS)}}}"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--config", type=Path, default=CONFIG_PATH, help=f"config file ({CONFIG_PATH})")
+    p.add_argument(
+        "--socket",
+        type=Path,
+        default=CONTROL_SOCKET_PATH,
+        help=f"control socket for 'headmouse trigger' ({CONTROL_SOCKET_PATH})",
+    )
     p.add_argument(
         "--camera", type=int, dest="camera_index", help="camera index (config: camera_index)"
     )
@@ -55,6 +66,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--calibrate",
         action="store_true",
         help="run the 5-point calibration flow on startup",
+    )
+    cal_group.add_argument(
+        "--simple-calibrate",
+        action="store_true",
+        help="run simple 1-point center calibration on startup (sets neutral + default range)",
     )
     cal_group.add_argument(
         "--auto-recenter",
@@ -82,6 +98,21 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def build_trigger_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="headmouse trigger",
+        description="Trigger an action on an already-running headmouse process.",
+    )
+    p.add_argument("action", choices=TRIGGER_ACTIONS, help="action to trigger")
+    p.add_argument(
+        "--socket",
+        type=Path,
+        default=CONTROL_SOCKET_PATH,
+        help=f"control socket path ({CONTROL_SOCKET_PATH})",
+    )
+    return p
+
+
 def overrides_from_args(args: argparse.Namespace) -> Overrides:
     return Overrides(
         camera_index=args.camera_index,
@@ -101,33 +132,60 @@ def _make_loader(path: Path, overrides: Overrides):
     return load
 
 
-def _startup_message(args: argparse.Namespace, has_saved: bool) -> str:
+def _hotkey_summary(config: Config) -> str:
+    hk = config.hotkeys
+    parts = []
+    if hk.simple_calibrate:
+        parts.append(f"{hk.simple_calibrate} simple calibrate")
+    if hk.recenter:
+        parts.append(f"{hk.recenter} recenter")
+    if hk.pause:
+        parts.append(f"{hk.pause} pause")
+    return ", ".join(parts) if parts else "hotkeys disabled"
+
+
+def _startup_message(args: argparse.Namespace, config: Config, has_saved: bool) -> str:
+    keys = _hotkey_summary(config)
     if args.calibrate:
         return (
             "headmouse is running in the menu bar (HM). 5-point calibration starts now: "
             "follow the spoken prompts (center, left, right, up, down)."
         )
+    if args.simple_calibrate:
+        return (
+            "headmouse is running in the menu bar (HM). Simple calibration (center only) "
+            f"starts now: look at the center of the screen. ({keys})"
+        )
     if args.auto_recenter:
         return (
             "headmouse is running in the menu bar (HM). Auto-recenter will prompt 'center' "
-            f"(1.5s) once your face is stable. ({RECENTER_HOTKEY_LABEL} recenter, "
-            f"{HOTKEY_LABEL} pause)"
+            f"(1.5s) once your face is stable. ({keys})"
         )
     if has_saved:
-        return (
-            "headmouse is running in the menu bar (HM) using saved calibration. "
-            f"Look at center and press {RECENTER_HOTKEY_LABEL} to recenter, "
-            f"{HOTKEY_LABEL} to pause."
-        )
+        return f"headmouse is running in the menu bar (HM) using saved calibration. ({keys})"
     return (
         "headmouse is running in the menu bar (HM) with default range (neutral set from first "
-        f"stable face). Look at center and press {RECENTER_HOTKEY_LABEL} to recenter, "
-        f"{HOTKEY_LABEL} to pause."
+        f"stable face). ({keys})"
     )
 
 
+def _run_trigger(argv: list[str]) -> int:
+    args = build_trigger_parser().parse_args(argv)
+    try:
+        reply = send_trigger(args.action, args.socket)
+    except ControlError as e:
+        print(f"headmouse: {e}", file=sys.stderr)
+        return 1
+    print(reply)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "trigger":
+        return _run_trigger(raw_argv[1:])
+
+    args = build_parser().parse_args(raw_argv)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
@@ -168,6 +226,7 @@ def main(argv: list[str] | None = None) -> int:
         save_calibration=lambda cal: save_calibration(cal, args.config),
         has_saved_calibration=has_saved,
         calibrate=args.calibrate,
+        simple_calibrate=args.simple_calibrate,
         auto_recenter=args.auto_recenter,
     )
     log_interval = args.log_interval if (args.dry_run or args.verbose) else None
@@ -178,14 +237,17 @@ def main(argv: list[str] | None = None) -> int:
 
     from .app import HeadMouseApp
 
+    ipc_server = ControlServer(controller, args.socket)
     app = HeadMouseApp(controller, loop, args.config, load)
     loop.on_event = app.on_loop_event
-    print(_startup_message(args, has_saved))
+    print(_startup_message(args, config, has_saved))
+    ipc_server.start()
     loop.start()
     try:
         app.run()
     finally:
         controller.stop()
+        ipc_server.stop()
         loop.stop()
     return 1 if loop.error else 0
 
@@ -205,10 +267,17 @@ def _run_console(loop: TrackingLoop, controller: Controller, args: argparse.Name
     signal.signal(signal.SIGTERM, quit_handler)
     mode = "DRY RUN (cursor is never moved)" if args.dry_run else "live"
     log.info("headmouse %s, %s. Ctrl-C to quit.", __version__, mode)
+    ipc_server = None if args.dry_run else ControlServer(controller, args.socket)
+    if ipc_server is not None:
+        ipc_server.start()
     loop.start()
-    while not loop.stopped and loop.alive:
-        time.sleep(0.2)
-    loop.stop()
+    try:
+        while not loop.stopped and loop.alive:
+            time.sleep(0.2)
+    finally:
+        if ipc_server is not None:
+            ipc_server.stop()
+        loop.stop()
     return 1 if loop.error else 0
 
 

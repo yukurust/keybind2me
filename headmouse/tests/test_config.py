@@ -149,3 +149,61 @@ def test_overrides_win_and_are_validated():
         Overrides(curve=0).apply(base)
     with pytest.raises(ConfigError):
         Overrides(beta=-1).apply(base)
+
+
+def test_hotkey_config_load_override_and_disable():
+    cfg = config_from_dict(
+        {
+            "hotkeys": {
+                "simple_calibrate": "f19",
+                "recenter": "ctrl+shift+r",
+                "pause": "none",
+            },
+            "yaw_half_range": 0.42,
+            "pitch_half_range": 0.25,
+        }
+    )
+    assert cfg.hotkeys.warnings == ()
+    assert cfg.hotkeys.simple_calibrate == "F19"
+    assert cfg.hotkeys.recenter == "⌃⇧R"
+    assert cfg.hotkeys.pause == ""
+    assert cfg.yaw_half_range == 0.42 and cfg.pitch_half_range == 0.25
+    b = cfg.hotkeys.bindings()
+    assert b.pause is None
+    assert b.simple_calibrate.label == "F19"
+    assert b.recenter.label == "⌃⇧R"
+
+
+def test_invalid_hotkey_config_never_crashes_and_records_warnings():
+    # Bad key, unmodified plain letter, and unknown key entry -> warns & falls back to defaults.
+    cfg = config_from_dict(
+        {
+            "hotkeys": {
+                "simple_calibrate": "ctrl+banana",
+                "pause": "c",
+                "extra_action": "f18",
+            }
+        }
+    )
+    assert cfg.hotkeys.simple_calibrate == "⌃⌥⌘C"
+    assert cfg.hotkeys.pause == "⌃⌥⌘H"
+    assert cfg.hotkeys.recenter == "⌃⌥⌘R"
+    assert len(cfg.hotkeys.warnings) == 3
+
+    # Non-object hotkeys section also warns instead of crashing startup.
+    cfg2 = config_from_dict({"hotkeys": "not-an-object"})
+    assert cfg2.hotkeys.simple_calibrate == "⌃⌥⌘C"
+    assert cfg2.hotkeys.warnings
+
+    # Conflicting binding: explicit user choice wins over untouched default.
+    cfg3 = config_from_dict({"hotkeys": {"pause": "ctrl+opt+cmd+c"}})
+    assert cfg3.hotkeys.pause == "⌃⌥⌘C"
+    assert cfg3.hotkeys.simple_calibrate == ""
+    assert any("conflicts" in w for w in cfg3.hotkeys.warnings)
+
+
+def test_too_small_half_ranges_rejected():
+    with pytest.raises(ConfigError):
+        config_from_dict({"yaw_half_range": 0.01})
+    with pytest.raises(ConfigError):
+        config_from_dict({"pitch_half_range": 0.0})

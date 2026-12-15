@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import tempfile
@@ -10,7 +11,26 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from .mapping import Calibration
+from .hotkey import (
+    DEFAULT_PAUSE_BINDING,
+    DEFAULT_RECENTER_BINDING,
+    DEFAULT_SIMPLE_CALIBRATE_BINDING,
+    PAUSE_HOTKEY_LABEL,
+    RECENTER_HOTKEY_LABEL,
+    SIMPLE_CALIBRATE_HOTKEY_LABEL,
+    HotkeyBinding,
+    HotkeyBindings,
+    HotkeyError,
+    parse_hotkey,
+)
+from .mapping import (
+    DEFAULT_PITCH_HALF_RANGE,
+    DEFAULT_YAW_HALF_RANGE,
+    MIN_HALF_RANGE,
+    Calibration,
+)
+
+log = logging.getLogger(__name__)
 
 CONFIG_PATH = Path.home() / ".config" / "headmouse" / "config.json"
 
@@ -31,6 +51,34 @@ class OneEuroConfig:
 
 
 @dataclass(frozen=True)
+class HotkeyConfig:
+    pause: str = PAUSE_HOTKEY_LABEL
+    recenter: str = RECENTER_HOTKEY_LABEL
+    simple_calibrate: str = SIMPLE_CALIBRATE_HOTKEY_LABEL
+    warnings: tuple[str, ...] = field(default=(), compare=False, repr=False)
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "pause": self.pause,
+            "recenter": self.recenter,
+            "simple_calibrate": self.simple_calibrate,
+        }
+
+    def bindings(self) -> HotkeyBindings:
+        def _safe(spec: str, fallback: HotkeyBinding) -> HotkeyBinding | None:
+            try:
+                return parse_hotkey(spec)
+            except HotkeyError:
+                return fallback
+
+        return HotkeyBindings(
+            pause=_safe(self.pause, DEFAULT_PAUSE_BINDING),
+            recenter=_safe(self.recenter, DEFAULT_RECENTER_BINDING),
+            simple_calibrate=_safe(self.simple_calibrate, DEFAULT_SIMPLE_CALIBRATE_BINDING),
+        )
+
+
+@dataclass(frozen=True)
 class Config:
     camera_index: int = 0
     gain_x: float = 1.0
@@ -38,6 +86,9 @@ class Config:
     curve: float = 1.0
     one_euro: OneEuroConfig = field(default_factory=OneEuroConfig)
     calibration: Calibration = field(default_factory=Calibration)
+    yaw_half_range: float = DEFAULT_YAW_HALF_RANGE
+    pitch_half_range: float = DEFAULT_PITCH_HALF_RANGE
+    hotkeys: HotkeyConfig = field(default_factory=HotkeyConfig)
     # Speak the calibration prompts ("left", "right", ...) with macOS `say`.
     voice_prompts: bool = True
 
@@ -52,6 +103,9 @@ class Config:
                 "beta": self.one_euro.beta,
             },
             "calibration": self.calibration.as_dict(),
+            "yaw_half_range": self.yaw_half_range,
+            "pitch_half_range": self.pitch_half_range,
+            "hotkeys": self.hotkeys.to_dict(),
             "voice_prompts": self.voice_prompts,
         }
 
@@ -72,6 +126,71 @@ def _section(data: dict[str, Any], key: str) -> dict[str, Any]:
     return section
 
 
+def _hotkeys_from_dict(data: dict[str, Any]) -> HotkeyConfig:
+    """Parse ``hotkeys`` resiliently: invalid values warn and fall back instead of crashing."""
+    if "hotkeys" not in data or data["hotkeys"] is None:
+        return HotkeyConfig()
+    raw = data["hotkeys"]
+    if not isinstance(raw, dict):
+        msg = f"'hotkeys' must be an object, got {type(raw).__name__}; using defaults"
+        log.warning("hotkey config: %s", msg)
+        return HotkeyConfig(warnings=(msg,))
+
+    defaults: dict[str, HotkeyBinding] = {
+        "pause": DEFAULT_PAUSE_BINDING,
+        "recenter": DEFAULT_RECENTER_BINDING,
+        "simple_calibrate": DEFAULT_SIMPLE_CALIBRATE_BINDING,
+    }
+    warnings: list[str] = []
+    for unknown in sorted(set(raw) - set(defaults)):
+        msg = f"hotkeys.{unknown}: unknown hotkey action (ignored)"
+        log.warning("hotkey config: %s", msg)
+        warnings.append(msg)
+
+    parsed: dict[str, tuple[HotkeyBinding | None, bool]] = {}
+    for name, default_binding in defaults.items():
+        if name not in raw:
+            parsed[name] = (default_binding, False)
+            continue
+        val = raw[name]
+        try:
+            binding = parse_hotkey(val)
+            parsed[name] = (binding, True)
+        except HotkeyError as e:
+            msg = f"hotkeys.{name}: {e}; using default {default_binding.label}"
+            log.warning("hotkey config: %s", msg)
+            warnings.append(msg)
+            parsed[name] = (default_binding, False)
+
+    # Check collisions: explicit user bindings take priority over untouched defaults.
+    used: dict[tuple[int, int], str] = {}
+    resolved: dict[str, str] = {}
+    # Process explicit entries first, then defaults, preserving action order within each group.
+    order = [k for k in defaults if parsed[k][1]] + [k for k in defaults if not parsed[k][1]]
+    for name in order:
+        binding, _explicit = parsed[name]
+        if binding is None:
+            resolved[name] = ""
+            continue
+        sig = (binding.keycode, binding.modifiers)
+        if sig in used:
+            other = used[sig]
+            msg = f"hotkeys.{name} ({binding.label}) conflicts with {other}; disabled {name} hotkey"
+            log.warning("hotkey config: %s", msg)
+            warnings.append(msg)
+            resolved[name] = ""
+        else:
+            used[sig] = name
+            resolved[name] = binding.label
+
+    return HotkeyConfig(
+        pause=resolved["pause"],
+        recenter=resolved["recenter"],
+        simple_calibrate=resolved["simple_calibrate"],
+        warnings=tuple(warnings),
+    )
+
+
 def config_from_dict(data: Any) -> Config:
     """Build a validated Config from parsed JSON. Missing keys take defaults."""
     if not isinstance(data, dict):
@@ -90,8 +209,17 @@ def config_from_dict(data: Any) -> Config:
     if one_euro.beta < 0:
         raise ConfigError("'beta' must be >= 0")
 
+    yaw_half = _number(data, "yaw_half_range", defaults.yaw_half_range, positive=True)
+    pitch_half = _number(data, "pitch_half_range", defaults.pitch_half_range, positive=True)
+    if yaw_half < MIN_HALF_RANGE:
+        raise ConfigError(f"'yaw_half_range' must be >= {MIN_HALF_RANGE}, got {yaw_half!r}")
+    if pitch_half < MIN_HALF_RANGE:
+        raise ConfigError(f"'pitch_half_range' must be >= {MIN_HALF_RANGE}, got {pitch_half!r}")
+
     cal_raw = _section(data, "calibration")
-    base = defaults.calibration
+    base = Calibration.from_center(
+        0.0, 0.0, yaw_half_range=yaw_half, pitch_half_range=pitch_half
+    )
     cal = Calibration(
         yaw_center=_number(cal_raw, "yaw_center", base.yaw_center),
         pitch_center=_number(cal_raw, "pitch_center", base.pitch_center),
@@ -108,6 +236,8 @@ def config_from_dict(data: Any) -> Config:
     if not isinstance(voice, bool):
         raise ConfigError(f"'voice_prompts' must be true or false, got {voice!r}")
 
+    hotkeys = _hotkeys_from_dict(data)
+
     return Config(
         camera_index=camera,
         gain_x=_number(data, "gain_x", defaults.gain_x, positive=True),
@@ -115,6 +245,9 @@ def config_from_dict(data: Any) -> Config:
         curve=_number(data, "curve", defaults.curve, positive=True),
         one_euro=one_euro,
         calibration=cal,
+        yaw_half_range=yaw_half,
+        pitch_half_range=pitch_half,
+        hotkeys=hotkeys,
         voice_prompts=voice,
     )
 

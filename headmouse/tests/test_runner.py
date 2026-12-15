@@ -1,3 +1,4 @@
+import tempfile
 import threading
 import time
 
@@ -7,9 +8,10 @@ import pytest
 from conftest import SCREEN, TARGETS, fast_session
 from headmouse import cli, runner
 from headmouse.cli import build_parser, overrides_from_args
-from headmouse.config import Config, has_saved_calibration, save_calibration
+from headmouse.config import Config, config_from_dict, has_saved_calibration, save_calibration
 from headmouse.controller import Controller, State
 from headmouse.cursor import VirtualCursor
+from headmouse.ipc import ControlError, ControlServer, send_trigger
 from headmouse.mapping import Calibration
 from headmouse.pose import Pose
 from headmouse.runner import TrackingLoop, format_result
@@ -220,6 +222,10 @@ def test_cli_main_startup_modes(tmp_path, monkeypatch):
     assert created[-1].state == State.RECENTERING
     assert created[-1].status == "Auto-recenter: waiting for stable face…"
 
+    # 6. --simple-calibrate starts in simple 1-point center calibration.
+    assert cli.main(["--no-menubar", "--simple-calibrate", "--config", str(cfg_path)]) == 0
+    assert created[-1].state == State.SIMPLE_CALIBRATING
+
 
 def test_menubar_items_and_calibration_status_display(tmp_path):
     from headmouse.app import HeadMouseApp
@@ -235,25 +241,62 @@ def test_menubar_items_and_calibration_status_display(tmp_path):
     app = HeadMouseApp(ctrl, loop, tmp_path / "config.json", lambda: (Config(), False))
     titles = [item.title for item in app.menu.values() if hasattr(item, "title")]
     assert "Calibration: default" in titles
+    assert any("Simple calibration (center only)" in t and "⌃⌥⌘C" in t for t in titles)
     assert any("Recenter" in t and "⌃⌥⌘R" in t for t in titles)
     assert "Full calibration" in titles
 
-    # Triggering menu recenter switches the controller into RECENTERING and updates status display.
+    # Triggering menu Simple calibration switches to SIMPLE_CALIBRATING and updates status display.
     app._first_tick = False
-    app._on_recenter(None)
+    app._on_simple_calibrate(None)
     ctrl.process(Pose(0.1, -0.02), 100.0)
     app._tick(None)
     assert app.title == "HM 🎯"
 
-    # Once recenter finishes, the menu shows "last recenter <time>".
-    for i in range(1, 40):
+    for i in range(1, 45):
         ctrl.process(Pose(0.1, -0.02), 100.0 + i / 30)
+    app._tick(None)
+    assert app.title == "HM ●"
+    assert app._cal_status_item.title == "Calibration: last simple 12:34:56"
+
+    # Triggering menu Recenter switches to RECENTERING and then shows "last recenter <time>".
+    app._on_recenter(None)
+    ctrl.process(Pose(0.1, -0.02), 200.0)
+    app._tick(None)
+    assert app.title == "HM 🎯"
+
+    for i in range(1, 40):
+        ctrl.process(Pose(0.1, -0.02), 200.0 + i / 30)
     app._tick(None)
     assert app.title == "HM ●"
     assert app._cal_status_item.title == "Calibration: last recenter 12:34:56"
 
 
-def test_announcer_speaks_center_cue_for_auto_recenter(monkeypatch):
+def test_menubar_reflects_custom_and_invalid_hotkey_config(tmp_path):
+    from headmouse.app import HeadMouseApp
+
+    bad_cfg = config_from_dict(
+        {"hotkeys": {"simple_calibrate": "f19", "recenter": "ctrl+banana"}}
+    )
+    cursor = VirtualCursor(SCREEN)
+    ctrl = Controller(bad_cfg, cursor, has_saved_calibration=True)
+    loop = TrackingLoop(ctrl, 0, estimator_factory=lambda: ScriptedEstimator(ctrl, (0, 0)))
+    app = HeadMouseApp(ctrl, loop, tmp_path / "config.json", lambda: (Config(), True))
+    assert "F19" in app._simple_cal_item.title
+    assert app._hotkey_warn_item.title.startswith("⚠️ ")
+
+    # Reloading a clean config clears the warning and updates the live hotkey bindings.
+    clean_cfg = config_from_dict({"hotkeys": {"simple_calibrate": "f20"}})
+    app._reload_config = lambda: (clean_cfg, True)
+    app._on_reload(None)
+    ctrl.process(Pose(0.0, 0.0), 10.0)
+    app._first_tick = False
+    app._tick(None)
+    assert "F20" in app._simple_cal_item.title
+    assert app._hotkey_warn_item.title == ""
+    assert app._hotkey.bindings.simple_calibrate.label == "F20"
+
+
+def test_announcer_speaks_center_cue_for_auto_recenter_and_simple_calibration(monkeypatch):
     from headmouse.announcer import Announcer
 
     spawned = []
@@ -267,5 +310,34 @@ def test_announcer_speaks_center_cue_for_auto_recenter(monkeypatch):
     assert any("Tink.aiff" in cmd[-1] for cmd in spawned)
 
     spawned.clear()
-    ann.handle("recenter_done", center=(0.0, 0.0))
+    ann.handle("simple_calibration_start", prompt="Look at the CENTER of the screen")
+    assert ["/usr/bin/say", "center"] in spawned
+    assert any("Tink.aiff" in cmd[-1] for cmd in spawned)
+
+    spawned.clear()
+    ann.handle("simple_calibration_done", center=(0.0, 0.0))
     assert any("Glass.aiff" in cmd[-1] for cmd in spawned)
+
+
+def test_cli_trigger_subcommand_drives_running_controller():
+    # Short /tmp path keeps AF_UNIX well within macOS's 104-byte sun_path limit.
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="hm-") as d:
+        sock_path = f"{d}/ctl.sock"
+        cursor = VirtualCursor(SCREEN)
+        ctrl = Controller(Config(), cursor, has_saved_calibration=True)
+        srv = ControlServer(ctrl, cli.Path(sock_path))
+        assert srv.start()
+        try:
+            assert cli.main(["trigger", "simple-calibrate", "--socket", sock_path]) == 0
+            ctrl.process(Pose(0.05, 0.01), 100.0)
+            assert ctrl.state == State.SIMPLE_CALIBRATING
+
+            reply = send_trigger("status", cli.Path(sock_path))
+            assert "simple_calibrating" in reply
+        finally:
+            srv.stop()
+
+        # Once stopped, socket is removed and trigger exits cleanly with code 1.
+        assert cli.main(["trigger", "simple-calibrate", "--socket", sock_path]) == 1
+        with pytest.raises(ControlError):
+            send_trigger("status", cli.Path(sock_path))

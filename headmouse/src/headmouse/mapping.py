@@ -35,6 +35,25 @@ class Calibration:
     pitch_min: float = -DEFAULT_PITCH_HALF_RANGE
     pitch_max: float = DEFAULT_PITCH_HALF_RANGE
 
+    @classmethod
+    def from_center(
+        cls,
+        yaw_center: float = 0.0,
+        pitch_center: float = 0.0,
+        *,
+        yaw_half_range: float = DEFAULT_YAW_HALF_RANGE,
+        pitch_half_range: float = DEFAULT_PITCH_HALF_RANGE,
+    ) -> Calibration:
+        """Build a symmetric calibration of ``±half_range`` around the given center."""
+        return cls(
+            yaw_center=yaw_center,
+            pitch_center=pitch_center,
+            yaw_min=yaw_center - yaw_half_range,
+            yaw_max=yaw_center + yaw_half_range,
+            pitch_min=pitch_center - pitch_half_range,
+            pitch_max=pitch_center + pitch_half_range,
+        )
+
     def with_center(self, yaw_center: float, pitch_center: float) -> Calibration:
         """Shift neutral to ``(yaw_center, pitch_center)``, keeping the angular half-ranges."""
         dyaw = yaw_center - self.yaw_center

@@ -284,7 +284,7 @@ def test_magnet_strength_accepts_the_endpoints():
 def test_fine_mode_defaults_round_trip_and_follow_hotkey_config(tmp_path):
     cfg = config_from_dict({})
     assert cfg.fine_mode.enabled is True
-    assert cfg.fine_mode.gain == 0.25
+    assert cfg.fine_mode.gain == 0.4
     assert cfg.hotkeys.fine_mode == "⌃⌥⌘F"
     assert cfg.hotkeys.bindings().fine_mode.label == "⌃⌥⌘F"
 

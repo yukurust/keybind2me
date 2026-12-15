@@ -198,9 +198,9 @@ u = d * gain / (center - min)   (d <  0 のとき)
 
 Cornix LP のキーを押している間だけ、カーソルをゆっくり細かく動かすモードです。押しっぱなしにしている間は頭の向きに対するカーソルの移動量が `fine_mode.gain` 倍に縮み、離すと即座に通常の絶対位置マッピングの座標へ戻ります。アニメーションやイージングはありません。既存の `hotkeys.fine_mode`（既定 `⌃⌥⌘F`）に加えて、Cornix LP の右手スペース（`LT(2, Spc)`）を押している間も fine mode になります（[Cornix LP の右手スペースで fine mode](#cornix-lp-の右手スペースで-fine-mode)）。どちらか一方でも押されている間は fine mode で、両方押された場合は両方離れるまで維持します。
 
-1. キーを押した瞬間のカーソル位置 `anchor_cursor` と、その時点の通常の絶対マッピング先 `anchor_target`（平滑化後の値）を記録します。
-2. 押している間は `cursor = anchor_cursor + (raw_target - anchor_target) * fine_mode.gain` を画面の内側にクランプして出力します。`raw_target` はその時点の通常の絶対マッピング先です。`fine_mode.gain` の既定は 0.25 で、0 に近いほど遅く細かくなります（0 以下は設定エラー）。
-3. キーを離すと、その時点の通常の絶対位置マッピング座標（平滑化後の `raw_target`）へ、1 フレームでそのまま移動します。押していた間に動かした分は引きずりません。
+1. キーを押した瞬間のカーソル位置 `anchor_cursor` と、その時点のクランプ前の連続的な実画面座標 `anchor_target`（平滑化後の正規化座標から計算した `unbounded_target`）を記録します。
+2. 押している間は `cursor = anchor_cursor + (unbounded_target - anchor_target) * fine_mode.gain` を計算し、最後だけ画面の内側にクランプして出力します。`unbounded_target` は `Mapper.normalized()` が返すクランプされていない画面比率から `origin.x + nx * (width - 1)` のように求めた連続座標です。通常モードの `raw_target` は画面端でクランプされますが、fine mode はクランプ前の座標を使うため、キャリブレーション範囲を超えて頭を振っても画面の端まで届き、途中で止まる「見えない壁」はありません。`fine_mode.gain` の既定は 0.4 で、0 に近いほど遅く細かくなります（0 以下は設定エラー）。
+3. キーを離すと、その時点の通常の絶対位置マッピング座標（クランプ済みの平滑化後 `raw_target`）へ、1 フレームでそのまま移動します。押していた間に動かした分は引きずりません。
 
 ホットキーは `hotkeys.fine_mode`（既定 `⌃⌥⌘F`）で、`Reload config` で反映できます。`"F20"` のような単一ファンクションキー（`F13`〜`F20` など）も指定できます。キーリピートは無視し、押下状態はホットキー側とコントローラ側の両方で管理します。ポーズ中、キャリブレーション中（Simple calibration / Recenter / Full calibration）、顔が検出できないあいだは fine mode を解除して状態を残しません。再開や顔の復帰後に続けたいときは、もう一度キーを押してください。
 
@@ -209,7 +209,7 @@ fine mode 中はマグネットの新しい吸着をしません。入るとき�
 ```json
 "fine_mode": {
   "enabled": true,
-  "gain": 0.25
+  "gain": 0.4
 },
 "hotkeys": {
   "fine_mode": "⌃⌥⌘F"
@@ -411,7 +411,7 @@ uv run headmouse light-watch
   },
   "fine_mode": {
     "enabled": true,
-    "gain": 0.25
+    "gain": 0.4
   },
   "hotkeys": {
     "pause": "⌃⌥⌘H",
@@ -458,11 +458,11 @@ uv run headmouse light-watch
 | `ambient_light.resume_lux` | 45 | これ以上の照度（lux、`min_lux` 以上）で dark pause から再開する |
 | `ambient_light.poll_ms` | 2000 | 照度センサーをポーリングする間隔（ms、0 より大きい値） |
 | `fine_mode.enabled` | true | fine mode を使うか |
-| `fine_mode.gain` | 0.25 | fine mode 中の移動量の倍率（0 より大きい値）。小さいほど遅く細かい |
+| `fine_mode.gain` | 0.4 | fine mode 中の移動量の倍率（0 より大きい値）。小さいほど遅く細かい |
 | `calibration.*` | 下記 | 中立と 4 端の角度（rad）。Simple calibration、Recenter、5 点キャリブレーションで保存されます |
 | `voice_prompts` | true | キャリブレーションおよび `--auto-recenter` の音声案内 |
 
-すでに `~/.config/headmouse/config.json` がある場合、そこに書かれた `magnet.radius_px` / `release_factor` / `max_speed_px_per_s` の古い値（16 / 1.25 / 60 など）が優先されます。新しい既定値を試すには、その項目を削除するか `10` / `1.15` / `40` に書き換えて（`magnet.strength` は未指定なら `0.5`）、`Reload config` または再起動してください。`ambient_light`、`fine_mode`、`hotkeys.fine_mode`、`cornix` がない場合も、未指定のキーは既定値（`ambient_light`: `enabled: true`、`min_lux: 30`、`resume_lux: 45`、`poll_ms: 2000`、`fine_mode`: `enabled: true`、`gain: 0.25`、`hotkeys.fine_mode`: `"⌃⌥⌘F"`、`cornix`: `enabled: true`、`poll_ms: 25`、`hold_ms: 40`、`fine_keys: [{"row": 7, "col": 5}]`）で動きます。
+すでに `~/.config/headmouse/config.json` がある場合、そこに書かれた `magnet.radius_px` / `release_factor` / `max_speed_px_per_s` の古い値（16 / 1.25 / 60 など）が優先されます。新しい既定値を試すには、その項目を削除するか `10` / `1.15` / `40` に書き換えて（`magnet.strength` は未指定なら `0.5`）、`Reload config` または再起動してください。`ambient_light`、`fine_mode`、`hotkeys.fine_mode`、`cornix` がない場合も、未指定のキーは既定値（`ambient_light`: `enabled: true`、`min_lux: 30`、`resume_lux: 45`、`poll_ms: 2000`、`fine_mode`: `enabled: true`、`gain: 0.4`、`hotkeys.fine_mode`: `"⌃⌥⌘F"`、`cornix`: `enabled: true`、`poll_ms: 25`、`hold_ms: 40`、`fine_keys: [{"row": 7, "col": 5}]`）で動きます。
 
 初回起動時に作成される `config.json` には `calibration` キーを含めません。Simple calibration、Recenter、5 点キャリブレーションのいずれかを一度保存すると `calibration` が書き込まれ、次回以降の起動で自動読み込みされます。`calibration` の `yaw_min` は左端、`yaw_max` は右端、`pitch_min` は下端、`pitch_max` は上端を向いたときの角度です。既定の角度半幅は yaw ±0.35 rad（約 ±20°）、pitch ±0.21 rad（約 ±12°）です。中立から各端まで 0.03 rad（約 1.7°）以上離れていない値は無効として扱います。
 
@@ -616,8 +616,8 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 6. 速度感・応答カーブ・平滑化: 既定では感度控えめ（`gain` 0.75）で平滑化強め（`min_cutoff` 0.4、`beta` 3.0）です。以前の感度に戻すなら `--gain 1.0`、さらに速くしたいなら `--gain 1.5`、中央を細かくしたいなら `--curve 1.5`、もっと滑らかにしたいなら `--min-cutoff 0.3`、速い動きの遅れを減らしたいなら `--beta 6` などを試し、気に入った値を設定ファイルに書く。
 7. ポーズと顔なし・Quit: `⌃⌥⌘H` でポーズと再開ができること、カメラを手で覆って外したときに勝手にリセンターされず元の位置から続きで動くこと、Quit でカーソル制御とカメラが止まること、Cornix LP キーボードでのクリックが頭で動かしたカーソル位置で効くこと。
 8. マグネット吸着: アクセシビリティを許可したうえで、システム設定や Finder のボタンに頭をごくゆっくり向けると、ボタンの矩形から半径 10px 以内に入ったときだけ半分（`magnet.strength` 0.5）だけ寄ること。同じボタンの上を速く通り過ぎると寄らないこと。一度寄ったあとは少し動かしても留まり、矩形から 11.5px より離すと外れること。`⌃⌥⌘H` のポーズ中、キャリブレーション中、顔を隠しているあいだは寄らないこと。`⌃⌥⌘M` またはメニューの `Magnet snap` でオフにすると寄らなくなること。`magnet.strength` を 1.0 にすると従来の完全スナップ、0.0 にすると吸着しなくなることを確認する。Chrome のボタンやリンクでも試し、Unity やキャンバスの UI では寄らないことがあることを確認する。許可を外すとメニューが `⚠️ Magnet: on (no Accessibility permission)` になり、カーソルは頭の向きだけで動くこと。
-9. fine mode（hold-to-slow）: 画面中央付近を見ている状態で `⌃⌥⌘F`（Cornix LP からは `LCAG(KC_F)` または単一キー `F20`。mbp5 では `F18` / `F19` を使わない）を押しっぱなしにし、メニューの状態行が `Fine: on` になること。押している間に頭を動かすと、通常の 1/4（`fine_mode.gain` 0.25）の移動量でゆっくり動くこと。キーを離すと即座に通常の絶対位置の座標へ戻り、`Fine: off` になること。押している間はボタンに吸着しないこと。ポーズ中・キャリブレーション中・顔を隠しているあいだにキーを押しても状態が残らず、再開後にもう一度押すまで fine mode にならないこと。
-10. Cornix 右手スペースの fine mode: まず `uv run headmouse cornix-watch` を実行し、Cornix LP の右手スペースを押して `down: row 7 col 5  (in cornix.fine_keys)` と `up:   row 7 col 5` が出ることを確認する（違うセルならその `row` / `col` を `cornix.fine_keys` に書く）。次に通常の headmouse を起動し、右手スペースを押している間だけメニューが `Fine: on` になって頭の動きが 1/4 に縮み、Layer 2 と同時に fine mode になること。押下から fine mode までおおむね 40〜100ms（典型 70ms 前後）で反応すること。短く押して離したときは fine mode にならないこと。離すと即座に通常の絶対位置へ戻ること。`⌃⌥⌘F` と右手スペースを両方押した場合は両方離すまで fine mode が続くこと。ポーズ・キャリブレーション・顔を隠している間は解除され、顔を戻してキーを押し続けていても勝手に位置がずれないこと。Cornix LP の BLE を切ると `⚠️ Cornix: on (not connected)` になり、警告は一度だけで、頭のカーソル制御と `⌃⌥⌘F` はそのまま動くこと。
+9. fine mode（hold-to-slow）: 画面中央付近を見ている状態で `⌃⌥⌘F`（Cornix LP からは `LCAG(KC_F)` または単一キー `F20`。mbp5 では `F18` / `F19` を使わない）を押しっぱなしにし、メニューの状態行が `Fine: on` になること。押している間に頭を動かすと、通常の約 0.4 倍（`fine_mode.gain` 0.4）の移動量でゆっくり動くこと。頭を片側に振り続けると画面の端まで届き、途中で止まらないこと（キャリブレーション範囲を超えても fine の変位が飽和しないこと）。キーを離すと即座に通常の絶対位置の座標へ戻り、`Fine: off` になること。押している間はボタンに吸着しないこと。ポーズ中・キャリブレーション中・顔を隠しているあいだにキーを押しても状態が残らず、再開後にもう一度押すまで fine mode にならないこと。
+10. Cornix 右手スペースの fine mode: まず `uv run headmouse cornix-watch` を実行し、Cornix LP の右手スペースを押して `down: row 7 col 5  (in cornix.fine_keys)` と `up:   row 7 col 5` が出ることを確認する（違うセルならその `row` / `col` を `cornix.fine_keys` に書く）。次に通常の headmouse を起動し、右手スペースを押している間だけメニューが `Fine: on` になって頭の動きが約 0.4 倍に縮み、Layer 2 と同時に fine mode になること。押下から fine mode までおおむね 40〜100ms（典型 70ms 前後）で反応すること。短く押して離したときは fine mode にならないこと。離すと即座に通常の絶対位置へ戻ること。`⌃⌥⌘F` と右手スペースを両方押した場合は両方離すまで fine mode が続くこと。ポーズ・キャリブレーション・顔を隠している間は解除され、顔を戻してキーを押し続けていても勝手に位置がずれないこと。Cornix LP の BLE を切ると `⚠️ Cornix: on (not connected)` になり、警告は一度だけで、頭のカーソル制御と `⌃⌥⌘F` はそのまま動くこと。
 11. 照度センサーと dark pause: `uv run headmouse light-watch` で現在の照度（例: `103 lux`）が表示されることを確認する。`config.json` の `ambient_light` を `min_lux: 1000` / `resume_lux: 1200` / `poll_ms: 500` に一時変更して `Reload config`（または再起動）し、メニューが `Light: 103 lux (too dark)` と `Paused: too dark (103 lux)` になってカーソルが動かなくなること、fine mode とマグネット吸着が解除されることを確認する。`min_lux` / `resume_lux` を現在値より下に戻して `Reload config` すると自動で再開し、再開時にカーソルがジャンプしないこと、顔を隠しているあいだは照度が回復しても動かず、顔を戻すと通常どおり復帰することを確認する。手動ポーズ中は照度が変わってもポーズのままで、解除時に暗ければ `Paused: too dark …` になること、dark pause 中に `⌃⌥⌘H` を押すと手動ポーズに切り替わることも確認する。`uv run headmouse --no-ambient-light` で起動すると `Light: off` で照度に関係なく動くこと、`uv run headmouse trigger status` に `Light:` と `dark pause:` が出ることも確認する。確認後は `ambient_light` を既定（30 / 45 / 2000）に戻す。
 
 気に入った値が見つかったら、設定ファイルに書くか、起動コマンドにオプションとして付けてください。

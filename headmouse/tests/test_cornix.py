@@ -898,10 +898,10 @@ def test_cornix_hold_starts_fine_mode_after_hold_ms(make):
     assert last.fine is True
     assert cursor.position() == pytest.approx(anchor_cursor, abs=0.5)
 
-    # While held, head motion is scaled by fine_mode.gain (0.25).
+    # While held, head motion is scaled by fine_mode.gain (default 0.4).
     for _ in range(45):
         _step(ctrl, clock, monitor, Pose(0.1, 0.0), dt=DT)
-    expected_x = anchor_cursor[0] + (YAW_0_1_X - CENTER[0]) * 0.25
+    expected_x = anchor_cursor[0] + (YAW_0_1_X - CENTER[0]) * 0.4
     assert cursor.position()[0] == pytest.approx(expected_x, abs=1.0)
     assert cursor.position()[0] < YAW_0_1_X - 50
 

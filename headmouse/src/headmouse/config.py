@@ -69,7 +69,7 @@ CONFIG_PATH = Path.home() / ".config" / "headmouse" / "config.json"
 # (1.0 = one full screen width/height), so beta is "extra Hz per screen-width/second".
 DEFAULT_MIN_CUTOFF = 0.4
 DEFAULT_BETA = 3.0
-DEFAULT_FINE_MODE_GAIN = 0.25
+DEFAULT_FINE_MODE_GAIN = 0.4
 
 
 class ConfigError(ValueError):

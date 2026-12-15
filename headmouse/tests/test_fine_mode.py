@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from conftest import SCREEN
-from headmouse.config import Config, FineModeConfig, OneEuroConfig
+from headmouse.config import DEFAULT_FINE_MODE_GAIN, Config, FineModeConfig, OneEuroConfig
 from headmouse.controller import FACE_LOST_TIMEOUT, State
 from headmouse.ipc import TRIGGER_ACTIONS, dispatch_command
 from headmouse.magnet import TargetElement
@@ -59,12 +59,12 @@ def test_fine_mode_scales_motion_around_the_press_time_anchor(make):
     assert ctrl.fine_status == "Fine: on"
 
     last = sim.hold(0.1, 0.0, 1.5)
-    # Fine gain 0.25: move only a quarter of the normal absolute displacement.
-    expected_x = anchor_cursor[0] + (YAW_0_1_X - CENTER[0]) * 0.25
+    # Default fine gain 0.4: move only 40% of the normal absolute displacement.
+    expected_x = anchor_cursor[0] + (YAW_0_1_X - CENTER[0]) * DEFAULT_FINE_MODE_GAIN
     assert cursor.position()[0] == pytest.approx(expected_x, abs=1.0)
     assert cursor.position()[1] == pytest.approx(anchor_cursor[1], abs=1.0)
     assert last.fine is True
-    assert last.target == pytest.approx(cursor.position(), abs=0.1)
+    assert last.target == pytest.approx((expected_x, anchor_cursor[1]), abs=0.5)
     # Definitely not at the normal absolute position.
     assert cursor.position()[0] < YAW_0_1_X - 50
 
@@ -92,6 +92,64 @@ def test_fine_mode_clamps_to_the_screen_bounds(make):
     assert last.target[0] == pytest.approx(0.0)
     assert cursor.position()[0] == pytest.approx(0.0)
     assert cursor.position()[1] == pytest.approx(10.0, abs=1.0)
+
+
+def test_fine_mode_reaches_screen_edges_beyond_calibrated_range(make):
+    ctrl, cursor, sim = make(_fast_config(), has_saved=True)
+    sim.hold(0.0, 0.0, 0.5)
+    anchor_cursor = cursor.position()
+    _begin_fine(ctrl, sim)
+
+    xs = []
+    # 0.5 and 0.8 rad are both past the default 0.35 rad calibration edge; the fine
+    # displacement must keep growing instead of saturating with the clamped mapping.
+    for yaw in (0.5, 0.8, 1.2):
+        last = sim.hold(yaw, 0.0, 0.8)
+        assert last.fine is True
+        xs.append(cursor.position()[0])
+    assert xs[0] < xs[1] < xs[2]
+    assert xs[2] == pytest.approx(W - 1, abs=1.0)
+    assert cursor.position()[1] == pytest.approx(anchor_cursor[1], abs=1.0)
+
+    # The same continuous target works vertically: look well above the calibrated range.
+    sim.hold(0.0, 1.0, 0.8)
+    assert cursor.position()[1] == pytest.approx(0.0, abs=1.0)
+
+
+def test_fine_mode_from_edge_anchor_can_cross_the_whole_screen(make):
+    ctrl, cursor, sim = make(_fast_config(), has_saved=True)
+    sim.hold(0.35, 0.0, 0.5)
+    assert cursor.position()[0] == pytest.approx(W - 1, abs=1.0)
+
+    ctrl.request_fine_mode_on()
+    sim.frame(Pose(0.35, 0.0))
+    assert ctrl.fine_active
+    assert cursor.position()[0] == pytest.approx(W - 1, abs=0.5)
+
+    # From the right edge, turning far enough left must reach the left edge; the old
+    # clamped mapping stopped partway (the invisible wall).
+    last = sim.hold(-2.0, 0.0, 1.5)
+    assert last.fine is True
+    assert cursor.position()[0] == pytest.approx(0.0, abs=1.0)
+    assert last.target[0] == pytest.approx(0.0)
+    assert cursor.position()[1] == pytest.approx(CENTER[1], abs=1.0)
+
+
+def test_fine_mode_release_outside_calibrated_range_returns_to_clamped_absolute(make):
+    ctrl, cursor, sim = make(_fast_config(), has_saved=True)
+    sim.hold(0.0, 0.0, 0.5)
+    _begin_fine(ctrl, sim)
+    sim.hold(0.8, 0.0, 0.8)
+    assert ctrl.fine_active
+    assert cursor.position()[0] < W - 2.0  # fine target has not saturated at the edge
+
+    ctrl.request_fine_mode_off()
+    released = sim.frame(Pose(0.8, 0.0))
+    assert released.fine is False
+    assert not ctrl.fine_active
+    # Normal absolute mapping still clamps outside the calibrated range.
+    assert released.target == pytest.approx((W - 1, CENTER[1]), abs=1.0)
+    assert cursor.position() == pytest.approx((W - 1, CENTER[1]), abs=1.0)
 
 
 def test_release_returns_to_absolute_mapping_immediately(make):
@@ -128,7 +186,7 @@ def test_fine_mode_on_is_idempotent_and_does_not_reanchor(make):
     sim.frame(Pose(0.05, 0.0))
     assert cursor.position() == pytest.approx(mid, abs=0.5)
     sim.hold(0.1, 0.0, 1.5)
-    expected_x = anchor_cursor[0] + (YAW_0_1_X - CENTER[0]) * 0.25
+    expected_x = anchor_cursor[0] + (YAW_0_1_X - CENTER[0]) * DEFAULT_FINE_MODE_GAIN
     assert cursor.position()[0] == pytest.approx(expected_x, abs=1.0)
 
 
@@ -287,8 +345,8 @@ def test_reload_updates_fine_gain_and_can_disable_it(make):
     anchor_cursor = cursor.position()
     _begin_fine(ctrl, sim)
     sim.hold(0.1, 0.0, 1.5)
-    expected_quarter = anchor_cursor[0] + (YAW_0_1_X - CENTER[0]) * 0.25
-    assert cursor.position()[0] == pytest.approx(expected_quarter, abs=1.0)
+    expected_default = anchor_cursor[0] + (YAW_0_1_X - CENTER[0]) * DEFAULT_FINE_MODE_GAIN
+    assert cursor.position()[0] == pytest.approx(expected_default, abs=1.0)
 
     half = replace(ctrl.config, fine_mode=FineModeConfig(enabled=True, gain=0.5))
     ctrl.request_reload(half, has_saved_calibration=True)

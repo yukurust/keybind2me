@@ -174,9 +174,28 @@ def normalized_to_point(
     origin: tuple[float, float] = (0.0, 0.0),
 ) -> tuple[float, float]:
     """Fractions -> clamped pixel position. The last addressable point is ``size - 1``."""
-    x = origin[0] + clamp(nx, 0.0, 1.0) * max(width - 1.0, 0.0)
-    y = origin[1] + clamp(ny, 0.0, 1.0) * max(height - 1.0, 0.0)
-    return x, y
+    ux, uy = normalized_to_unbounded_point(nx, ny, width, height, origin)
+    max_x = origin[0] + max(width - 1.0, 0.0)
+    max_y = origin[1] + max(height - 1.0, 0.0)
+    return clamp(ux, origin[0], max_x), clamp(uy, origin[1], max_y)
+
+
+def normalized_to_unbounded_point(
+    nx: float,
+    ny: float,
+    width: float,
+    height: float,
+    origin: tuple[float, float] = (0.0, 0.0),
+) -> tuple[float, float]:
+    """Fractions -> pixel position without clamping.
+
+    Fine mode uses this continuous target so head angles beyond the calibrated screen
+    edge still move the cursor instead of saturating at the edge.
+    """
+    return (
+        origin[0] + nx * max(width - 1.0, 0.0),
+        origin[1] + ny * max(height - 1.0, 0.0),
+    )
 
 
 def point_to_normalized(

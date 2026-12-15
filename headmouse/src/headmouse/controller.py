@@ -38,7 +38,14 @@ from .cornix import CornixMonitor
 from .cursor import Cursor, accessibility_trusted
 from .filters import OneEuroFilter
 from .magnet import AXProvider, MagnetSnapper
-from .mapping import Calibration, Mapper, clamp, normalized_to_point, point_to_normalized
+from .mapping import (
+    Calibration,
+    Mapper,
+    clamp,
+    normalized_to_point,
+    normalized_to_unbounded_point,
+    point_to_normalized,
+)
 from .pose import Pose
 
 log = logging.getLogger(__name__)
@@ -889,20 +896,25 @@ class Controller:
         self._last_filtered = (fx, fy)
 
         nx, ny = fx + self._offset[0], fy + self._offset[1]
+        unbounded_target = normalized_to_unbounded_point(
+            nx, ny, rect.width, rect.height, origin
+        )
         raw_target = normalized_to_point(nx, ny, rect.width, rect.height, origin)
 
         if (self._fine_requested or self._cornix_fine_active) and self.config.fine_mode.enabled:
             if not self._fine_active or self._fine_anchor_cursor is None:
                 self._fine_active = True
                 self._fine_anchor_cursor = self._cursor.position()
-                self._fine_anchor_target = raw_target
+                # Anchor against the unclamped target so fine mode can keep moving even
+                # when the head angle is beyond the calibrated screen edge.
+                self._fine_anchor_target = unbounded_target
                 self._magnet.reset()
             assert self._fine_anchor_target is not None
             ax, ay = self._fine_anchor_cursor
             tx, ty = self._fine_anchor_target
             gain = self.config.fine_mode.gain
-            fx_point = ax + (raw_target[0] - tx) * gain
-            fy_point = ay + (raw_target[1] - ty) * gain
+            fx_point = ax + (unbounded_target[0] - tx) * gain
+            fy_point = ay + (unbounded_target[1] - ty) * gain
             target = (
                 clamp(fx_point, rect.x, rect.x + max(rect.width - 1.0, 0.0)),
                 clamp(fy_point, rect.y, rect.y + max(rect.height - 1.0, 0.0)),

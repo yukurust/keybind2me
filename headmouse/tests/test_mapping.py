@@ -9,6 +9,7 @@ from headmouse.mapping import (
     Mapper,
     apply_curve,
     normalized_to_point,
+    normalized_to_unbounded_point,
     point_to_normalized,
 )
 
@@ -49,6 +50,17 @@ def test_clamped_outside_the_calibrated_range():
     m = Mapper(CAL)
     assert screen(m, -5.0, 5.0) == pytest.approx((0.0, 0.0))
     assert screen(m, 5.0, -5.0) == pytest.approx((W - 1, H - 1))
+
+
+def test_normalized_keeps_growing_beyond_the_calibrated_range():
+    m = Mapper(CAL)  # yaw_max = 0.2
+    edge = m.normalized(0.2, 0.0)[0]
+    beyond_1 = m.normalized(0.4, 0.0)[0]
+    beyond_2 = m.normalized(0.6, 0.0)[0]
+    assert edge == pytest.approx(1.0)
+    assert beyond_1 == pytest.approx(1.5)
+    assert beyond_2 == pytest.approx(2.0)
+    assert beyond_2 > beyond_1 > edge
 
 
 def test_offset_center_not_at_zero():
@@ -129,6 +141,9 @@ def test_normalized_point_roundtrip_and_clamp():
     x, y = normalized_to_point(0.25, 0.75, W, H, (10.0, 20.0))
     assert point_to_normalized(x, y, W, H, (10.0, 20.0)) == pytest.approx((0.25, 0.75))
     assert normalized_to_point(-3, 9, W, H) == (0.0, H - 1)
+    assert normalized_to_unbounded_point(
+        -0.5, 1.5, W, H, (10.0, 20.0)
+    ) == pytest.approx((10.0 - 0.5 * (W - 1), 20.0 + 1.5 * (H - 1)))
 
 
 def test_invalid_calibration_and_params_rejected():

@@ -106,6 +106,59 @@ def test_paused_loop_skips_detection_and_cursor():
     assert len(calls) == n_calls and len(cursor.moves) == n_moves
 
 
+def test_dark_paused_loop_skips_detection_and_cursor():
+    from headmouse.ambient_light import AmbientLightSettings, LightSample
+
+    class Light:
+        def __init__(self):
+            self.running = False
+
+        def snapshot(self):
+            return LightSample(10.0, True)
+
+        @property
+        def warning(self):
+            return None
+
+        def start(self):
+            self.running = True
+
+        def configure(self, settings):
+            pass
+
+        def close(self):
+            self.running = False
+
+    cursor = VirtualCursor(SCREEN)
+    light = Light()
+    ctrl = Controller(
+        Config(ambient_light=AmbientLightSettings()),
+        cursor,
+        use_saved_calibration=True,
+        calibration_factory=fast_session,
+        ambient_light_monitor=light,
+    )
+    calls = []
+
+    class Est(ScriptedEstimator):
+        def estimate(self, frame):
+            calls.append(1)
+            return Pose(0.1, 0.0)
+
+    loop = TrackingLoop(ctrl, 0, estimator_factory=lambda: Est(ctrl, (0, 0)))
+    loop.start()
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and ctrl.state != State.DARK_PAUSED:
+        time.sleep(0.01)
+    assert ctrl.state == State.DARK_PAUSED
+    time.sleep(0.1)
+    n_calls, n_moves = len(calls), len(cursor.moves)
+    time.sleep(0.2)
+    loop.stop()
+    assert ctrl.state == State.DARK_PAUSED
+    assert len(calls) == n_calls and len(cursor.moves) == n_moves
+
+
 def test_camera_that_cannot_open_is_reported_and_cursor_untouched(monkeypatch):
     class Closed(FakeCamera):
         def __init__(self, index, fps=30):

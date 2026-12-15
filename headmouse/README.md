@@ -6,6 +6,7 @@
 - 近くのボタンやリンクには、Accessibility API で見えた押せる要素の中心へカーソルを寄せるマグネット吸着があります。吸着もカーソルの移動だけで、要素の押下は行いません。詳細は [マグネット吸着](#マグネット吸着) です。
 - キーを押している間だけカーソルをゆっくり動かす微調整モード（fine mode）があります。既定ホットキーは `⌃⌥⌘F` で、離すと通常の絶対位置の座標へすぐ戻ります。詳細は [微調整モード（fine mode）](#微調整モードfine-mode) です。
 - Cornix LP の右手スペース（`LT(2, Spc)`）を押している間も、Layer 2 と同時に fine mode になります。headmouse が Cornix の Vial Raw HID のスイッチマトリクスを直接監視するので、Cornix 側のキー割り当てを増やさずに済みます。詳細は [Cornix LP の右手スペースで fine mode](#cornix-lp-の右手スペースで-fine-mode) です。
+- 部屋の明るさが足りないときは、照度センサー（ALS）で自動的に一時停止（dark pause）し、明るくなると自動で再開します。カメラは使わず、IORegistry の `CurrentLux` を読みます。詳細は [照度センサーによる自動停止（dark pause）](#照度センサーによる自動停止dark-pause) です。
 - 他のプロジェクトからは独立していて、EyeTrax には依存しません。
 - v1 の対象はメインディスプレイ 1 枚です（[既知の制約](#既知の制約)）。
 
@@ -14,6 +15,7 @@
 - macOS（Apple Silicon で開発。macOS 27 で動作を確認）
 - Python 3.12 と [uv](https://docs.astral.sh/uv/)
 - Web カメラ（既定は index 0）
+- 照度センサー（Apple Silicon Mac の `AppleSPUVD6286`。ない機種では警告を出して照度ガードだけ無効になります）
 
 ## 実行
 
@@ -43,9 +45,11 @@ uv run headmouse trigger simple-calibrate     # すでに起動中の headmouse 
 uv run headmouse --dry-run                    # カーソルを動かさず yaw/pitch と対応先をログに出す
 uv run headmouse --no-magnet                  # マグネット吸着をオフにして起動する
 uv run headmouse --no-cornix                  # Cornix LP の Raw HID 監視（右手スペース fine mode）をオフにして起動する
+uv run headmouse --no-ambient-light           # 照度センサーによる dark pause をオフにして起動する
 uv run headmouse trigger fine-on              # 起動中の headmouse で微調整モードをオンにする（fine-off / toggle-fine も可）
 uv run headmouse cornix-watch                 # カメラ・カーソル制御なしで Cornix のキーマトリクスだけを監視する
 uv run headmouse cornix-learn                 # 次に押した Cornix のキーを cornix.fine_keys に保存する
+uv run headmouse light-watch                  # カメラ・カーソル制御なしで照度センサーの値だけを周期表示する
 uv run headmouse --gain 1.5 --curve 1.3       # 設定ファイルの値を一時的に上書きする
 uv run headmouse --no-menubar                 # メニューバーなしでターミナルだけで動かす（Ctrl-C で終了）
 uv run headmouse --help
@@ -65,6 +69,7 @@ uv run headmouse --help
 | `--use-saved-calibration` | | 後方互換のエイリアス（既定動作と同じ） |
 | `--dry-run` | | カーソルを動かさずログだけ出す |
 | `--no-cornix` | `cornix.enabled` | Cornix LP の Raw HID 監視（右手スペース fine mode）をオフにして起動する |
+| `--no-ambient-light` | `ambient_light.enabled` | 照度センサーによる dark pause をオフにして起動する（メニューは `Light: off`） |
 | `--no-menubar` | | メニューバーを出さずに動かす |
 | `--log-interval S` | | `--dry-run` / `-v` のログ間隔（既定 0.2 秒） |
 | `-v` | | 動作中も yaw/pitch のログを出す |
@@ -271,6 +276,102 @@ uv run headmouse cornix-watch
 - 切断や応答なしのあとは一定間隔で再接続を試み、復旧すると警告が消えて Cornix 監視が再開します。切断中にキーを押していても fine mode は解除されます。
 - CornixShow も同じ Raw HID の `SWITCH_MATRIX_STATE` をポーリングしていることがあります。複数クライアントで同じコマンドを送っても応答は同内容なので、headmouse は先頭が `0x02, 0x03` の応答を受理し、別コマンドの応答は読み飛ばします。両方同時に起動して構いませんが、CornixShow など別のアプリがデバイスを排他使用している環境では `Cornix: on (not connected)` になることがあります。その場合は片方を終了してから `Reload config` または再起動してください。
 
+## 照度センサーによる自動停止（dark pause）
+
+部屋が暗すぎるときに、カーソル制御を自動で一時停止し、明るくなったら自動で再開します。明るさの取得には**照度センサー（ALS）だけ**を使い、カメラは一切使いません。センサー読み取りのためにカメラの許可は不要です。
+
+### 仕組み
+
+- macOS の IORegistry にある `AppleSPUVD6286` サービスの `CurrentLux` プロパティを、Python から IOKit / CoreFoundation を `ctypes` で呼んで読みます（`IOServiceMatching` → `IOServiceGetMatchingServices` → `IORegistryEntryCreateCFProperty` → `CFNumberGetValue`）。`ioreg` などの外部コマンドは毎回起動しません。値は次のように直接確認できます。
+
+  ```sh
+  ioreg -r -c AppleSPUVD6286 -d 1 -w 0 | grep CurrentLux
+  ```
+
+- 読み取りはバックグラウンドのデーモンスレッドで `ambient_light.poll_ms`（既定 2000ms）ごとに行い、最新の lux と利用可否をスレッドセーフに保持します。30fps の追跡ループは照度の読み取りを待ちません。
+- 1 回の読み取り失敗は無視して直前の正常値を保持します。連続して失敗した場合（既定 2 回）はセンサー利用不可として扱い、警告をログに一度だけ出し、メニューに `⚠️ Light: unavailable (…)` を表示して、**照度ガードだけ**を無効にします。カーソル制御、マグネット吸着、fine mode、Cornix などはそのまま動きます。センサーが無い機種やサービスが見つからない場合も同じで、クラッシュせず通常どおり動作します。
+- センサーが復旧すると警告が消え、照度による制御が再開します。
+
+### 停止と再開の規則
+
+- `lux < ambient_light.min_lux`（既定 **30 lux**）になると dark pause に入ります。状態は内部で `dark_paused` になり、メニューの状態行は `Paused: too dark (12 lux)`、アイコンは `HM ⏸` になります。
+- dark pause 中はカーソルを一切動かしません。手動ポーズと同じように fine mode とマグネット吸着を解除して状態を残さず、顔検出も止めます。停止中に fine mode やマグネットの要求が来ても無視します。
+- `lux >= ambient_light.resume_lux`（既定 **45 lux**）になると自動で再開します。`resume_lux` は `min_lux` より大きい値で、再開のほうを高くすることでヒステリシス（明るさが境界付近で揺れても停止・再開を繰り返さない）を持たせます。
+- `min_lux` と `resume_lux` の間の値では、直前の状態を維持します。動作中ならそのまま、停止中なら停止したままです。ちょうど `min_lux` のときは停止しません（停止条件は `lux < min_lux`）。
+- 再開時は手動ポーズ解除と同じく、その時点のカーソル位置を現在の頭の向きに対応づけ直してから（再アンカー）続きます。暗いあいだに頭の向きが変わっていてもカーソルはジャンプしません。その後の頭の動きに応じて、徐々に通常の絶対マッピングへ戻ります。
+- 起動直後、最初の照度サンプルが取れるまでは通常どおり動作します（安全側での停止はしません）。最初のサンプルが `min_lux` 未満なら、その時点から dark pause に入ります。
+- 手動ポーズ（`⌃⌥⌘H`）との関係:
+  - 手動ポーズ中は照度に関係なくポーズのままです。手動ポーズを解除した時点で暗ければ dark pause が適用されます。
+  - dark pause 中に `⌃⌥⌘H`（またはメニューの Pause）を押すと手動ポーズに切り替わります。暗いままでも手動ポーズを解除しない限り再開しません。もう一度解除して暗ければ dark pause に戻ります。
+- 顔が検出できない場合の既存の挙動（保持 → `No face (waiting)` → 顔復帰時に再アンカー）と共存します。照度が回復しても顔が無ければカーソルは動かず、顔が戻ったときに通常の復帰処理になります。顔なしの最中に暗くなった場合も dark pause に入ります。
+- キャリブレーション中（Simple calibration / Recenter / Full calibration）は dark pause で中断せず、完了後に照度に応じて適用します。
+
+### メニュー表示と `trigger status`
+
+メニューバーに照度の状態行 `Light: …` が出ます。
+
+| 表示 | 意味 |
+| --- | --- |
+| `Light: 103 lux` | 現在の照度。動作中 |
+| `Light: 12 lux (too dark)` | `min_lux` 未満。dark pause 中 |
+| `Light: 35 lux (resumes at 45)` | dark pause 中で、`min_lux` 以上 `resume_lux` 未満のヒステリシス帯。再開待ち |
+| `Light: starting…` | 起動直後で、まだ最初のサンプルが届いていない |
+| `⚠️ Light: unavailable (sensor not found)` | センサー利用不可。照度ガードは無効で通常動作 |
+| `Light: off` | `ambient_light.enabled` が false、または `--no-ambient-light` 起動 |
+
+dark pause 中の状態行は `Paused: too dark (12 lux)` になります。`uv run headmouse trigger status` にも `Light: …` と `dark pause: on` / `dark pause: off` が含まれます。
+
+### 設定
+
+```json
+"ambient_light": {
+  "enabled": true,
+  "min_lux": 30,
+  "resume_lux": 45,
+  "poll_ms": 2000
+}
+```
+
+- `enabled`: 照度による dark pause を使うか。`false`（または起動時の `--no-ambient-light`）で無効になります。
+- `min_lux`: これ未満で dark pause に入る照度（lux、0 以上、既定 30）。
+- `resume_lux`: これ以上で dark pause から再開する照度（lux、`min_lux` 以上、既定 45）。`min_lux` より大きくするとヒステリシスになります。
+- `poll_ms`: 照度センサーをポーリングする間隔（ms、0 より大きい値、既定 2000）。
+
+`Reload config` で `enabled` / `min_lux` / `resume_lux` / `poll_ms` を反映できます。既存の `~/.config/headmouse/config.json` に `ambient_light` がない場合も、既定値（有効、30 / 45 / 2000ms）で動きます。
+
+### 確認方法（`light-watch`）
+
+カメラもカーソル制御も使わず、照度だけを周期表示するコマンドがあります。
+
+```sh
+cd headmouse
+uv run headmouse light-watch
+```
+
+1. 起動すると `Watching ambient light sensor (IORegistry AppleSPUVD6286 CurrentLux, poll 2000 ms; dark below 30 lux, resume at 45 lux).` と表示され、`HH:MM:SS  103 lux` のように現在値が周期表示されます。
+2. `min_lux` 未満のときは `(too dark: would dark-pause)`、`min_lux` 以上 `resume_lux` 未満のときは `(between min_lux and resume_lux: stays paused if dark)` が付きます。画面を手で覆う、部屋の照明を消すなどで値が変わるか確認できます。
+3. センサーが読めないときは `⚠️  unavailable: …` と表示されます。Ctrl-C で終了します。`--poll-ms 500` で表示間隔を一時的に変えられます。
+
+### 試し方（実際に dark pause を動かす）
+
+1. まず `uv run headmouse light-watch` で現在の照度を確認します（例: 103 lux）。
+2. `~/.config/headmouse/config.json` の `ambient_light` を一時的に、今の照度より高いしきい値にします。例えば次のように `min_lux` と `resume_lux` の両方を上げます（`min_lux` だけを既定の `resume_lux` 45 より大きくすると、`resume_lux >= min_lux` の検証エラーになるので両方設定してください）。
+
+   ```json
+   "ambient_light": {
+     "enabled": true,
+     "min_lux": 1000,
+     "resume_lux": 1200,
+     "poll_ms": 500
+   }
+   ```
+
+3. `Reload config`（または再起動）すると、メニューが `Paused: too dark (103 lux)` と `Light: 103 lux (too dark)` になり、カーソルが動かなくなります。fine mode やマグネット吸着も解除されます。
+4. 照度を上げるか、`min_lux` / `resume_lux` を現在の照度より低い値に戻して `Reload config` すると自動で再開し、カーソルがジャンプしないことを確認できます。
+5. `uv run headmouse --no-ambient-light` で起動すると、照度に関係なく動作し、メニューは `Light: off` になります。
+
+試したあとは `ambient_light` の値を既定（30 / 45 / 2000）に戻してください。
+
 ## 設定ファイル
 
 `~/.config/headmouse/config.json`（初回起動時に既定値で作成されます）。メニューの Open config でテキストエディタで開き、Reload config で反映します。
@@ -298,6 +399,12 @@ uv run headmouse cornix-watch
     "poll_ms": 50,
     "hold_ms": 120,
     "fine_keys": [{ "row": 7, "col": 5 }]
+  },
+  "ambient_light": {
+    "enabled": true,
+    "min_lux": 30,
+    "resume_lux": 45,
+    "poll_ms": 2000
   },
   "fine_mode": {
     "enabled": true,
@@ -343,12 +450,16 @@ uv run headmouse cornix-watch
 | `cornix.poll_ms` | 50 | Cornix のスイッチマトリクスをポーリングする間隔（ms、0 より大きい値） |
 | `cornix.hold_ms` | 120 | fine mode を開始するまでの連続押下時間（ms、0 より大きい値） |
 | `cornix.fine_keys` | `[{"row": 7, "col": 5}]` | fine mode の対象セルの配列（1 つ以上）。`{"row": 行, "col": 列}`、行 0〜29、列 0〜7 |
+| `ambient_light.enabled` | true | 照度センサーによる dark pause を使うか |
+| `ambient_light.min_lux` | 30 | これ未満の照度（lux、0 以上）で dark pause に入る |
+| `ambient_light.resume_lux` | 45 | これ以上の照度（lux、`min_lux` 以上）で dark pause から再開する |
+| `ambient_light.poll_ms` | 2000 | 照度センサーをポーリングする間隔（ms、0 より大きい値） |
 | `fine_mode.enabled` | true | fine mode を使うか |
 | `fine_mode.gain` | 0.25 | fine mode 中の移動量の倍率（0 より大きい値）。小さいほど遅く細かい |
 | `calibration.*` | 下記 | 中立と 4 端の角度（rad）。Simple calibration、Recenter、5 点キャリブレーションで保存されます |
 | `voice_prompts` | true | キャリブレーションおよび `--auto-recenter` の音声案内 |
 
-すでに `~/.config/headmouse/config.json` がある場合、そこに書かれた `magnet.radius_px` / `release_factor` / `max_speed_px_per_s` の古い値（16 / 1.25 / 60 など）が優先されます。新しい既定値を試すには、その項目を削除するか `10` / `1.15` / `40` に書き換えて（`magnet.strength` は未指定なら `0.5`）、`Reload config` または再起動してください。`fine_mode` や `hotkeys.fine_mode`、`cornix` がない場合も、未指定のキーは既定値（`fine_mode`: `enabled: true`、`gain: 0.25`、`hotkeys.fine_mode`: `"⌃⌥⌘F"`、`cornix`: `enabled: true`、`poll_ms: 50`、`hold_ms: 120`、`fine_keys: [{"row": 7, "col": 5}]`）で動きます。
+すでに `~/.config/headmouse/config.json` がある場合、そこに書かれた `magnet.radius_px` / `release_factor` / `max_speed_px_per_s` の古い値（16 / 1.25 / 60 など）が優先されます。新しい既定値を試すには、その項目を削除するか `10` / `1.15` / `40` に書き換えて（`magnet.strength` は未指定なら `0.5`）、`Reload config` または再起動してください。`ambient_light`、`fine_mode`、`hotkeys.fine_mode`、`cornix` がない場合も、未指定のキーは既定値（`ambient_light`: `enabled: true`、`min_lux: 30`、`resume_lux: 45`、`poll_ms: 2000`、`fine_mode`: `enabled: true`、`gain: 0.25`、`hotkeys.fine_mode`: `"⌃⌥⌘F"`、`cornix`: `enabled: true`、`poll_ms: 50`、`hold_ms: 120`、`fine_keys: [{"row": 7, "col": 5}]`）で動きます。
 
 初回起動時に作成される `config.json` には `calibration` キーを含めません。Simple calibration、Recenter、5 点キャリブレーションのいずれかを一度保存すると `calibration` が書き込まれ、次回以降の起動で自動読み込みされます。`calibration` の `yaw_min` は左端、`yaw_max` は右端、`pitch_min` は下端、`pitch_max` は上端を向いたときの角度です。既定の角度半幅は yaw ±0.35 rad（約 ±20°）、pitch ±0.21 rad（約 ±12°）です。中立から各端まで 0.03 rad（約 1.7°）以上離れていない値は無効として扱います。
 
@@ -370,21 +481,22 @@ One Euro フィルタは画面に対する割合（0 から 1。1 が画面の�
 
 | 項目 | 既定ホットキー | 動作 |
 | --- | --- | --- |
-| 状態表示 | | `Running` / `Paused` / `No face (waiting)` / `Waiting for stable face…` / `Simple calibrating: …` / `Recentering: …` / `Calibrating n/5` / カメラの問題。fine mode 中は別の状態行が `Fine: on` になる |
+| 状態表示 | | `Running` / `Paused` / `Paused: too dark (12 lux)` / `No face (waiting)` / `Waiting for stable face…` / `Simple calibrating: …` / `Recentering: …` / `Calibrating n/5` / カメラの問題。fine mode 中は別の状態行が `Fine: on` になる |
 | キャリブレーション状態 | | `Calibration: saved` / `Calibration: default` / `Calibration: last simple HH:MM:SS` / `Calibration: last recenter HH:MM:SS` |
 | マグネット状態 | | `Magnet: on (N nearby)` / `Magnet: on, snapped (N nearby)` / `Magnet: off` / `⚠️ Magnet: on (no Accessibility permission)` |
 | Cornix 状態 | | `Cornix: on` / `Cornix: on (fine key pressed)` / `Cornix: off` / `⚠️ Cornix: on (not connected)` など |
 | fine mode 状態 | | `Fine: on`（ホットキーまたは Cornix のキーを押している間） / `Fine: off` |
+| 照度状態 | | `Light: 103 lux` / `Light: 12 lux (too dark)` / `Light: 35 lux (resumes at 45)` / `Light: starting…` / `⚠️ Light: unavailable (sensor not found)` / `Light: off` |
 | `Pause` / `Resume` | `⌃⌥⌘H` | 一時停止と再開 |
 | `Magnet snap` | `⌃⌥⌘M` | マグネット吸着のオン / オフ。状態行に on / off、吸着中、近くの候補数、許可の警告を出す |
 | `Simple calibration (center only)` | `⌃⌥⌘C` | 画面中央を見た状態で約 1.2 秒サンプリングし、中立と角度範囲（既定 ±0.35 / ±0.21 rad）を更新・保存 |
 | `Recenter — look at center` | `⌃⌥⌘R` | 画面中央を見た状態で約 1 秒サンプリングし、角度幅を保ったまま中立だけを更新・保存 |
 | `Full calibration` | | 5 点キャリブレーション（完了まで停止し、中立と 4 端の範囲を保存） |
-| `Reload config` | | 設定ファイル、ホットキー、マグネット吸着、Cornix 監視、fine mode の再読み込み（`camera_index` を除く） |
+| `Reload config` | | 設定ファイル、ホットキー、マグネット吸着、Cornix 監視、照度センサー（dark pause）、fine mode の再読み込み（`camera_index` を除く） |
 | `Open config` | | 設定ファイルをテキストエディタで開く |
 | `Quit` | | 終了 |
 
-アイコンは `HM ●`（動作中）、`HM ⏸`（ポーズ）、`HM ◌`（顔なし）、`HM 🎯`（Simple calibration・Recenter・5 点キャリブレーションの計測中）、`HM ⚠️`（カメラの問題など）です。
+アイコンは `HM ●`（動作中）、`HM ⏸`（ポーズ。dark pause 中含む）、`HM ◌`（顔なし）、`HM 🎯`（Simple calibration・Recenter・5 点キャリブレーションの計測中）、`HM ⚠️`（カメラの問題など）です。
 
 グローバルホットキーの受け付けには NSEvent のグローバルモニタを使うため、アクセシビリティ（または入力監視）の権限が必要です。メニューバーの各項目と下記の `headmouse trigger` コマンドは常時使えます。
 
@@ -426,12 +538,13 @@ uv run headmouse trigger toggle-pause       # ポーズ／再開を切り替え�
 uv run headmouse trigger toggle-magnet      # マグネット吸着のオン／オフ（magnet-on / magnet-off も可）
 uv run headmouse trigger fine-on            # fine mode をオンにする（押し続けている状態に相当）
 uv run headmouse trigger fine-off           # fine mode をオフにして通常の絶対位置へ戻す（toggle-fine も可）
-uv run headmouse trigger status             # 現在の状態（キャリブレーション、Magnet、fine mode を含む）を表示
+uv run headmouse trigger status             # 現在の状態（キャリブレーション、Magnet、fine mode、照度、dark pause を含む）を表示
 ```
 
 ### ポーズと再開、顔が見えないとき
 
 - ポーズ中はカーソルを一切動かしません。ポーズ要求を受けた時点でカーソルへの書き込みを止めるので、次のフレームを待たずに止まります。ポーズ中は顔検出も止めます。
+- 照度が `ambient_light.min_lux` 未満になると、同じように dark pause に入ってカーソルを動かさず、fine mode とマグネット吸着を解除します。`resume_lux` 以上で再開し、手動ポーズ解除と同じ方法で現在のカーソル位置から続けます。手動ポーズ中は照度に関係なくポーズのままで、解除時に暗ければ dark pause が適用されます（[照度センサーによる自動停止（dark pause）](#照度センサーによる自動停止dark-pause)）。
 - 再開するときは、その時点のカーソルの位置から続けます。ジャンプしないよう、そのときの頭の向きを現在のカーソル位置に対応づけ、その差分を保ちます。差分は頭を動かすほど小さくなるので、何度か画面を端まで見渡せば、元の絶対位置のマッピングに戻ります。
 - 顔が検出できないフレームではカーソルを動かさず、最後の位置で保持します。0.5 秒以上続くと内部的に一時停止の状態になり、顔が戻ると再開時と同じ方法で続きから動かします（顔復帰時に勝手にリセンターはしません）。
 - 保存済みキャリブレーションがない初回起動時は最初の安定姿勢が取れるまで、またリセンター中や 5 点キャリブレーション中は完了するまでカーソルは動きません。完了後はそのときのニュートラルを基準にカーソルが動きます。
@@ -446,6 +559,8 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 | アクセシビリティ | システム設定 > プライバシーとセキュリティ > アクセシビリティ | カーソル移動、グローバルホットキー、マグネット吸着（環境によっては入力監視の許可も必要） |
 | 入力監視（Input Monitoring） | システム設定 > プライバシーとセキュリティ > 入力監視 | Cornix LP の Raw HID 監視（BLE 接続している場合のみ。不要なら `cornix.enabled` を false にする） |
 
+照度センサー（ALS）の読み取りにはカメラや追加の許可は不要です。カメラは照度の取得に使いません。
+
 許可を変えたあとは、ターミナルアプリを再起動してから `headmouse` を起動し直してください。
 
 | 症状 | 原因と対処 |
@@ -457,6 +572,8 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 | `⌃⌥⌘F` を押してもカーソルが遅くならない。`Fine: on` にならない | `config.json` の `fine_mode.enabled` が true か、`hotkeys.fine_mode` が他のホットキーと衝突していないかを確認し、`Reload config` を実行します。ポーズ中、キャリブレーション中、顔なしのあいだは無効です。離したときに元の位置へ戻らないときは、押している間ずっと `Fine: on` が出ているか確認します |
 | Cornix の右手スペースで `Fine: on` にならない。メニューが `⚠️ Cornix: on (not connected)` になる | Cornix LP が BLE で接続されているか、`Input Monitoring` の許可があるか確認します。`uv run headmouse cornix-watch` を実行して右手スペースのセルが `row 7 col 5` と表示されるか確認し、違う場合は `cornix.fine_keys` をその値に書き換えて `Reload config` を実行します。`cornix.enabled` が true で `hold_ms` 以上押していることも確認します。許可や接続を直したあとは `Reload config` または再起動します |
 | `cornix-watch` に何も表示されない、`⚠️ Cornix unavailable: not connected` と出る | Cornix LP が BLE 接続されているか、ターミナルアプリに `Input Monitoring` の許可があるかを確認します。CornixShow などがデバイスを排他使用している場合は、そちらを終了してから再実行します |
+| メニューが `Paused: too dark (12 lux)` になり、カーソルが動かない | 部屋が暗くて dark pause 中です。`uv run headmouse light-watch` で現在値を確認できます。明るくするか、`ambient_light.min_lux` / `resume_lux` を下げて `Reload config` します。一時的に切るには `--no-ambient-light` で起動するか `ambient_light.enabled` を false にします |
+| メニューが `⚠️ Light: unavailable (sensor not found)` になる | この Mac に `AppleSPUVD6286` の照度センサーが見つからないか、読み取りに失敗しています。照度ガードだけが無効になり、カーソル制御は通常どおり動きます。`uv run headmouse light-watch` で状態を確認できます |
 | 座り直したら中央の位置がずれた | 画面中央を見た状態で、範囲ごと合わせ直すなら `⌃⌥⌘C`（Simple calibration）、5 点の範囲を保ったまま中立だけ直すなら `⌃⌥⌘R`（Recenter）を押し、約 1 秒そのまま保ちます |
 | 顔が検出されず `No face (waiting)` のまま | 明るさ、カメラの向き、顔がフレームに入っているかを確認します |
 | 動きの向きが逆に感じる | 角度の定義とキャリブレーションの順番を確認します。実機で yaw の符号が想定と違う場合は報告してください |
@@ -467,7 +584,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 
 - カーソルは `CGWarpMouseCursorPosition` でしか動かしません。クリック、ドラッグ、スクロールのイベントは作りません（ソースにその API が含まれないことをテストで確認しています）。マグネット吸着も同じで、見つけた要素に対して `AXPress` は実行しません。
 - 移動先はメインディスプレイの内側にクランプします。
-- ポーズ、リセンター・キャリブレーション中、終了時はカーソルへの書き込みを止めます。ループが例外で落ちたときも停止します。
+- ポーズ、dark pause（照度不足による自動停止）、リセンター・キャリブレーション中、終了時はカーソルへの書き込みを止めます。ループが例外で落ちたときも停止します。
 - 例外などで落ちても、止まるのは `headmouse` のプロセスだけです。OS のカーソルはそのまま使えます。カメラも終了時に解放します。
 - 画面外へは動かしません。
 
@@ -481,6 +598,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 - `CGWarpMouseCursorPosition` はマウス移動のイベントを出さないため、アプリによってはカーソルが動いてもホバー表示が更新されないことがあります。
 - 座標は頭の向きだけで決めるため、カメラの位置や座る位置、姿勢が変わると中央がずれます。ずれたときは画面中央を見て `⌃⌥⌘R`（またはメニューの `Recenter`）でニュートラルを合わせ直してください。可動域そのものを測り直すときは `--calibrate` またはメニューの `Full calibration` を使います。
 - 暗い場所や逆光、顔の一部が隠れる状況では推定が不安定になります。
+- 照度センサーの読み取りは `AppleSPUVD6286` の `CurrentLux` に依存します。このサービスがない Mac や、OS の変更でプロパティ名が変わった環境では `⚠️ Light: unavailable` になり、dark pause は無効になります（カーソル制御は通常どおり動きます）。
 - マグネット吸着は、Accessibility が押せる要素として返すコントロールにだけ働きます。Electron 製アプリの一部、Unity、ゲーム、キャンバス上の UI には寄らないことがあります。寄らないときは頭の向きの位置のまま動きます。
 
 ## オーナーに試してほしい項目
@@ -497,6 +615,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 8. マグネット吸着: アクセシビリティを許可したうえで、システム設定や Finder のボタンに頭をごくゆっくり向けると、ボタンの矩形から半径 10px 以内に入ったときだけ半分（`magnet.strength` 0.5）だけ寄ること。同じボタンの上を速く通り過ぎると寄らないこと。一度寄ったあとは少し動かしても留まり、矩形から 11.5px より離すと外れること。`⌃⌥⌘H` のポーズ中、キャリブレーション中、顔を隠しているあいだは寄らないこと。`⌃⌥⌘M` またはメニューの `Magnet snap` でオフにすると寄らなくなること。`magnet.strength` を 1.0 にすると従来の完全スナップ、0.0 にすると吸着しなくなることを確認する。Chrome のボタンやリンクでも試し、Unity やキャンバスの UI では寄らないことがあることを確認する。許可を外すとメニューが `⚠️ Magnet: on (no Accessibility permission)` になり、カーソルは頭の向きだけで動くこと。
 9. fine mode（hold-to-slow）: 画面中央付近を見ている状態で `⌃⌥⌘F`（Cornix LP からは `LCAG(KC_F)` または単一キー `F20`。mbp5 では `F18` / `F19` を使わない）を押しっぱなしにし、メニューの状態行が `Fine: on` になること。押している間に頭を動かすと、通常の 1/4（`fine_mode.gain` 0.25）の移動量でゆっくり動くこと。キーを離すと即座に通常の絶対位置の座標へ戻り、`Fine: off` になること。押している間はボタンに吸着しないこと。ポーズ中・キャリブレーション中・顔を隠しているあいだにキーを押しても状態が残らず、再開後にもう一度押すまで fine mode にならないこと。
 10. Cornix 右手スペースの fine mode: まず `uv run headmouse cornix-watch` を実行し、Cornix LP の右手スペースを押して `down: row 7 col 5  (in cornix.fine_keys)` と `up:   row 7 col 5` が出ることを確認する（違うセルならその `row` / `col` を `cornix.fine_keys` に書く）。次に通常の headmouse を起動し、右手スペースを押している間だけメニューが `Fine: on` になって頭の動きが 1/4 に縮み、Layer 2 と同時に fine mode になること。短く押して離したときは fine mode にならないこと。離すと即座に通常の絶対位置へ戻ること。`⌃⌥⌘F` と右手スペースを両方押した場合は両方離すまで fine mode が続くこと。ポーズ・キャリブレーション・顔を隠している間は解除され、顔を戻してキーを押し続けていても勝手に位置がずれないこと。Cornix LP の BLE を切ると `⚠️ Cornix: on (not connected)` になり、警告は一度だけで、頭のカーソル制御と `⌃⌥⌘F` はそのまま動くこと。
+11. 照度センサーと dark pause: `uv run headmouse light-watch` で現在の照度（例: `103 lux`）が表示されることを確認する。`config.json` の `ambient_light` を `min_lux: 1000` / `resume_lux: 1200` / `poll_ms: 500` に一時変更して `Reload config`（または再起動）し、メニューが `Light: 103 lux (too dark)` と `Paused: too dark (103 lux)` になってカーソルが動かなくなること、fine mode とマグネット吸着が解除されることを確認する。`min_lux` / `resume_lux` を現在値より下に戻して `Reload config` すると自動で再開し、再開時にカーソルがジャンプしないこと、顔を隠しているあいだは照度が回復しても動かず、顔を戻すと通常どおり復帰することを確認する。手動ポーズ中は照度が変わってもポーズのままで、解除時に暗ければ `Paused: too dark …` になること、dark pause 中に `⌃⌥⌘H` を押すと手動ポーズに切り替わることも確認する。`uv run headmouse --no-ambient-light` で起動すると `Light: off` で照度に関係なく動くこと、`uv run headmouse trigger status` に `Light:` と `dark pause:` が出ることも確認する。確認後は `ambient_light` を既定（30 / 45 / 2000）に戻す。
 
 気に入った値が見つかったら、設定ファイルに書くか、起動コマンドにオプションとして付けてください。
 
@@ -522,6 +641,7 @@ uv run ruff check .
 | `src/headmouse/cursor.py` | Quartz のカーソル操作と、テスト・`--dry-run` 用の仮想カーソル |
 | `src/headmouse/magnet.py` | 近くの押せる要素へのマグネット吸着（Accessibility のヒットテスト、`strength` による部分スナップ） |
 | `src/headmouse/cornix.py` | Cornix LP の Vial Raw HID スイッチマトリクス監視（`hidapi`、バックグラウンドポーリング、再接続） |
+| `src/headmouse/ambient_light.py` | 照度センサー（IORegistry の `AppleSPUVD6286` / `CurrentLux`）の読み取り、バックグラウンドポーリング、利用不可時のフォールバック |
 | `src/headmouse/ipc.py` | `headmouse trigger` 用のローカル Unix ドメインソケット制御 |
 | `src/headmouse/app.py`, `hotkey.py`, `announcer.py` | メニューバー、設定可能なグローバルホットキー、音声案内 |
 

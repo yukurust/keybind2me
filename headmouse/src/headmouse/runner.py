@@ -148,7 +148,7 @@ class TrackingLoop:
                     self.on_event("camera_ok")
 
                 pose: Pose | None
-                if self.controller.state == State.PAUSED:
+                if self.controller.state in (State.PAUSED, State.DARK_PAUSED):
                     pose = None  # no face detection while paused: saves CPU
                 else:
                     pose = estimator.estimate(frame)

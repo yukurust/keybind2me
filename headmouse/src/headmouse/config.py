@@ -11,6 +11,12 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from .ambient_light import (
+    DEFAULT_MIN_LUX,
+    DEFAULT_POLL_MS,
+    DEFAULT_RESUME_LUX,
+    AmbientLightSettings,
+)
 from .cornix import (
     DEFAULT_CORNIX_HOLD_MS,
     DEFAULT_CORNIX_POLL_MS,
@@ -53,6 +59,7 @@ from .mapping import (
 
 MagnetConfig = MagnetSettings
 CornixConfig = CornixSettings
+AmbientLightConfig = AmbientLightSettings
 
 log = logging.getLogger(__name__)
 
@@ -129,6 +136,7 @@ class Config:
     pitch_half_range: float = DEFAULT_PITCH_HALF_RANGE
     magnet: MagnetConfig = field(default_factory=MagnetConfig)
     cornix: CornixConfig = field(default_factory=CornixConfig)
+    ambient_light: AmbientLightConfig = field(default_factory=AmbientLightConfig)
     fine_mode: FineModeConfig = field(default_factory=FineModeConfig)
     hotkeys: HotkeyConfig = field(default_factory=HotkeyConfig)
     # Speak the calibration prompts ("left", "right", ...) with macOS `say`.
@@ -163,6 +171,12 @@ class Config:
                 "fine_keys": [
                     {"row": cell.row, "col": cell.col} for cell in self.cornix.fine_keys
                 ],
+            },
+            "ambient_light": {
+                "enabled": self.ambient_light.enabled,
+                "min_lux": self.ambient_light.min_lux,
+                "resume_lux": self.ambient_light.resume_lux,
+                "poll_ms": self.ambient_light.poll_ms,
             },
             "fine_mode": {
                 "enabled": self.fine_mode.enabled,
@@ -286,6 +300,28 @@ def _magnet_from_dict(data: dict[str, Any]) -> MagnetConfig:
     )
 
 
+def _ambient_light_from_dict(data: dict[str, Any]) -> AmbientLightConfig:
+    raw = _section(data, "ambient_light")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"'ambient_light.enabled' must be true or false, got {enabled!r}")
+    min_lux = _number(raw, "min_lux", DEFAULT_MIN_LUX)
+    if min_lux < 0.0:
+        raise ConfigError(f"'ambient_light.min_lux' must be >= 0, got {min_lux!r}")
+    resume_lux = _number(raw, "resume_lux", DEFAULT_RESUME_LUX)
+    if resume_lux < min_lux:
+        raise ConfigError(
+            f"'ambient_light.resume_lux' must be >= min_lux ({min_lux!r}), got {resume_lux!r}"
+        )
+    poll_ms = _number(raw, "poll_ms", DEFAULT_POLL_MS, positive=True)
+    return AmbientLightConfig(
+        enabled=enabled,
+        min_lux=min_lux,
+        resume_lux=resume_lux,
+        poll_ms=poll_ms,
+    )
+
+
 def _fine_mode_from_dict(data: dict[str, Any]) -> FineModeConfig:
     raw = _section(data, "fine_mode")
     enabled = raw.get("enabled", True)
@@ -386,6 +422,7 @@ def config_from_dict(data: Any) -> Config:
     hotkeys = _hotkeys_from_dict(data)
     magnet = _magnet_from_dict(data)
     cornix = _cornix_from_dict(data)
+    ambient_light = _ambient_light_from_dict(data)
     fine_mode = _fine_mode_from_dict(data)
 
     return Config(
@@ -399,6 +436,7 @@ def config_from_dict(data: Any) -> Config:
         pitch_half_range=pitch_half,
         magnet=magnet,
         cornix=cornix,
+        ambient_light=ambient_light,
         fine_mode=fine_mode,
         hotkeys=hotkeys,
         voice_prompts=voice,
@@ -547,6 +585,7 @@ class Overrides:
     beta: float | None = None
     magnet_enabled: bool | None = None
     cornix_enabled: bool | None = None
+    ambient_light_enabled: bool | None = None
 
     def apply(self, config: Config) -> Config:
         updates: dict[str, Any] = {}
@@ -559,6 +598,13 @@ class Overrides:
             out = replace(out, magnet=replace(out.magnet, enabled=self.magnet_enabled))
         if self.cornix_enabled is not None:
             out = replace(out, cornix=replace(out.cornix, enabled=self.cornix_enabled))
+        if self.ambient_light_enabled is not None:
+            out = replace(
+                out,
+                ambient_light=replace(
+                    out.ambient_light, enabled=self.ambient_light_enabled
+                ),
+            )
         if self.min_cutoff is not None or self.beta is not None:
             out = replace(
                 out,

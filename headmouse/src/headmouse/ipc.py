@@ -75,9 +75,11 @@ def dispatch_command(controller: Controller, raw_command: str) -> str:
         controller.request_toggle_fine_mode()
         return "ok: toggled fine mode"
     if cmd == "status":
+        dark = "on" if controller.dark_paused else "off"
         return (
             f"ok: {controller.state.value} | {controller.calibration_status} | "
-            f"{controller.magnet_status} | {controller.fine_status}"
+            f"{controller.magnet_status} | {controller.fine_status} | "
+            f"{controller.light_status} | dark pause: {dark}"
         )
     return f"error: unknown command {raw_command.strip()!r}"
 

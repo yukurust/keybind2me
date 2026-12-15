@@ -11,6 +11,12 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import __version__
+from .ambient_light import (
+    AmbientLightMonitor,
+    AmbientLightSettings,
+    IOKitLuxReader,
+    format_lux,
+)
 from .announcer import Announcer
 from .config import (
     CONFIG_PATH,
@@ -47,7 +53,9 @@ def build_parser() -> argparse.ArgumentParser:
             f"  headmouse trigger {{{','.join(TRIGGER_ACTIONS)}}}\n"
             "To inspect the Cornix LP key matrix without the camera or cursor control:\n"
             "  headmouse cornix-watch\n"
-            "  headmouse cornix-learn"
+            "  headmouse cornix-learn\n"
+            "To watch the ambient light sensor without the camera or cursor control:\n"
+            "  headmouse light-watch"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -76,6 +84,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-cornix",
         action="store_true",
         help="disable Cornix LP raw HID monitoring (Cornix space fine mode)",
+    )
+    p.add_argument(
+        "--no-ambient-light",
+        action="store_true",
+        help="disable the ambient light sensor dark pause (light guard)",
     )
     p.add_argument(
         "--dry-run",
@@ -165,6 +178,22 @@ def build_cornix_learn_parser() -> argparse.ArgumentParser:
     return p
 
 
+def build_light_watch_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="headmouse light-watch",
+        description="Print the ambient light sensor (ALS) reading periodically. "
+        "Uses IORegistry CurrentLux; does not use the camera or move the cursor.",
+    )
+    p.add_argument("--config", type=Path, default=CONFIG_PATH, help=f"config file ({CONFIG_PATH})")
+    p.add_argument(
+        "--poll-ms",
+        type=float,
+        default=None,
+        help="override the polling interval in milliseconds",
+    )
+    return p
+
+
 def overrides_from_args(args: argparse.Namespace) -> Overrides:
     return Overrides(
         camera_index=args.camera_index,
@@ -175,6 +204,7 @@ def overrides_from_args(args: argparse.Namespace) -> Overrides:
         beta=args.beta,
         magnet_enabled=False if args.no_magnet else None,
         cornix_enabled=False if args.no_cornix else None,
+        ambient_light_enabled=False if args.no_ambient_light else None,
     )
 
 
@@ -353,6 +383,55 @@ def _run_cornix_learn(argv: list[str]) -> int:
         monitor.close()
 
 
+def _load_light_settings(path: Path, *, poll_ms: float | None = None) -> AmbientLightSettings:
+    config, _ = load_config_state(path)
+    settings = replace(config.ambient_light, enabled=True)
+    if poll_ms is not None:
+        if not poll_ms > 0:
+            raise ConfigError(f"--poll-ms must be > 0, got {poll_ms!r}")
+        settings = replace(settings, poll_ms=float(poll_ms))
+    return settings
+
+
+def _run_light_watch(argv: list[str]) -> int:
+    args = build_light_watch_parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        datefmt="%H:%M:%S",
+    )
+    try:
+        settings = _load_light_settings(args.config, poll_ms=args.poll_ms)
+    except ConfigError as e:
+        print(f"headmouse: config error: {e}", file=sys.stderr)
+        return 2
+    print(
+        f"Watching ambient light sensor (IORegistry AppleSPUVD6286 CurrentLux, "
+        f"poll {settings.poll_ms:g} ms; dark below {format_lux(settings.min_lux)} lux, "
+        f"resume at {format_lux(settings.resume_lux)} lux)."
+    )
+    print("Does not use the camera or move the cursor. Ctrl-C to quit.", flush=True)
+    reader = IOKitLuxReader()
+    try:
+        while True:
+            stamp = time.strftime("%H:%M:%S")
+            try:
+                lux = reader.read()
+            except Exception as e:
+                print(f"{stamp}  ⚠️  unavailable: {e}", flush=True)
+            else:
+                note = ""
+                if lux < settings.min_lux:
+                    note = "  (too dark: would dark-pause)"
+                elif lux < settings.resume_lux:
+                    note = "  (between min_lux and resume_lux: stays paused if dark)"
+                print(f"{stamp}  {format_lux(lux)} lux{note}", flush=True)
+            time.sleep(settings.poll_ms / 1000.0)
+    except KeyboardInterrupt:
+        print()
+        return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if raw_argv and raw_argv[0] == "trigger":
@@ -361,6 +440,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_cornix_watch(raw_argv[1:])
     if raw_argv and raw_argv[0] == "cornix-learn":
         return _run_cornix_learn(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "light-watch":
+        return _run_light_watch(raw_argv[1:])
 
     args = build_parser().parse_args(raw_argv)
     logging.basicConfig(
@@ -409,6 +490,7 @@ def main(argv: list[str] | None = None) -> int:
         auto_recenter=args.auto_recenter,
         ax_provider=ax_provider,
         cornix_monitor=CornixMonitor(config.cornix),
+        ambient_light_monitor=AmbientLightMonitor(config.ambient_light),
     )
     log_interval = args.log_interval if (args.dry_run or args.verbose) else None
     loop = TrackingLoop(controller, config.camera_index, log_interval=log_interval)

@@ -15,6 +15,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 
+from .ambient_light import (
+    AmbientLightMonitor,
+    LightSample,
+    format_light_status,
+    format_lux,
+)
 from .calibration import (
     AUTO_RECENTER_HOLD_SECONDS,
     RECENTER_HOLD_SECONDS,
@@ -52,6 +58,7 @@ class State(enum.StrEnum):
     RECENTERING = "recentering"
     RUNNING = "running"
     PAUSED = "paused"  # by the user (menu / hotkey)
+    DARK_PAUSED = "dark_paused"  # automatic pause: ambient light below min_lux
     FACE_LOST = "face_lost"  # internal pause: no face for >= FACE_LOST_TIMEOUT
 
 
@@ -99,6 +106,7 @@ class Controller:
         trusted_checker: Callable[[], bool | None] = accessibility_trusted,
         magnet_async_poll: bool = True,
         cornix_monitor: CornixMonitor | None = None,
+        ambient_light_monitor: AmbientLightMonitor | None = None,
     ):
         if use_saved_calibration:
             has_saved_calibration = True
@@ -135,6 +143,8 @@ class Controller:
         self._cornix = cornix_monitor
         self._cornix_press_started: float | None = None
         self._cornix_fine_active = False
+        self._ambient = ambient_light_monitor
+        self._dark_active = False
 
         self._lost_since: float | None = None
         self._pending: str | None = None  # "fresh" | "rebase": what to do on the next pose
@@ -210,6 +220,42 @@ class Controller:
     @property
     def fine_status(self) -> str:
         return "Fine: on" if self._fine_active else "Fine: off"
+
+    @property
+    def dark_paused(self) -> bool:
+        return self.state == State.DARK_PAUSED
+
+    def _light_snapshot(self) -> LightSample:
+        monitor = self._ambient
+        if monitor is None:
+            return LightSample()
+        try:
+            return monitor.snapshot()
+        except Exception:
+            log.debug("could not read ambient light snapshot", exc_info=True)
+            return LightSample()
+
+    def _light_warning(self) -> str | None:
+        monitor = self._ambient
+        if monitor is None:
+            return None
+        try:
+            return monitor.warning
+        except Exception:
+            log.debug("could not read ambient light warning", exc_info=True)
+            return None
+
+    @property
+    def light_status(self) -> str:
+        """Human-readable ambient light state for the menu bar / trigger status."""
+        if self._ambient is None or not self.config.ambient_light.enabled:
+            return "Light: off"
+        return format_light_status(
+            self._light_snapshot(),
+            self.config.ambient_light,
+            self._light_warning(),
+            dark_waiting=self._dark_active,
+        )
 
     @property
     def cornix_status(self) -> str:
@@ -332,6 +378,11 @@ class Controller:
                 log.debug("could not close Cornix monitor", exc_info=True)
         self._magnet.reset()
         self._magnet.close()
+        if self._ambient is not None:
+            try:
+                self._ambient.close()
+            except Exception:
+                log.debug("could not close ambient light monitor", exc_info=True)
 
     @property
     def cursor_enabled(self) -> bool:
@@ -341,6 +392,8 @@ class Controller:
     def process(self, pose: Pose | None, now: float) -> FrameResult:
         self._drain_commands(now)
         self._ensure_cornix_started()
+        self._ensure_ambient_light_started()
+        self._update_light_state()
         self._update_cornix_fine(now, pose)
         state = self.state
 
@@ -365,7 +418,7 @@ class Controller:
                 self._finish_recenter(self._recenter_session.result)
             return FrameResult(self.state, pose)
 
-        if state == State.PAUSED:
+        if state in (State.PAUSED, State.DARK_PAUSED):
             return FrameResult(state, pose)
 
         if pose is None:
@@ -445,6 +498,73 @@ class Controller:
             except Exception:
                 log.debug("could not start Cornix monitor", exc_info=True)
 
+    def _ensure_ambient_light_started(self) -> None:
+        monitor = self._ambient
+        if (
+            not self._stopped
+            and monitor is not None
+            and self.config.ambient_light.enabled
+            and not monitor.running
+        ):
+            try:
+                monitor.start()
+            except Exception:
+                log.debug("could not start ambient light monitor", exc_info=True)
+
+    def _update_light_state(self) -> None:
+        """Apply the ambient light hysteresis and enter/leave the dark pause."""
+        settings = self.config.ambient_light
+        snapshot = self._light_snapshot()
+        guard_available = (
+            self._ambient is not None
+            and settings.enabled
+            and snapshot.available
+            and snapshot.lux is not None
+        )
+        if not guard_available:
+            # No sample yet, sensor disabled, or sensor unavailable: run normally.
+            self._dark_active = False
+        elif not self._dark_active and snapshot.lux < settings.min_lux:
+            self._dark_active = True
+            log.info(
+                "dark pause: %.1f lux < min_lux %.1f",
+                snapshot.lux,
+                settings.min_lux,
+            )
+        elif self._dark_active and snapshot.lux >= settings.resume_lux:
+            self._dark_active = False
+            log.info(
+                "light recovered: %.1f lux >= resume_lux %.1f",
+                snapshot.lux,
+                settings.resume_lux,
+            )
+
+        if self.state in _SAMPLING_STATES:
+            # Do not interrupt calibration / recenter; applied once it finishes.
+            return
+        with self._lock:
+            user_paused = self._user_paused
+        if user_paused:
+            # Manual pause always wins; dark state is evaluated again on resume.
+            return
+        if self._dark_active:
+            if self.state in (State.RUNNING, State.FACE_LOST):
+                self._set_halt(True)
+                self._set_state(State.DARK_PAUSED)
+        elif self.state == State.DARK_PAUSED:
+            self._lost_since = None
+            if self._awaiting_initial_neutral:
+                self._initial_stabilizer.reset()
+                self._set_halt(True)
+            else:
+                # Continue from the current cursor position, without a jump.
+                self._pending = "rebase"
+                self._set_halt(False)
+            self._set_state(State.RUNNING)
+        if self.state == State.DARK_PAUSED:
+            # Keep the status line in sync with the current lux while waiting.
+            self._update_status()
+
     def _update_cornix_fine(self, now: float, pose: Pose | None) -> None:
         """Track the Cornix fine key press and its hold_ms threshold."""
         enabled = (
@@ -491,10 +611,23 @@ class Controller:
                 self.status = "Recentering: Look at the CENTER of the screen"
         elif self.state == State.RUNNING and self._awaiting_initial_neutral:
             self.status = "Waiting for stable face…"
+        elif self.state == State.DARK_PAUSED:
+            snapshot = self._light_snapshot()
+            if snapshot.lux is not None:
+                if snapshot.lux < self.config.ambient_light.min_lux:
+                    self.status = f"Paused: too dark ({format_lux(snapshot.lux)} lux)"
+                else:
+                    self.status = (
+                        f"Paused: too dark ({format_lux(snapshot.lux)} lux, "
+                        f"resumes at {format_lux(self.config.ambient_light.resume_lux)} lux)"
+                    )
+            else:
+                self.status = "Paused: too dark"
         else:
             self.status = {
                 State.RUNNING: "Running",
                 State.PAUSED: "Paused",
+                State.DARK_PAUSED: "Paused: too dark",
                 State.FACE_LOST: "No face (waiting)",
                 State.CALIBRATING: "Calibrating",
                 State.SIMPLE_CALIBRATING: "Simple calibrating",
@@ -633,7 +766,7 @@ class Controller:
             commands, self._commands = self._commands, []
         for name, arg in commands:
             if name == "pause":
-                if self.state in (State.RUNNING, State.FACE_LOST):
+                if self.state in (State.RUNNING, State.FACE_LOST, State.DARK_PAUSED):
                     self._set_state(State.PAUSED)
             elif name == "resume":
                 if self.state in (State.PAUSED, State.FACE_LOST):
@@ -707,6 +840,13 @@ class Controller:
                     self._clear_cornix_fine()
                 if not self.config.fine_mode.enabled:
                     self._clear_fine()
+                if self._ambient is not None:
+                    try:
+                        self._ambient.configure(self.config.ambient_light)
+                    except Exception:
+                        log.debug(
+                            "could not configure ambient light monitor", exc_info=True
+                        )
                 self._update_status()
                 log.info("config reloaded")
 

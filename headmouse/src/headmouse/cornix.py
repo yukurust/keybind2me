@@ -34,8 +34,8 @@ MATRIX_REQUEST = MATRIX_REQUEST_HEADER + bytes(REPORT_SIZE - len(MATRIX_REQUEST_
 # hidapi's macOS backend expects report ID 0 as the first byte of the write buffer.
 HID_WRITE_PAYLOAD = b"\x00" + MATRIX_REQUEST
 
-DEFAULT_CORNIX_POLL_MS = 50.0
-DEFAULT_CORNIX_HOLD_MS = 120.0
+DEFAULT_CORNIX_POLL_MS = 25.0
+DEFAULT_CORNIX_HOLD_MS = 40.0
 DEFAULT_CORNIX_ROW = 7
 DEFAULT_CORNIX_COL = 5
 HID_READ_TIMEOUT_MS = 200
@@ -239,6 +239,8 @@ class CornixMonitor:
         self._started = False
         self._transport: CornixTransport | None = None
         self._pressed = False
+        self._pressed_since: float | None = None
+        self._fine_eligible = True
         self._matrix: bytes | None = None
         self._warning: str | None = None
         self._failing = False
@@ -252,6 +254,32 @@ class CornixMonitor:
     def pressed(self) -> bool:
         with self._lock:
             return self._pressed
+
+    @property
+    def fine_due(self) -> bool:
+        """Whether the fine key has been held for ``hold_ms`` since it was first seen.
+
+        The press start timestamp is recorded by the polling thread (monotonic clock) at
+        the first poll that observes the key down. The controller only reads this property,
+        so it does not add a tracking-frame delay to the hold threshold.
+        """
+        with self._lock:
+            if not self._fine_eligible or not self._pressed or self._pressed_since is None:
+                return False
+            held_ms = (self._clock() - self._pressed_since) * 1000.0
+            return held_ms >= self._settings.hold_ms
+
+    def set_fine_eligible(self, eligible: bool) -> None:
+        """Allow or suppress fine mode; suppressing clears the hold timer.
+
+        While fine mode is not allowed (paused, calibrating, no face, dark pause), polls
+        never arm the hold timer. When it becomes eligible again, the next poll that still
+        sees the key held starts a fresh hold timer.
+        """
+        with self._lock:
+            self._fine_eligible = bool(eligible)
+            if not self._fine_eligible:
+                self._pressed_since = None
 
     @property
     def matrix(self) -> bytes | None:
@@ -288,13 +316,18 @@ class CornixMonitor:
             self._start_thread()
 
     def configure(self, settings: CornixSettings) -> None:
-        old_enabled = self._settings.enabled
+        old_settings = self._settings
+        old_enabled = old_settings.enabled
         self._settings = settings
+        if settings != old_settings:
+            with self._lock:
+                self._pressed_since = None
         if not settings.enabled:
             self._stop_thread()
             self._close_transport()
             with self._lock:
                 self._pressed = False
+                self._pressed_since = None
                 self._matrix = None
                 self._warning = None
                 self._failing = False
@@ -311,6 +344,7 @@ class CornixMonitor:
         self._close_transport()
         with self._lock:
             self._pressed = False
+            self._pressed_since = None
             self._matrix = None
 
     def _stop_thread(self) -> None:
@@ -407,7 +441,13 @@ class CornixMonitor:
             return
 
         pressed = is_fine_key_pressed(matrix_bytes, settings.fine_keys)
+        now = self._clock()
         with self._lock:
+            if pressed and self._fine_eligible:
+                if not self._pressed or self._pressed_since is None:
+                    self._pressed_since = now
+            else:
+                self._pressed_since = None
             self._matrix = matrix_bytes
             self._pressed = pressed
             was_failing = self._failing
@@ -420,12 +460,14 @@ class CornixMonitor:
     def _set_pressed(self, pressed: bool, matrix: bytes | None) -> None:
         with self._lock:
             self._pressed = pressed
+            self._pressed_since = None
             self._matrix = matrix
 
     def _record_failure(self, short: str, detail: str) -> None:
         now = self._clock()
         with self._lock:
             self._pressed = False
+            self._pressed_since = None
             self._matrix = None
             self._warning = short
             first = not self._failing

@@ -141,7 +141,6 @@ class Controller:
             async_poll=magnet_async_poll,
         )
         self._cornix = cornix_monitor
-        self._cornix_press_started: float | None = None
         self._cornix_fine_active = False
         self._ambient = ambient_light_monitor
         self._dark_active = False
@@ -394,7 +393,7 @@ class Controller:
         self._ensure_cornix_started()
         self._ensure_ambient_light_started()
         self._update_light_state()
-        self._update_cornix_fine(now, pose)
+        self._update_cornix_fine(pose)
         state = self.state
 
         if state == State.CALIBRATING:
@@ -483,8 +482,20 @@ class Controller:
         self._clear_fine_worker_state()
 
     def _clear_cornix_fine(self) -> None:
-        self._cornix_press_started = None
         self._cornix_fine_active = False
+        self._set_cornix_fine_eligible(False)
+
+    def _set_cornix_fine_eligible(self, eligible: bool) -> None:
+        monitor = self._cornix
+        if monitor is None:
+            return
+        setter = getattr(monitor, "set_fine_eligible", None)
+        if setter is None:
+            return
+        try:
+            setter(eligible)
+        except Exception:
+            log.debug("could not update Cornix fine eligibility", exc_info=True)
 
     def _ensure_cornix_started(self) -> None:
         if (
@@ -565,8 +576,8 @@ class Controller:
             # Keep the status line in sync with the current lux while waiting.
             self._update_status()
 
-    def _update_cornix_fine(self, now: float, pose: Pose | None) -> None:
-        """Track the Cornix fine key press and its hold_ms threshold."""
+    def _update_cornix_fine(self, pose: Pose | None) -> None:
+        """Read the hold-to-fine result computed by the Cornix monitor thread."""
         enabled = (
             not self._stopped
             and self._cornix is not None
@@ -580,18 +591,13 @@ class Controller:
             self._clear_cornix_fine()
             return
         assert self._cornix is not None
+        self._set_cornix_fine_eligible(True)
         try:
-            pressed = bool(self._cornix.pressed)
+            fine_due = bool(self._cornix.fine_due)
         except Exception:
             log.debug("could not read Cornix monitor state", exc_info=True)
-            pressed = False
-        if not pressed:
-            self._clear_cornix_fine()
-            return
-        if self._cornix_press_started is None:
-            self._cornix_press_started = now
-        held_ms = (now - self._cornix_press_started) * 1000.0
-        self._cornix_fine_active = held_ms >= self.config.cornix.hold_ms
+            fine_due = False
+        self._cornix_fine_active = fine_due
 
     def _update_status(self) -> None:
         if self.state == State.CALIBRATING and self._session is not None:

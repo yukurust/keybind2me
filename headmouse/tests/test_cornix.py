@@ -8,7 +8,7 @@ from dataclasses import replace
 
 import pytest
 
-from conftest import SCREEN
+from conftest import DT, SCREEN
 from headmouse.config import (
     Config,
     ConfigError,
@@ -39,6 +39,7 @@ W, H = SCREEN.width, SCREEN.height
 CENTER = ((W - 1) / 2, (H - 1) / 2)
 YAW_0_1_X = 0.5 * (W - 1) + (0.1 / 0.35) / 2 * (W - 1)
 FINE = CornixCell(7, 5)
+ZERO_POSE = Pose(0.0, 0.0)
 
 
 def matrix_with(*cells: tuple[int, int], rows: int = 30) -> bytes:
@@ -63,12 +64,37 @@ def _fast_config(**kwargs):
 
 class FakeCornixMonitor:
     def __init__(self, *, label: str = "Cornix: on"):
-        self.pressed = False
+        self._pressed = False
+        self._fine_due = False
+        self.fine_eligible = True
         self.running = True
         self._label = label
         self.configured: list[CornixSettings] = []
         self.closed = False
         self.started = 0
+
+    @property
+    def pressed(self) -> bool:
+        return self._pressed
+
+    @pressed.setter
+    def pressed(self, value: bool) -> None:
+        self._pressed = bool(value)
+        if not self._pressed:
+            self._fine_due = False
+
+    @property
+    def fine_due(self) -> bool:
+        return self._pressed and self._fine_due and self.fine_eligible
+
+    @fine_due.setter
+    def fine_due(self, value: bool) -> None:
+        self._fine_due = bool(value)
+
+    def set_fine_eligible(self, eligible: bool) -> None:
+        self.fine_eligible = bool(eligible)
+        if not self.fine_eligible:
+            self._fine_due = False
 
     def start(self) -> None:
         self.started += 1
@@ -122,6 +148,48 @@ class FixedTransport:
 
     def close(self) -> None:
         self.closed += 1
+
+
+class StepClock:
+    def __init__(self, t: float = 100.0):
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+class SwitchableTransport:
+    def __init__(self):
+        self.matrix = bytes(30)
+        self.closed = 0
+
+    def open(self) -> None:
+        pass
+
+    def read_matrix(self):
+        return self.matrix
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+def _real_monitor(*, hold_ms: float = 40.0, poll_ms: float = 25.0):
+    clock = StepClock()
+    transport = SwitchableTransport()
+    monitor = CornixMonitor(
+        CornixSettings(poll_ms=poll_ms, hold_ms=hold_ms),
+        transport_factory=lambda: transport,
+        clock=clock,
+        reconnect_delay=0.01,
+    )
+    return monitor, transport, clock
+
+
+def _step(ctrl, clock, monitor, pose=ZERO_POSE, *, dt: float = DT, poll: bool = True):
+    clock.t += dt
+    if poll:
+        monitor._poll_once()
+    return ctrl.process(pose, clock.t)
 
 
 # --- pure protocol / matrix helpers -----------------------------------------
@@ -410,11 +478,138 @@ def test_monitor_configure_disables_and_reenables_polling():
     monitor.close()
 
 
+def test_monitor_fine_due_uses_first_poll_timestamp_and_does_not_restart_on_repolls():
+    clock = StepClock(10.0)
+    monitor = CornixMonitor(
+        CornixSettings(hold_ms=40.0),
+        transport_factory=lambda: FixedTransport(matrix_with((7, 5))),
+        clock=clock,
+    )
+    assert monitor.fine_due is False
+    monitor._poll_once()
+    assert monitor.pressed is True
+    assert monitor.fine_due is False
+
+    clock.t = 10.020
+    monitor._poll_once()  # still pressed; the timestamp must stay at 10.000
+    clock.t = 10.039
+    assert monitor.fine_due is False
+    clock.t = 10.041
+    assert monitor.fine_due is True
+
+
+def test_monitor_short_press_never_triggers_and_release_clears_hold_timer():
+    clock = StepClock(20.0)
+    pressed = matrix_with((7, 5))
+    transport = ScriptedTransport([pressed, bytes(30), pressed])
+    monitor = CornixMonitor(
+        CornixSettings(hold_ms=40.0),
+        transport_factory=lambda: transport,
+        clock=clock,
+    )
+    monitor._poll_once()
+    assert monitor.pressed is True
+    clock.t = 20.030
+    assert monitor.fine_due is False
+    monitor._poll_once()  # released 30 ms after the press was observed
+    assert monitor.pressed is False
+    assert monitor.fine_due is False
+    clock.t = 20.200
+    assert monitor.fine_due is False  # no stale timer survives the release
+
+    monitor._poll_once()  # a new press starts a fresh hold timer at 20.200
+    assert monitor.pressed is True
+    clock.t = 20.239
+    assert monitor.fine_due is False
+    clock.t = 20.241
+    assert monitor.fine_due is True
+
+
+def test_monitor_fine_eligibility_clears_hold_timer_and_starts_fresh_after_rearm():
+    clock = StepClock(30.0)
+    monitor = CornixMonitor(
+        CornixSettings(hold_ms=40.0),
+        transport_factory=lambda: FixedTransport(matrix_with((7, 5))),
+        clock=clock,
+    )
+    monitor._poll_once()
+    clock.t = 30.041
+    assert monitor.fine_due is True
+
+    monitor.set_fine_eligible(False)
+    assert monitor.fine_due is False
+    clock.t = 30.200
+    monitor._poll_once()  # still held, but ineligible: the timer must stay disarmed
+    assert monitor.pressed is True
+    assert monitor.fine_due is False
+
+    monitor.set_fine_eligible(True)
+    clock.t = 30.210
+    monitor._poll_once()  # first poll after re-arming starts a fresh hold timer
+    assert monitor.fine_due is False
+    clock.t = 30.249
+    assert monitor.fine_due is False
+    clock.t = 30.251
+    assert monitor.fine_due is True
+
+
+def test_monitor_failure_resets_hold_timer_and_recovery_starts_fresh():
+    clock = StepClock(40.0)
+    pressed = matrix_with((7, 5))
+    transport = ScriptedTransport([pressed, RuntimeError("connection lost"), pressed])
+    monitor = CornixMonitor(
+        CornixSettings(hold_ms=40.0),
+        transport_factory=lambda: transport,
+        clock=clock,
+        reconnect_delay=0.01,
+    )
+    monitor._poll_once()
+    clock.t = 40.041
+    assert monitor.fine_due is True
+
+    clock.t = 40.050
+    monitor._poll_once()
+    assert monitor.warning == "connection lost"
+    assert monitor.pressed is False
+    assert monitor.fine_due is False
+
+    clock.t = 40.100
+    monitor._poll_once()  # recovered with the key still held: timer restarts at 40.100
+    assert monitor.warning is None
+    assert monitor.pressed is True
+    assert monitor.fine_due is False
+    clock.t = 40.139
+    assert monitor.fine_due is False
+    clock.t = 40.141
+    assert monitor.fine_due is True
+
+
+def test_monitor_configure_applies_new_hold_ms_and_restarts_timer():
+    clock = StepClock(50.0)
+    monitor = CornixMonitor(
+        CornixSettings(hold_ms=120.0),
+        transport_factory=lambda: FixedTransport(matrix_with((7, 5))),
+        clock=clock,
+    )
+    monitor._poll_once()
+    clock.t = 50.050
+    assert monitor.fine_due is False
+
+    monitor.configure(CornixSettings(hold_ms=40.0))
+    assert monitor.fine_due is False  # settings change resets the hold timer
+    clock.t = 50.060
+    monitor._poll_once()
+    assert monitor.fine_due is False
+    clock.t = 50.101
+    assert monitor.fine_due is True
+
+
 # --- controller integration: hold, release, OR ------------------------------
 
 
 def _hold_cornix(ctrl, sim, monitor, frames=5, pose=None):
     monitor.pressed = True
+    monitor.fine_due = True
     last = None
     for _ in range(frames):
         last = sim.frame(pose or Pose(0.0, 0.0))
@@ -422,20 +617,29 @@ def _hold_cornix(ctrl, sim, monitor, frames=5, pose=None):
 
 
 def test_cornix_hold_starts_fine_mode_after_hold_ms(make):
-    monitor = FakeCornixMonitor()
-    ctrl, cursor, sim = make(
-        _fast_config(), has_saved=True, cornix_monitor=monitor
-    )
-    sim.hold(0.0, 0.0, 0.5)
+    monitor, transport, clock = _real_monitor()
+    ctrl, cursor, _ = make(_fast_config(), has_saved=True, cornix_monitor=monitor)
+    for _ in range(3):
+        _step(ctrl, clock, monitor)
     anchor_cursor = cursor.position()
 
-    monitor.pressed = True
-    for _ in range(4):  # 100 ms elapsed after the first observed frame (< 120 ms)
-        sim.frame(Pose(0.0, 0.0))
-        assert not ctrl.fine_active
-    assert not ctrl.fine_requested
+    transport.matrix = matrix_with((7, 5))
+    monitor._poll_once()  # first poll observes the press at clock.t
+    press_t = clock.t
+    assert monitor.pressed is True
 
-    last = sim.frame(Pose(0.0, 0.0))  # 133 ms elapsed >= 120 ms
+    first = _step(ctrl, clock, monitor, dt=0.010)
+    assert not ctrl.fine_active
+    assert not ctrl.fine_requested
+    assert first.fine is False
+    assert clock.t - press_t == pytest.approx(0.010)
+    _step(ctrl, clock, monitor, dt=0.029)  # 39 ms after the monitor poll
+    assert not ctrl.fine_active
+
+    # 41 ms after the monitor poll: fine mode starts on this frame. A controller that
+    # restarted the timer on its first frame (10 ms late) would still be waiting here.
+    last = _step(ctrl, clock, monitor, dt=0.002)
+    assert monitor.fine_due is True
     assert ctrl.fine_active
     assert ctrl.fine_requested
     assert ctrl.fine_status == "Fine: on"
@@ -443,24 +647,28 @@ def test_cornix_hold_starts_fine_mode_after_hold_ms(make):
     assert cursor.position() == pytest.approx(anchor_cursor, abs=0.5)
 
     # While held, head motion is scaled by fine_mode.gain (0.25).
-    sim.hold(0.1, 0.0, 1.5)
+    for _ in range(45):
+        _step(ctrl, clock, monitor, Pose(0.1, 0.0), dt=DT)
     expected_x = anchor_cursor[0] + (YAW_0_1_X - CENTER[0]) * 0.25
     assert cursor.position()[0] == pytest.approx(expected_x, abs=1.0)
     assert cursor.position()[0] < YAW_0_1_X - 50
 
 
 def test_cornix_short_tap_does_not_trigger_fine_mode(make):
-    monitor = FakeCornixMonitor()
-    ctrl, cursor, sim = make(
-        _fast_config(), has_saved=True, cornix_monitor=monitor
-    )
-    sim.hold(0.0, 0.0, 0.5)
+    monitor, transport, clock = _real_monitor()
+    ctrl, cursor, _ = make(_fast_config(), has_saved=True, cornix_monitor=monitor)
+    for _ in range(3):
+        _step(ctrl, clock, monitor)
 
-    monitor.pressed = True
-    for _ in range(4):  # 100 ms < 120 ms
-        sim.frame(Pose(0.0, 0.0))
-    monitor.pressed = False
-    last = sim.frame(Pose(0.0, 0.0))
+    transport.matrix = matrix_with((7, 5))
+    monitor._poll_once()
+    press_t = clock.t
+    for _ in range(3):  # 30 ms < 40 ms
+        last = _step(ctrl, clock, monitor, dt=0.010)
+        assert not ctrl.fine_active
+    assert clock.t - press_t == pytest.approx(0.030)
+    transport.matrix = bytes(30)
+    last = _step(ctrl, clock, monitor, dt=0.010)
     assert not ctrl.fine_active
     assert not ctrl.fine_requested
     assert ctrl.fine_status == "Fine: off"
@@ -468,8 +676,13 @@ def test_cornix_short_tap_does_not_trigger_fine_mode(make):
     assert cursor.position() == pytest.approx(CENTER, abs=1.0)
 
     # A second press that stays held does trigger it.
-    _hold_cornix(ctrl, sim, monitor, frames=5)
+    transport.matrix = matrix_with((7, 5))
+    monitor._poll_once()
+    _step(ctrl, clock, monitor, dt=0.039)
+    assert not ctrl.fine_active
+    last = _step(ctrl, clock, monitor, dt=0.002)
     assert ctrl.fine_active
+    assert last.fine is True
 
 
 def test_cornix_release_returns_to_absolute_mapping_immediately(make):
@@ -538,37 +751,44 @@ def test_hotkey_and_cornix_fine_mode_are_ored(make):
 
 
 def test_cornix_fine_mode_clears_on_pause_and_resumes_without_a_jump(make):
-    monitor = FakeCornixMonitor()
-    ctrl, cursor, sim = make(
-        _fast_config(), has_saved=True, cornix_monitor=monitor
-    )
-    sim.hold(0.0, 0.0, 0.5)
-    _hold_cornix(ctrl, sim, monitor, frames=5)
-    sim.hold(0.1, 0.0, 1.0)
+    monitor, transport, clock = _real_monitor()
+    ctrl, cursor, _ = make(_fast_config(), has_saved=True, cornix_monitor=monitor)
+    for _ in range(3):
+        _step(ctrl, clock, monitor)
+    transport.matrix = matrix_with((7, 5))
+    monitor._poll_once()
+    _step(ctrl, clock, monitor, dt=0.041)
+    assert ctrl.fine_active
+    for _ in range(10):
+        _step(ctrl, clock, monitor, Pose(0.1, 0.0), dt=DT)
     assert ctrl.fine_active
 
     ctrl.request_pause()
-    sim.frame(Pose(0.1, 0.0))
+    paused = _step(ctrl, clock, monitor, Pose(0.1, 0.0))
     assert ctrl.state == State.PAUSED
+    assert paused.fine is False
     assert not ctrl.fine_active
     assert not ctrl.fine_requested
+    assert monitor.fine_due is False
 
-    # Still holding the key while paused must not keep any fine state.
+    # Still holding the key while paused must not keep any fine state or arm the timer.
     for _ in range(6):
-        sim.frame(Pose(0.1, 0.0))
+        _step(ctrl, clock, monitor, Pose(0.1, 0.0))
     assert not ctrl.fine_active
     assert not ctrl.fine_requested
+    assert monitor.fine_due is False
 
-    # Resume with the key still physically held: hold timer starts over, and when it
-    # activates the anchor is fresh so the cursor does not jump.
+    # Resume with the key still physically held: the monitor starts a fresh hold timer
+    # when fine mode is eligible again, and the anchor is fresh so the cursor does not jump.
     ctrl.request_resume()
-    first = sim.frame(Pose(0.1, 0.0))
+    first = _step(ctrl, clock, monitor, Pose(0.1, 0.0), dt=0.010)
     assert ctrl.state == State.RUNNING
     assert first.fine is False
     assert not ctrl.fine_active
     settled = cursor.position()
-    for _ in range(4):
-        sim.frame(Pose(0.1, 0.0))
+    _step(ctrl, clock, monitor, Pose(0.1, 0.0), dt=DT)  # first poll arms the hold timer
+    assert not ctrl.fine_active
+    _step(ctrl, clock, monitor, Pose(0.1, 0.0), dt=0.041)
     assert ctrl.fine_active
     assert cursor.position() == pytest.approx(settled, abs=1.0)
 
@@ -639,8 +859,11 @@ def test_cornix_fine_mode_clears_on_face_loss_and_returns_without_jump(make):
     assert first.fine is False
     assert first.target == pytest.approx(held_pos, abs=1.0)
     assert not ctrl.fine_active
-    for _ in range(5):
+    for _ in range(3):  # the monitor has not reported fine_due yet
         sim.frame(Pose(0.25, 0.0))
+        assert not ctrl.fine_active
+    monitor.fine_due = True
+    sim.frame(Pose(0.25, 0.0))
     assert ctrl.fine_active
     assert cursor.position() == pytest.approx(held_pos, abs=1.0)
 
@@ -680,8 +903,13 @@ def test_reload_configures_cornix_and_clears_fine_when_disabled(make):
     assert monitor.configured[-1].poll_ms == 20
     assert monitor.configured[-1].hold_ms == 60
     assert monitor.configured[-1].fine_keys == (CornixCell(6, 0), CornixCell(7, 5))
-    for _ in range(3):  # 2 * DT = 66.7 ms >= 60 ms
+    assert monitor.fine_eligible is True
+    assert not ctrl.fine_active
+    for _ in range(3):  # hold timer restarts after reload
         sim.frame(Pose(0.0, 0.0))
+        assert not ctrl.fine_active
+    monitor.fine_due = True
+    sim.frame(Pose(0.0, 0.0))
     assert ctrl.fine_active
 
 
@@ -738,22 +966,24 @@ def test_controller_stop_closes_cornix_monitor(make):
 def test_cornix_config_defaults_and_round_trip(tmp_path):
     cfg = config_from_dict({})
     assert cfg.cornix.enabled is True
-    assert cfg.cornix.poll_ms == 50
-    assert cfg.cornix.hold_ms == 120
+    assert cfg.cornix.poll_ms == 25
+    assert cfg.cornix.hold_ms == 40
     assert cfg.cornix.fine_keys == (CornixCell(7, 5),)
+    assert CornixSettings().poll_ms == 25
+    assert CornixSettings().hold_ms == 40
 
     custom = config_from_dict(
         {
             "cornix": {
                 "enabled": False,
-                "poll_ms": 25,
+                "poll_ms": 15,
                 "hold_ms": 80,
                 "fine_keys": [{"row": 7, "col": 5}, {"row": 2, "col": 1}],
             }
         }
     )
     assert custom.cornix.enabled is False
-    assert custom.cornix.poll_ms == 25
+    assert custom.cornix.poll_ms == 15
     assert custom.cornix.hold_ms == 80
     assert custom.cornix.fine_keys == (CornixCell(7, 5), CornixCell(2, 1))
 

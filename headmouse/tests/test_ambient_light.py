@@ -232,6 +232,64 @@ def test_dark_pause_clears_fine_mode_and_ignores_new_fine_requests(make):
     assert ctrl.fine_status == "Fine: off"
 
 
+def test_dark_pause_clears_cornix_fine_and_resets_hold(make):
+    light = FakeAmbientLight(100.0)
+
+    class FakeCornix:
+        def __init__(self):
+            self.pressed = True
+            self.fine_due = True
+            self.fine_eligible = True
+            self.running = True
+
+        def set_fine_eligible(self, eligible):
+            self.fine_eligible = bool(eligible)
+            if not self.fine_eligible:
+                self.fine_due = False
+
+        def start(self):
+            self.running = True
+
+        def configure(self, settings):
+            pass
+
+        def close(self):
+            self.running = False
+
+        def status_label(self):
+            return "Cornix: on"
+
+    cornix = FakeCornix()
+    ctrl, cursor, sim = make(
+        _fast_config(),
+        has_saved=True,
+        ambient_light_monitor=light,
+        cornix_monitor=cornix,
+    )
+    sim.hold(0.0, 0.0, 0.3)
+    cornix.fine_due = True
+    sim.frame(Pose(0.0, 0.0))
+    assert ctrl.fine_active
+
+    light.set_lux(10.0)
+    sim.frame(Pose(0.0, 0.0))
+    assert ctrl.state == State.DARK_PAUSED
+    assert not ctrl.fine_active
+    assert not ctrl.fine_requested
+    assert cornix.fine_eligible is False
+    assert cornix.fine_due is False
+
+    light.set_lux(50.0)
+    first = sim.frame(Pose(0.0, 0.0))
+    assert ctrl.state == State.RUNNING
+    assert first.fine is False
+    assert not ctrl.fine_active
+    assert cornix.fine_eligible is True
+    cornix.fine_due = True
+    sim.frame(Pose(0.0, 0.0))
+    assert ctrl.fine_active
+
+
 def test_dark_pause_disables_magnet_and_resets_lock(make):
     button = TargetElement(508.0, 280.0, 40.0, 24.0, role="AXButton", key="near")
     provider = FixedProvider([button])

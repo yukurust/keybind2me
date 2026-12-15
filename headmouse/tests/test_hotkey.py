@@ -13,6 +13,7 @@ from headmouse.hotkey import (
     HotkeyBindings,
     HotkeyError,
     is_hotkey,
+    is_magnet_toggle_hotkey,
     is_recenter_hotkey,
     is_simple_calibrate_hotkey,
     parse_hotkey,
@@ -130,3 +131,25 @@ def test_global_hotkey_dispatch_and_live_rebind():
     assert gh.dispatch(80, 0) == "simple_calibrate"  # kVK_F19 = 80
     assert gh.dispatch(35, FLAG_CONTROL | FLAG_SHIFT) == "pause"  # kVK_ANSI_P = 35
     assert fired == ["simple", "pause"]
+
+
+def test_magnet_toggle_hotkey_defaults_to_ctrl_opt_cmd_m_and_can_rebind():
+    assert is_magnet_toggle_hotkey(46, ALL3)  # kVK_ANSI_M
+    assert not is_magnet_toggle_hotkey(46, ALL3, is_repeat=True)
+    assert parse_hotkey("⌃⌥⌘M").label == "⌃⌥⌘M"
+
+    fired = []
+    gh = GlobalHotkey(
+        lambda: fired.append("pause"),
+        lambda: fired.append("recenter"),
+        lambda: fired.append("simple"),
+        lambda: fired.append("magnet"),
+    )
+    assert gh.dispatch(46, ALL3) == "magnet_toggle"
+    assert fired == ["magnet"]
+
+    gh.set_bindings(HotkeyBindings(magnet_toggle=parse_hotkey("F18")))
+    fired.clear()
+    assert gh.dispatch(46, ALL3) is None
+    assert gh.dispatch(79, 0) == "magnet_toggle"  # kVK_F18 = 79
+    assert fired == ["magnet"]

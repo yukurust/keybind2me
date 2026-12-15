@@ -21,6 +21,9 @@ TRIGGER_ACTIONS = (
     "pause",
     "resume",
     "toggle-pause",
+    "toggle-magnet",
+    "magnet-on",
+    "magnet-off",
     "status",
 )
 
@@ -50,8 +53,20 @@ def dispatch_command(controller: Controller, raw_command: str) -> str:
     if cmd == "toggle-pause":
         controller.request_toggle_pause()
         return "ok: toggled pause"
+    if cmd == "toggle-magnet":
+        controller.request_toggle_magnet()
+        return "ok: toggled magnet snap"
+    if cmd == "magnet-on":
+        controller.request_set_magnet(True)
+        return "ok: magnet snap enabled"
+    if cmd == "magnet-off":
+        controller.request_set_magnet(False)
+        return "ok: magnet snap disabled"
     if cmd == "status":
-        return f"ok: {controller.state.value} | {controller.calibration_status}"
+        return (
+            f"ok: {controller.state.value} | {controller.calibration_status} | "
+            f"{controller.magnet_status}"
+        )
     return f"error: unknown command {raw_command.strip()!r}"
 
 

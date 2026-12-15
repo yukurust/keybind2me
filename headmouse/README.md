@@ -3,6 +3,7 @@
 頭の向き（yaw / pitch）で macOS のカーソルを画面上の絶対位置に動かす、メニューバー常駐の小さなアプリです。Web カメラと MediaPipe FaceLandmarker で頭の向きを推定し、キャリブレーションした角度の範囲をメインディスプレイの座標に線形に対応づけます。
 
 - 動かすのはカーソルだけです。クリック、ドラッグ、スクロール、ドウェルは実装していません（クリックは別のキーボード側で行う前提です）。マウスボタンのイベントは合成しません。
+- 近くのボタンやリンクには、Accessibility API で見えた押せる要素の中心へカーソルを寄せるマグネット吸着があります。吸着もカーソルの移動だけで、要素の押下は行いません。詳細は [マグネット吸着](#マグネット吸着) です。
 - 他のプロジェクトからは独立していて、EyeTrax には依存しません。
 - v1 の対象はメインディスプレイ 1 枚です（[既知の制約](#既知の制約)）。
 
@@ -38,6 +39,7 @@ uv run headmouse --auto-recenter              # 起動後に顔が安定した�
 uv run headmouse --calibrate                  # 起動時に 5 点キャリブレーション（中央・左・右・上・下）を実行
 uv run headmouse trigger simple-calibrate     # すでに起動中の headmouse で簡易キャリブレーションを実行
 uv run headmouse --dry-run                    # カーソルを動かさず yaw/pitch と対応先をログに出す
+uv run headmouse --no-magnet                  # マグネット吸着をオフにして起動する
 uv run headmouse --gain 1.5 --curve 1.3       # 設定ファイルの値を一時的に上書きする
 uv run headmouse --no-menubar                 # メニューバーなしでターミナルだけで動かす（Ctrl-C で終了）
 uv run headmouse --help
@@ -146,6 +148,38 @@ u = d * gain / (center - min)   (d <  0 のとき)
 - 変換後の値を画面の位置（左上が (0,0)）に対応づけ、画面の端でクランプします。pitch は上向きが正なので、画面の y には反転して使います。
 - 座標は Quartz のグローバル座標（ポイント）です。最後に動かせる点は `幅 - 1`、`高さ - 1` です。
 
+## マグネット吸着
+
+頭の向きだけでは、ボタンやリンクのような小さい操作対象の上にカーソルを止めにくいことがあります。マグネット吸着は、頭の向きから計算した生の目標位置の近くにある押せる UI 要素を macOS の Accessibility API で探し、カーソルをその要素の中心へ動かします。クリック、ドウェル、`AXPress` の実行はしません。
+
+探索は `AXUIElementCreateSystemWide()` と `AXUIElementCopyElementAtPosition` です。生の目標位置の周囲を、半径 `magnet.radius_px`（既定 60px）の中で格子状にヒットテストします。対象は `AXPress`、`AXPick`、`AXConfirm`、`AXShowMenu` のいずれかを持つボタン、リンク、チェックボックス、ラジオボタン、ポップアップボタン、メニュー項目、タブなどです。ウィンドウ、グループ、静的テキスト、画像、および幅が 8px 未満か 600px を超えるもの、高さが 8px 未満か 300px を超えるものは候補にしません。画面との重なりが幅・高さとも 4px に満たない要素も除きます。ラベルやアイコンに当たったときは、親の押せる要素まで遡ります。
+
+規則は次のとおりです。
+
+- 生の目標位置が候補の矩形から `magnet.radius_px` 以内にあるとき、カーソルをその要素の中心へ動かします。中心が要素の矩形または画面の外に出るときは、矩形と画面の内側に収めます。
+- 一度吸着すると、生の目標位置が矩形から `magnet.radius_px * magnet.release_factor`（既定 1.5 倍、90px）より離れるか、次の問い合わせで要素が見つからなくなるまで、その要素に留まります。
+- `magnet.require_slow` が true（既定）のとき、速さが分かるサンプルで、生の目標位置の速さが `magnet.max_speed_px_per_s`（既定 150px/秒）以下のときだけ、新しい吸着を始めます。速く通り過ぎるときは吸い付きません。すでに吸着している要素は、離れる距離を超えるまで維持します。速さがまだ無い最初の 1 サンプルでは、新しい吸着を始めません。
+- 問い合わせは `magnet.poll_ms`（既定 150ms）ごとに別スレッドで行い、その間は直前の候補を使います。30fps の追跡ループは待ちません。問い合わせが失敗したときも直前の候補を使い、例外でプロセスは落ちません。
+- ポーズ中、キャリブレーション中、顔が検出できないあいだは吸着しません。対象が消えたら吸着をやめます。
+- アクセシビリティ許可がないとき（`AXIsProcessTrusted` が false）は吸着だけを止め、ログとメニューに警告を出します。カーソル移動とホットキーは、マグネット吸着を止めても、これまでと同じ条件で動きます。
+
+メニューバーの `Magnet snap`（既定 `⌃⌥⌘M`）で、実行中にオンとオフを切り替えられます。状態行は `Magnet: on (N nearby)`、吸着中は `Magnet: on, snapped (N nearby)`、オフは `Magnet: off`、許可がないときは `⚠️ Magnet: on (no Accessibility permission)` です。`Reload config` で `magnet` と `hotkeys.magnet_toggle` を読み直します。起動時からオフにするには `uv run headmouse --no-magnet` を使います。起動中は `uv run headmouse trigger magnet-on`、`magnet-off`、`toggle-magnet` でも切り替えられます。
+
+```json
+"magnet": {
+  "enabled": true,
+  "radius_px": 60,
+  "release_factor": 1.5,
+  "poll_ms": 150,
+  "require_slow": true,
+  "max_speed_px_per_s": 150
+}
+```
+
+ボタンやリンクが Accessibility の要素として出ているアプリで働きます。システム設定、Finder、Safari の多くのコントロール、Chrome のようにページ内のボタンやリンクを AX で出すブラウザがこれに当たります。操作対象を AX 要素にしないものは候補になりません。Electron 製アプリの一部、Unity、ゲーム、キャンバスに描いた UI はここに入ります。そのときは吸着せず、頭の向きの位置のまま動きます。
+
+試し方は [オーナーに試してほしい項目](#オーナーに試してほしい項目) の 8 です。
+
 ## 設定ファイル
 
 `~/.config/headmouse/config.json`（初回起動時に既定値で作成されます）。メニューの Open config でテキストエディタで開き、Reload config で反映します。
@@ -159,10 +193,19 @@ u = d * gain / (center - min)   (d <  0 のとき)
   "one_euro": { "min_cutoff": 1.0, "beta": 6.0 },
   "yaw_half_range": 0.35,
   "pitch_half_range": 0.21,
+  "magnet": {
+    "enabled": true,
+    "radius_px": 60,
+    "release_factor": 1.5,
+    "poll_ms": 150,
+    "require_slow": true,
+    "max_speed_px_per_s": 150
+  },
   "hotkeys": {
     "pause": "⌃⌥⌘H",
     "recenter": "⌃⌥⌘R",
-    "simple_calibrate": "⌃⌥⌘C"
+    "simple_calibrate": "⌃⌥⌘C",
+    "magnet_toggle": "⌃⌥⌘M"
   },
   "calibration": {
     "yaw_center": 0.0, "pitch_center": 0.0,
@@ -184,6 +227,13 @@ u = d * gain / (center - min)   (d <  0 のとき)
 | `hotkeys.pause` | `"⌃⌥⌘H"` | ポーズ切り替えのホットキー |
 | `hotkeys.recenter` | `"⌃⌥⌘R"` | Recenter（中立のみ更新）のホットキー |
 | `hotkeys.simple_calibrate` | `"⌃⌥⌘C"` | Simple calibration（中央 1 点で中立＋範囲を更新）のホットキー |
+| `hotkeys.magnet_toggle` | `"⌃⌥⌘M"` | マグネット吸着のオン / オフ。`"F18"` のような単独ファンクションキーも可 |
+| `magnet.enabled` | true | マグネット吸着を使うか |
+| `magnet.radius_px` | 60 | 新しい吸着を始める距離（px、0 より大きい値）。矩形からの距離です |
+| `magnet.release_factor` | 1.5 | 吸着を維持する距離は `radius_px` のこの倍率（1.0 以上） |
+| `magnet.poll_ms` | 150 | Accessibility へ問い合わせる間隔（ms、0 より大きい値） |
+| `magnet.require_slow` | true | true のとき、遅い動きのときだけ新しい吸着を始める |
+| `magnet.max_speed_px_per_s` | 150 | `require_slow` のときの上限速度（px/秒、0 より大きい値） |
 | `calibration.*` | 下記 | 中立と 4 端の角度（rad）。Simple calibration、Recenter、5 点キャリブレーションで保存されます |
 | `voice_prompts` | true | キャリブレーションおよび `--auto-recenter` の音声案内 |
 
@@ -210,10 +260,11 @@ One Euro フィルタは画面に対する割合（0 から 1。1 が画面の�
 | 状態表示 | | `Running` / `Paused` / `No face (waiting)` / `Waiting for stable face…` / `Simple calibrating: …` / `Recentering: …` / `Calibrating n/5` / カメラの問題 |
 | キャリブレーション状態 | | `Calibration: saved` / `Calibration: default` / `Calibration: last simple HH:MM:SS` / `Calibration: last recenter HH:MM:SS` |
 | `Pause` / `Resume` | `⌃⌥⌘H` | 一時停止と再開 |
+| `Magnet snap` | `⌃⌥⌘M` | マグネット吸着のオン / オフ。状態行に on / off、吸着中、近くの候補数、許可の警告を出す |
 | `Simple calibration (center only)` | `⌃⌥⌘C` | 画面中央を見た状態で約 1.2 秒サンプリングし、中立と角度範囲（既定 ±0.35 / ±0.21 rad）を更新・保存 |
 | `Recenter — look at center` | `⌃⌥⌘R` | 画面中央を見た状態で約 1 秒サンプリングし、角度幅を保ったまま中立だけを更新・保存 |
 | `Full calibration` | | 5 点キャリブレーション（完了まで停止し、中立と 4 端の範囲を保存） |
-| `Reload config` | | 設定ファイルとホットキーの再読み込み（`camera_index` を除く） |
+| `Reload config` | | 設定ファイル、ホットキー、マグネット吸着の再読み込み（`camera_index` を除く） |
 | `Open config` | | 設定ファイルをテキストエディタで開く |
 | `Quit` | | 終了 |
 
@@ -230,7 +281,8 @@ Cornix LP などの分割キーボードから任意の 1 キーで Simple calib
      - Simple calibration（`⌃⌥⌘C`）: `LCAG(KC_C)`
      - Recenter（`⌃⌥⌘R`）: `LCAG(KC_R)`
      - Pause / Resume（`⌃⌥⌘H`）: `LCAG(KC_H)`
-   - ZMK ファームウェア: Simple calibration は `&kp LC(LA(LG(C)))`、Recenter は `&kp LC(LA(LG(R)))`、Pause / Resume は `&kp LC(LA(LG(H)))` を割り当てます。
+     - Magnet snap（`⌃⌥⌘M`）: `LCAG(KC_M)`
+   - ZMK ファームウェア: Simple calibration は `&kp LC(LA(LG(C)))`、Recenter は `&kp LC(LA(LG(R)))`、Pause / Resume は `&kp LC(LA(LG(H)))`、Magnet snap は `&kp LC(LA(LG(M)))` を割り当てます。
 2. 未使用のファンクションキー（`F19` など）1 キーに置き換える
    - `~/.config/headmouse/config.json` で `"hotkeys"` を変更し、メニューの `Reload config` を実行します。
      ```json
@@ -251,7 +303,8 @@ uv run headmouse trigger simple-calibrate   # 中央 1 点の簡易キャリブ�
 uv run headmouse trigger recenter           # 中立のみ更新するリセンターを開始
 uv run headmouse trigger calibrate          # 5 点キャリブレーションを開始
 uv run headmouse trigger toggle-pause       # ポーズ／再開を切り替え（pause / resume も可）
-uv run headmouse trigger status             # 現在の状態を表示
+uv run headmouse trigger toggle-magnet      # マグネット吸着のオン／オフ（magnet-on / magnet-off も可）
+uv run headmouse trigger status             # 現在の状態（キャリブレーションと Magnet の状態を含む）を表示
 ```
 
 ### ポーズと再開、顔が見えないとき
@@ -268,7 +321,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 | 権限 | 設定の場所 | 必要な理由 |
 | --- | --- | --- |
 | カメラ | システム設定 > プライバシーとセキュリティ > カメラ | 頭の向きの推定 |
-| アクセシビリティ | システム設定 > プライバシーとセキュリティ > アクセシビリティ | カーソル移動とグローバルホットキー（環境によっては入力監視の許可も必要） |
+| アクセシビリティ | システム設定 > プライバシーとセキュリティ > アクセシビリティ | カーソル移動、グローバルホットキー、マグネット吸着（環境によっては入力監視の許可も必要） |
 
 許可を変えたあとは、ターミナルアプリを再起動してから `headmouse` を起動し直してください。
 
@@ -276,7 +329,8 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 | --- | --- |
 | ログに `cannot open camera 0`、または `camera opened but delivers no frames` が出る。メニューバーが `HM ⚠️` になる | カメラの許可がない、別アプリが使用中、または `camera_index` が違います。許可を確認します。許可を出した直後は 2 秒ごとに開き直すので、そのまま待てば動き出します |
 | `--dry-run` では yaw/pitch が出るが、通常起動ではカーソルが動かない | アクセシビリティの許可が必要です。起動時に警告のログが出ます |
-| `⌃⌥⌘H` / `⌃⌥⌘R` / `⌃⌥⌘C` が反応しない | アクセシビリティ（または入力監視）の許可を確認します。メニューバーの各項目や `uv run headmouse trigger simple-calibrate` で代用できます |
+| `⌃⌥⌘H` / `⌃⌥⌘R` / `⌃⌥⌘C` / `⌃⌥⌘M` が反応しない | アクセシビリティ（または入力監視）の許可を確認します。メニューバーの各項目や `uv run headmouse trigger simple-calibrate` で代用できます |
+| ボタンに近づいてもカーソルが寄らない。メニューが `⚠️ Magnet: on (no Accessibility permission)` | マグネット吸着にはアクセシビリティ許可が必要です。許可すると吸着が戻り、カーソル移動自体は許可の状態に従います。メニューの `Magnet snap` がオフ、ポーズ中、キャリブレーション中、顔なし、速く通過しているときも寄りません |
 | 座り直したら中央の位置がずれた | 画面中央を見た状態で、範囲ごと合わせ直すなら `⌃⌥⌘C`（Simple calibration）、5 点の範囲を保ったまま中立だけ直すなら `⌃⌥⌘R`（Recenter）を押し、約 1 秒そのまま保ちます |
 | 顔が検出されず `No face (waiting)` のまま | 明るさ、カメラの向き、顔がフレームに入っているかを確認します |
 | 動きの向きが逆に感じる | 角度の定義とキャリブレーションの順番を確認します。実機で yaw の符号が想定と違う場合は報告してください |
@@ -285,7 +339,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 
 ## 安全策
 
-- カーソルは `CGWarpMouseCursorPosition` でしか動かしません。クリック、ドラッグ、スクロールのイベントは作りません（ソースにその API が含まれないことをテストで確認しています）。
+- カーソルは `CGWarpMouseCursorPosition` でしか動かしません。クリック、ドラッグ、スクロールのイベントは作りません（ソースにその API が含まれないことをテストで確認しています）。マグネット吸着も同じで、見つけた要素に対して `AXPress` は実行しません。
 - 移動先はメインディスプレイの内側にクランプします。
 - ポーズ、リセンター・キャリブレーション中、終了時はカーソルへの書き込みを止めます。ループが例外で落ちたときも停止します。
 - 例外などで落ちても、止まるのは `headmouse` のプロセスだけです。OS のカーソルはそのまま使えます。カメラも終了時に解放します。
@@ -301,6 +355,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 - `CGWarpMouseCursorPosition` はマウス移動のイベントを出さないため、アプリによってはカーソルが動いてもホバー表示が更新されないことがあります。
 - 座標は頭の向きだけで決めるため、カメラの位置や座る位置、姿勢が変わると中央がずれます。ずれたときは画面中央を見て `⌃⌥⌘R`（またはメニューの `Recenter`）でニュートラルを合わせ直してください。可動域そのものを測り直すときは `--calibrate` またはメニューの `Full calibration` を使います。
 - 暗い場所や逆光、顔の一部が隠れる状況では推定が不安定になります。
+- マグネット吸着は、Accessibility が押せる要素として返すコントロールにだけ働きます。Electron 製アプリの一部、Unity、ゲーム、キャンバス上の UI には寄らないことがあります。寄らないときは頭の向きの位置のまま動きます。
 
 ## オーナーに試してほしい項目
 
@@ -313,6 +368,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 5. 5 点キャリブレーション: 左右・上下の可動域そのものを実測したい場合に `uv run headmouse --calibrate`（またはメニューの `Full calibration`）を実行し、5 点の音声案内に従って四隅まで届く範囲が保存されることを確認する。
 6. 速度感・応答カーブ・平滑化: `--gain 1.5`、`--curve 1.5`、`--min-cutoff 0.5`、`--beta 10` などを試し、気に入った値を設定ファイルに書く。
 7. ポーズと顔なし・Quit: `⌃⌥⌘H` でポーズと再開ができること、カメラを手で覆って外したときに勝手にリセンターされず元の位置から続きで動くこと、Quit でカーソル制御とカメラが止まること、Cornix LP キーボードでのクリックが頭で動かしたカーソル位置で効くこと。
+8. マグネット吸着: アクセシビリティを許可したうえで、システム設定や Finder のボタンに頭をゆっくり向けると、半径 60px でボタンの中心へ寄ること。同じボタンの上を速く通り過ぎると寄らないこと。一度寄ったあとは少し動かしても留まり、大きく離すと外れること。`⌃⌥⌘H` のポーズ中、キャリブレーション中、顔を隠しているあいだは寄らないこと。`⌃⌥⌘M` またはメニューの `Magnet snap` でオフにすると寄らなくなること。Chrome のボタンやリンクでも試し、Unity やキャンバスの UI では寄らないことがあることを確認する。許可を外すとメニューが `⚠️ Magnet: on (no Accessibility permission)` になり、カーソルは頭の向きだけで動くこと。
 
 気に入った値が見つかったら、設定ファイルに書くか、起動コマンドにオプションとして付けてください。
 
@@ -336,6 +392,7 @@ uv run ruff check .
 | `src/headmouse/tracker.py` | カメラ、モデルのダウンロード、FaceLandmarker |
 | `src/headmouse/runner.py` | カメラから制御までの 30 fps ループ |
 | `src/headmouse/cursor.py` | Quartz のカーソル操作と、テスト・`--dry-run` 用の仮想カーソル |
+| `src/headmouse/magnet.py` | 近くの押せる要素へのマグネット吸着（Accessibility のヒットテスト） |
 | `src/headmouse/ipc.py` | `headmouse trigger` 用のローカル Unix ドメインソケット制御 |
 | `src/headmouse/app.py`, `hotkey.py`, `announcer.py` | メニューバー、設定可能なグローバルホットキー、音声案内 |
 

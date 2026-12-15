@@ -34,6 +34,9 @@ RECENTER_HOTKEY_KEYCODE = 15  # kVK_ANSI_R
 SIMPLE_CALIBRATE_HOTKEY_LABEL = "⌃⌥⌘C"
 SIMPLE_CALIBRATE_HOTKEY_KEYCODE = 8  # kVK_ANSI_C
 
+MAGNET_TOGGLE_HOTKEY_LABEL = "⌃⌥⌘M"
+MAGNET_TOGGLE_HOTKEY_KEYCODE = 46  # kVK_ANSI_M
+
 # macOS HIToolbox/Events.h virtual key codes -> (keycode, canonical display name)
 _KEY_TABLE: dict[str, tuple[int, str]] = {
     "a": (0, "A"),
@@ -274,6 +277,9 @@ DEFAULT_RECENTER_BINDING = HotkeyBinding(
 DEFAULT_SIMPLE_CALIBRATE_BINDING = HotkeyBinding(
     SIMPLE_CALIBRATE_HOTKEY_KEYCODE, HOTKEY_FLAGS, SIMPLE_CALIBRATE_HOTKEY_LABEL
 )
+DEFAULT_MAGNET_TOGGLE_BINDING = HotkeyBinding(
+    MAGNET_TOGGLE_HOTKEY_KEYCODE, HOTKEY_FLAGS, MAGNET_TOGGLE_HOTKEY_LABEL
+)
 
 
 @dataclass(frozen=True)
@@ -281,6 +287,7 @@ class HotkeyBindings:
     pause: HotkeyBinding | None = DEFAULT_PAUSE_BINDING
     recenter: HotkeyBinding | None = DEFAULT_RECENTER_BINDING
     simple_calibrate: HotkeyBinding | None = DEFAULT_SIMPLE_CALIBRATE_BINDING
+    magnet_toggle: HotkeyBinding | None = DEFAULT_MAGNET_TOGGLE_BINDING
 
 
 def is_hotkey(keycode: int, modifier_flags: int, is_repeat: bool = False) -> bool:
@@ -297,6 +304,12 @@ def is_simple_calibrate_hotkey(
     return DEFAULT_SIMPLE_CALIBRATE_BINDING.matches(keycode, modifier_flags, is_repeat)
 
 
+def is_magnet_toggle_hotkey(
+    keycode: int, modifier_flags: int, is_repeat: bool = False
+) -> bool:
+    return DEFAULT_MAGNET_TOGGLE_BINDING.matches(keycode, modifier_flags, is_repeat)
+
+
 class GlobalHotkey:
     """Calls the configured action callbacks on the main thread's run loop when pressed."""
 
@@ -305,12 +318,14 @@ class GlobalHotkey:
         on_pause: Callable[[], None],
         on_recenter: Callable[[], None] | None = None,
         on_simple_calibrate: Callable[[], None] | None = None,
+        on_magnet_toggle: Callable[[], None] | None = None,
         *,
         bindings: HotkeyBindings | None = None,
     ):
         self._on_pause = on_pause
         self._on_recenter = on_recenter
         self._on_simple_calibrate = on_simple_calibrate
+        self._on_magnet_toggle = on_magnet_toggle
         self._lock = threading.Lock()
         self._bindings = bindings or HotkeyBindings()
         self._monitor = None
@@ -345,6 +360,13 @@ class GlobalHotkey:
         ):
             self._on_simple_calibrate()
             return "simple_calibrate"
+        if (
+            b.magnet_toggle is not None
+            and self._on_magnet_toggle is not None
+            and b.magnet_toggle.matches(keycode, modifier_flags, is_repeat)
+        ):
+            self._on_magnet_toggle()
+            return "magnet_toggle"
         return None
 
     def install(self) -> bool:

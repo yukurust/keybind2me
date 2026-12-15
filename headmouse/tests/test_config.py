@@ -202,6 +202,66 @@ def test_invalid_hotkey_config_never_crashes_and_records_warnings():
     assert any("conflicts" in w for w in cfg3.hotkeys.warnings)
 
 
+def test_magnet_section_defaults_round_trip_and_override(tmp_path):
+    cfg = config_from_dict({})
+    assert cfg.magnet.enabled is True
+    assert cfg.magnet.radius_px == 60
+    assert cfg.magnet.release_factor == 1.5
+    assert cfg.magnet.poll_ms == 150
+    assert cfg.magnet.require_slow is True
+    assert cfg.magnet.max_speed_px_per_s == 150
+    assert cfg.hotkeys.magnet_toggle == "⌃⌥⌘M"
+
+    custom = config_from_dict(
+        {
+            "magnet": {
+                "enabled": False,
+                "radius_px": 40,
+                "release_factor": 2,
+                "poll_ms": 200,
+                "require_slow": False,
+                "max_speed_px_per_s": 80,
+            },
+            "hotkeys": {"magnet_toggle": "f18"},
+        }
+    )
+    assert custom.magnet.enabled is False
+    assert custom.magnet.radius_px == 40
+    assert custom.magnet.release_factor == 2.0
+    assert custom.magnet.poll_ms == 200
+    assert custom.magnet.require_slow is False
+    assert custom.magnet.max_speed_px_per_s == 80
+    assert custom.hotkeys.magnet_toggle == "F18"
+
+    path = tmp_path / "config.json"
+    write_config(custom, path)
+    loaded = load_config(path)
+    assert loaded.magnet == custom.magnet
+    assert loaded.hotkeys.magnet_toggle == "F18"
+
+    forced = Overrides(magnet_enabled=True).apply(custom)
+    assert forced.magnet.enabled is True
+    assert forced.magnet.radius_px == 40
+    assert Overrides(magnet_enabled=False).apply(Config()).magnet.enabled is False
+
+
+def test_magnet_section_rejects_bad_values():
+    with pytest.raises(ConfigError):
+        config_from_dict({"magnet": {"radius_px": 0}})
+    with pytest.raises(ConfigError):
+        config_from_dict({"magnet": {"release_factor": 0.9}})
+    with pytest.raises(ConfigError):
+        config_from_dict({"magnet": {"poll_ms": -5}})
+    with pytest.raises(ConfigError):
+        config_from_dict({"magnet": {"max_speed_px_per_s": 0}})
+    with pytest.raises(ConfigError):
+        config_from_dict({"magnet": {"enabled": "yes"}})
+    with pytest.raises(ConfigError):
+        config_from_dict({"magnet": {"require_slow": 1}})
+    with pytest.raises(ConfigError):
+        config_from_dict({"magnet": []})
+
+
 def test_too_small_half_ranges_rejected():
     with pytest.raises(ConfigError):
         config_from_dict({"yaw_half_range": 0.01})

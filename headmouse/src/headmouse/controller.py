@@ -28,8 +28,9 @@ from .calibration import (
     RecenterSession,
 )
 from .config import Config
-from .cursor import Cursor
+from .cursor import Cursor, accessibility_trusted
 from .filters import OneEuroFilter
+from .magnet import AXProvider, MagnetSnapper
 from .mapping import Calibration, Mapper, normalized_to_point, point_to_normalized
 from .pose import Pose
 
@@ -63,6 +64,8 @@ class FrameResult:
     norm: tuple[float, float] | None = None  # mapped position as screen fractions (unclamped)
     target: tuple[float, float] | None = None  # point the cursor was asked to go to
     moved: bool = False
+    raw_target: tuple[float, float] | None = None  # pre-magnet target in points
+    snapped: bool = False  # True when magnetic snap captured the target
 
 
 EventCallback = Callable[..., None]
@@ -90,6 +93,9 @@ class Controller:
         auto_recenter_seconds: float = AUTO_RECENTER_HOLD_SECONDS,
         recenter_min_samples: int = RECENTER_MIN_SAMPLES,
         time_formatter: Callable[[], str] | None = None,
+        ax_provider: AXProvider | None = None,
+        trusted_checker: Callable[[], bool | None] = accessibility_trusted,
+        magnet_async_poll: bool = True,
     ):
         if use_saved_calibration:
             has_saved_calibration = True
@@ -109,12 +115,19 @@ class Controller:
         self._commands: list[tuple[str, object]] = []
         self._halt = True  # True: never touch the cursor. Guarded by _lock.
         self._user_paused = False  # Guarded by _lock.
+        self._magnet_requested = config.magnet.enabled  # Guarded by _lock.
         self._stopped = False
 
         self.config = config
         self.mapper = Mapper(config.calibration, config.gain_x, config.gain_y, config.curve)
         self._fx = OneEuroFilter(config.one_euro.min_cutoff, config.one_euro.beta)
         self._fy = OneEuroFilter(config.one_euro.min_cutoff, config.one_euro.beta)
+        self._magnet = MagnetSnapper(
+            config.magnet,
+            ax_provider,
+            trusted_checker=trusted_checker,
+            async_poll=magnet_async_poll,
+        )
 
         self._lost_since: float | None = None
         self._pending: str | None = None  # "fresh" | "rebase": what to do on the next pose
@@ -157,6 +170,22 @@ class Controller:
         if self.calibration_source == "saved":
             return "Calibration: saved"
         return "Calibration: default"
+
+    @property
+    def magnet(self) -> MagnetSnapper:
+        return self._magnet
+
+    @property
+    def magnet_enabled(self) -> bool:
+        return self._magnet.enabled
+
+    @property
+    def magnet_active(self) -> bool:
+        return self._magnet.active
+
+    @property
+    def magnet_status(self) -> str:
+        return self._magnet.status_label()
 
     # ------------------------------------------------------------------ thread-safe requests
     def request_pause(self) -> None:
@@ -207,8 +236,21 @@ class Controller:
             self._halt = True
             self._commands.append(("recalibrate", None))
 
+    def request_set_magnet(self, enabled: bool) -> None:
+        with self._lock:
+            val = bool(enabled)
+            self._magnet_requested = val
+            self._commands.append(("set_magnet", val))
+
+    def request_toggle_magnet(self) -> None:
+        with self._lock:
+            val = not self._magnet_requested
+            self._magnet_requested = val
+            self._commands.append(("set_magnet", val))
+
     def request_reload(self, config: Config, *, has_saved_calibration: bool = True) -> None:
         with self._lock:
+            self._magnet_requested = config.magnet.enabled
             self._commands.append(("reload", (config, has_saved_calibration)))
 
     def stop(self) -> None:
@@ -216,6 +258,8 @@ class Controller:
         with self._lock:
             self._halt = True
             self._stopped = True
+        self._magnet.reset()
+        self._magnet.close()
 
     @property
     def cursor_enabled(self) -> bool:
@@ -290,6 +334,8 @@ class Controller:
     def _set_state(self, state: State) -> None:
         if state != self.state:
             log.info("state: %s -> %s", self.state.value, state.value)
+        if state != State.RUNNING:
+            self._magnet.reset()
         self.state = state
         self._update_status()
         self._on_event("state", state=state)
@@ -447,6 +493,7 @@ class Controller:
         self.mapper = Mapper(c.calibration, c.gain_x, c.gain_y, c.curve)
         self._fx.configure(c.one_euro.min_cutoff, c.one_euro.beta)
         self._fy.configure(c.one_euro.min_cutoff, c.one_euro.beta)
+        self._magnet.configure(c.magnet)
 
     def _drain_commands(self, now: float) -> None:
         with self._lock:
@@ -474,6 +521,11 @@ class Controller:
                 self._start_simple_calibration()
             elif name == "recalibrate":
                 self._start_calibration()
+            elif name == "set_magnet":
+                enabled = bool(arg)
+                self._magnet.set_enabled(enabled)
+                self.config = replace(self.config, magnet=self._magnet.settings)
+                log.info("magnet snap: %s", "on" if enabled else "off")
             elif name == "reload":
                 assert isinstance(arg, tuple)
                 new_cfg, has_saved = arg
@@ -501,6 +553,7 @@ class Controller:
 
         if self._pending is not None:
             self._last_target = None
+            self._magnet.reset()
         if self._pending == "rebase":
             cx, cy = self._cursor.position()
             cn = point_to_normalized(cx, cy, rect.width, rect.height, origin)
@@ -526,9 +579,13 @@ class Controller:
         self._last_filtered = (fx, fy)
 
         nx, ny = fx + self._offset[0], fy + self._offset[1]
-        target = normalized_to_point(nx, ny, rect.width, rect.height, origin)
+        raw_target = normalized_to_point(nx, ny, rect.width, rect.height, origin)
+        target = self._magnet.apply(raw_target, rect, now)
+        snapped = self._magnet.locked_target is not None
         moved = self._warp(target)
-        return FrameResult(self.state, pose, (nx, ny), target, moved)
+        return FrameResult(
+            self.state, pose, (nx, ny), target, moved, raw_target=raw_target, snapped=snapped
+        )
 
     def _warp(self, target: tuple[float, float]) -> bool:
         last = self._last_target

@@ -23,6 +23,7 @@ from .config import (
 from .controller import Controller
 from .cursor import QuartzCursor, ScreenRect, VirtualCursor, primary_display_rect
 from .ipc import CONTROL_SOCKET_PATH, TRIGGER_ACTIONS, ControlError, ControlServer, send_trigger
+from .magnet import MacOSAXProvider, NoopAXProvider
 from .runner import TrackingLoop
 
 log = logging.getLogger("headmouse")
@@ -55,6 +56,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--curve", type=float, help="response curve; >1 = finer near the center")
     p.add_argument("--min-cutoff", type=float, help="One Euro min_cutoff (Hz); lower = smoother")
     p.add_argument("--beta", type=float, help="One Euro beta; higher = less lag when moving")
+    p.add_argument(
+        "--no-magnet",
+        action="store_true",
+        help="disable AX magnetic snap to actionable UI elements",
+    )
     p.add_argument(
         "--dry-run",
         action="store_true",
@@ -121,6 +127,7 @@ def overrides_from_args(args: argparse.Namespace) -> Overrides:
         curve=args.curve,
         min_cutoff=args.min_cutoff,
         beta=args.beta,
+        magnet_enabled=False if args.no_magnet else None,
     )
 
 
@@ -141,6 +148,8 @@ def _hotkey_summary(config: Config) -> str:
         parts.append(f"{hk.recenter} recenter")
     if hk.pause:
         parts.append(f"{hk.pause} pause")
+    if hk.magnet_toggle:
+        parts.append(f"{hk.magnet_toggle} magnet")
     return ", ".join(parts) if parts else "hotkeys disabled"
 
 
@@ -211,8 +220,10 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             rect = ScreenRect(0.0, 0.0, 1512.0, 982.0)
         cursor = VirtualCursor(rect)
+        ax_provider = NoopAXProvider()
     else:
         cursor = QuartzCursor()
+        ax_provider = MacOSAXProvider()
 
     announcer = Announcer(config.voice_prompts)
 
@@ -228,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
         calibrate=args.calibrate,
         simple_calibrate=args.simple_calibrate,
         auto_recenter=args.auto_recenter,
+        ax_provider=ax_provider,
     )
     log_interval = args.log_interval if (args.dry_run or args.verbose) else None
     loop = TrackingLoop(controller, config.camera_index, log_interval=log_interval)

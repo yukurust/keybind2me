@@ -648,6 +648,7 @@ def test_source_never_synthesizes_clicks_drags_or_scrolls():
         "kCGEventScrollWheel",
         "CGEventPostToPid",
         "pyautogui",
+        "AXUIElementPerformAction",
     ):
         assert forbidden not in src, forbidden
     assert "CGWarpMouseCursorPosition" in src

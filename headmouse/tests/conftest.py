@@ -79,6 +79,8 @@ def make():
         **kwargs,
     ):
         cursor = cursor or VirtualCursor(SCREEN)
+        kwargs.setdefault("magnet_async_poll", False)
+        kwargs.setdefault("trusted_checker", lambda: True)
         ctrl = Controller(
             config or Config(),
             cursor,

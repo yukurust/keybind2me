@@ -12,9 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from .hotkey import (
+    DEFAULT_MAGNET_TOGGLE_BINDING,
     DEFAULT_PAUSE_BINDING,
     DEFAULT_RECENTER_BINDING,
     DEFAULT_SIMPLE_CALIBRATE_BINDING,
+    MAGNET_TOGGLE_HOTKEY_LABEL,
     PAUSE_HOTKEY_LABEL,
     RECENTER_HOTKEY_LABEL,
     SIMPLE_CALIBRATE_HOTKEY_LABEL,
@@ -23,12 +25,21 @@ from .hotkey import (
     HotkeyError,
     parse_hotkey,
 )
+from .magnet import (
+    DEFAULT_MAGNET_MAX_SPEED_PX_PER_S,
+    DEFAULT_MAGNET_POLL_MS,
+    DEFAULT_MAGNET_RADIUS_PX,
+    DEFAULT_MAGNET_RELEASE_FACTOR,
+    MagnetSettings,
+)
 from .mapping import (
     DEFAULT_PITCH_HALF_RANGE,
     DEFAULT_YAW_HALF_RANGE,
     MIN_HALF_RANGE,
     Calibration,
 )
+
+MagnetConfig = MagnetSettings
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +66,7 @@ class HotkeyConfig:
     pause: str = PAUSE_HOTKEY_LABEL
     recenter: str = RECENTER_HOTKEY_LABEL
     simple_calibrate: str = SIMPLE_CALIBRATE_HOTKEY_LABEL
+    magnet_toggle: str = MAGNET_TOGGLE_HOTKEY_LABEL
     warnings: tuple[str, ...] = field(default=(), compare=False, repr=False)
 
     def to_dict(self) -> dict[str, str]:
@@ -62,6 +74,7 @@ class HotkeyConfig:
             "pause": self.pause,
             "recenter": self.recenter,
             "simple_calibrate": self.simple_calibrate,
+            "magnet_toggle": self.magnet_toggle,
         }
 
     def bindings(self) -> HotkeyBindings:
@@ -75,6 +88,7 @@ class HotkeyConfig:
             pause=_safe(self.pause, DEFAULT_PAUSE_BINDING),
             recenter=_safe(self.recenter, DEFAULT_RECENTER_BINDING),
             simple_calibrate=_safe(self.simple_calibrate, DEFAULT_SIMPLE_CALIBRATE_BINDING),
+            magnet_toggle=_safe(self.magnet_toggle, DEFAULT_MAGNET_TOGGLE_BINDING),
         )
 
 
@@ -88,6 +102,7 @@ class Config:
     calibration: Calibration = field(default_factory=Calibration)
     yaw_half_range: float = DEFAULT_YAW_HALF_RANGE
     pitch_half_range: float = DEFAULT_PITCH_HALF_RANGE
+    magnet: MagnetConfig = field(default_factory=MagnetConfig)
     hotkeys: HotkeyConfig = field(default_factory=HotkeyConfig)
     # Speak the calibration prompts ("left", "right", ...) with macOS `say`.
     voice_prompts: bool = True
@@ -105,6 +120,14 @@ class Config:
             "calibration": self.calibration.as_dict(),
             "yaw_half_range": self.yaw_half_range,
             "pitch_half_range": self.pitch_half_range,
+            "magnet": {
+                "enabled": self.magnet.enabled,
+                "radius_px": self.magnet.radius_px,
+                "release_factor": self.magnet.release_factor,
+                "poll_ms": self.magnet.poll_ms,
+                "require_slow": self.magnet.require_slow,
+                "max_speed_px_per_s": self.magnet.max_speed_px_per_s,
+            },
             "hotkeys": self.hotkeys.to_dict(),
             "voice_prompts": self.voice_prompts,
         }
@@ -140,6 +163,7 @@ def _hotkeys_from_dict(data: dict[str, Any]) -> HotkeyConfig:
         "pause": DEFAULT_PAUSE_BINDING,
         "recenter": DEFAULT_RECENTER_BINDING,
         "simple_calibrate": DEFAULT_SIMPLE_CALIBRATE_BINDING,
+        "magnet_toggle": DEFAULT_MAGNET_TOGGLE_BINDING,
     }
     warnings: list[str] = []
     for unknown in sorted(set(raw) - set(defaults)):
@@ -187,7 +211,32 @@ def _hotkeys_from_dict(data: dict[str, Any]) -> HotkeyConfig:
         pause=resolved["pause"],
         recenter=resolved["recenter"],
         simple_calibrate=resolved["simple_calibrate"],
+        magnet_toggle=resolved["magnet_toggle"],
         warnings=tuple(warnings),
+    )
+
+
+def _magnet_from_dict(data: dict[str, Any]) -> MagnetConfig:
+    raw = _section(data, "magnet")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"'magnet.enabled' must be true or false, got {enabled!r}")
+    require_slow = raw.get("require_slow", True)
+    if not isinstance(require_slow, bool):
+        raise ConfigError(f"'magnet.require_slow' must be true or false, got {require_slow!r}")
+    radius_px = _number(raw, "radius_px", DEFAULT_MAGNET_RADIUS_PX, positive=True)
+    release_factor = _number(raw, "release_factor", DEFAULT_MAGNET_RELEASE_FACTOR)
+    if release_factor < 1.0:
+        raise ConfigError(f"'release_factor' must be >= 1.0, got {release_factor!r}")
+    poll_ms = _number(raw, "poll_ms", DEFAULT_MAGNET_POLL_MS, positive=True)
+    max_speed = _number(raw, "max_speed_px_per_s", DEFAULT_MAGNET_MAX_SPEED_PX_PER_S, positive=True)
+    return MagnetConfig(
+        enabled=enabled,
+        radius_px=radius_px,
+        release_factor=release_factor,
+        poll_ms=poll_ms,
+        require_slow=require_slow,
+        max_speed_px_per_s=max_speed,
     )
 
 
@@ -237,6 +286,7 @@ def config_from_dict(data: Any) -> Config:
         raise ConfigError(f"'voice_prompts' must be true or false, got {voice!r}")
 
     hotkeys = _hotkeys_from_dict(data)
+    magnet = _magnet_from_dict(data)
 
     return Config(
         camera_index=camera,
@@ -247,6 +297,7 @@ def config_from_dict(data: Any) -> Config:
         calibration=cal,
         yaw_half_range=yaw_half,
         pitch_half_range=pitch_half,
+        magnet=magnet,
         hotkeys=hotkeys,
         voice_prompts=voice,
     )
@@ -349,6 +400,7 @@ class Overrides:
     curve: float | None = None
     min_cutoff: float | None = None
     beta: float | None = None
+    magnet_enabled: bool | None = None
 
     def apply(self, config: Config) -> Config:
         updates: dict[str, Any] = {}
@@ -357,6 +409,8 @@ class Overrides:
             if value is not None:
                 updates[key] = value
         out = replace(config, **updates)
+        if self.magnet_enabled is not None:
+            out = replace(out, magnet=replace(out.magnet, enabled=self.magnet_enabled))
         if self.min_cutoff is not None or self.beta is not None:
             out = replace(
                 out,

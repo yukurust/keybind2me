@@ -51,15 +51,20 @@ class HeadMouseApp(rumps.App):
             self._on_hotkey,
             self._on_recenter_hotkey,
             self._on_simple_calibrate_hotkey,
+            self._on_magnet_toggle_hotkey,
             bindings=controller.config.hotkeys.bindings(),
         )
 
         hk = controller.config.hotkeys
         self._status_item = rumps.MenuItem("Starting…")
         self._cal_status_item = rumps.MenuItem(self._controller.calibration_status)
+        self._magnet_status_item = rumps.MenuItem(self._controller.magnet_status)
         self._hotkey_warn_item = rumps.MenuItem("")
         self._pause_item = rumps.MenuItem(
             _with_hotkey("Pause", hk.pause), callback=self._on_pause
+        )
+        self._magnet_item = rumps.MenuItem(
+            _with_hotkey("Magnet snap", hk.magnet_toggle), callback=self._on_toggle_magnet
         )
         self._simple_cal_item = rumps.MenuItem(
             _with_hotkey("Simple calibration (center only)", hk.simple_calibrate),
@@ -72,9 +77,11 @@ class HeadMouseApp(rumps.App):
         self.menu = [
             self._status_item,
             self._cal_status_item,
+            self._magnet_status_item,
             self._hotkey_warn_item,
             None,
             self._pause_item,
+            self._magnet_item,
             self._simple_cal_item,
             self._recenter_item,
             rumps.MenuItem("Full calibration", callback=self._on_recalibrate),
@@ -91,6 +98,8 @@ class HeadMouseApp(rumps.App):
         hk = self._controller.config.hotkeys
         verb = "Resume" if self._controller.state == State.PAUSED else "Pause"
         self._pause_item.title = _with_hotkey(verb, hk.pause)
+        self._magnet_item.title = _with_hotkey("Magnet snap", hk.magnet_toggle)
+        self._magnet_item.state = 1 if self._controller.magnet_enabled else 0
         self._simple_cal_item.title = _with_hotkey(
             "Simple calibration (center only)", hk.simple_calibrate
         )
@@ -146,18 +155,19 @@ class HeadMouseApp(rumps.App):
                 hk = self._controller.config.hotkeys
                 active = " / ".join(
                     label
-                    for label in (hk.pause, hk.recenter, hk.simple_calibrate)
+                    for label in (hk.pause, hk.recenter, hk.simple_calibrate, hk.magnet_toggle)
                     if label
                 )
                 log.warning(
-                    "Accessibility permission is missing for this app/terminal. Cursor movement "
-                    "and global hotkeys (%s) may not work; see the README.",
+                    "Accessibility permission is missing for this app/terminal. Cursor movement, "
+                    "AX magnet snap, and global hotkeys (%s) may not work; see the README.",
                     active or "none",
                 )
         if self._loop.stopped:
             return
         state = self._controller.state
         self._cal_status_item.title = self._controller.calibration_status
+        self._magnet_status_item.title = self._controller.magnet_status
         self._sync_hotkey_labels()
         if self._fatal:
             self.title = "HM ⚠️"
@@ -175,8 +185,14 @@ class HeadMouseApp(rumps.App):
     def _on_simple_calibrate_hotkey(self) -> None:
         self._controller.request_simple_calibrate()
 
+    def _on_magnet_toggle_hotkey(self) -> None:
+        self._controller.request_toggle_magnet()
+
     def _on_pause(self, _item: rumps.MenuItem) -> None:
         self._controller.request_toggle_pause()
+
+    def _on_toggle_magnet(self, _item: rumps.MenuItem) -> None:
+        self._controller.request_toggle_magnet()
 
     def _on_simple_calibrate(self, _item: rumps.MenuItem) -> None:
         self._controller.request_simple_calibrate()

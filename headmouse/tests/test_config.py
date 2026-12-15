@@ -1,0 +1,142 @@
+import json
+
+import pytest
+
+from headmouse.config import (
+    Config,
+    ConfigError,
+    Overrides,
+    config_from_dict,
+    ensure_config_file,
+    load_config,
+    save_calibration,
+    write_config,
+)
+from headmouse.mapping import Calibration
+
+CAL = Calibration(
+    yaw_center=0.02, pitch_center=-0.01, yaw_min=-0.31, yaw_max=0.4, pitch_min=-0.22, pitch_max=0.19
+)
+
+
+def test_missing_file_gives_defaults(tmp_path):
+    cfg = load_config(tmp_path / "nope.json")
+    assert cfg == Config()
+    assert cfg.gain_x == cfg.gain_y == cfg.curve == 1.0
+    assert cfg.camera_index == 0
+
+
+def test_spec_example_loads():
+    spec = {
+        "camera_index": 0,
+        "gain_x": 1.0,
+        "gain_y": 1.0,
+        "curve": 1.0,
+        "one_euro": {"min_cutoff": 1.0, "beta": 0.5},
+        "calibration": {
+            "yaw_center": 0.0,
+            "pitch_center": 0.0,
+            "yaw_min": -0.35,
+            "yaw_max": 0.35,
+            "pitch_min": -0.2,
+            "pitch_max": 0.2,
+        },
+    }
+    cfg = config_from_dict(spec)
+    assert cfg.one_euro.beta == 0.5
+    assert cfg.calibration.yaw_max == 0.35
+
+
+def test_write_then_load_roundtrip(tmp_path):
+    path = tmp_path / "sub" / "config.json"
+    cfg = Config(camera_index=2, gain_x=1.5, gain_y=0.8, curve=1.7, calibration=CAL)
+    write_config(cfg, path)
+    assert load_config(path) == cfg
+
+
+def test_save_calibration_keeps_other_settings_and_unknown_keys(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"gain_x": 2.5, "note": "mine", "curve": 1.3}))
+    save_calibration(CAL, path)
+    data = json.loads(path.read_text())
+    assert data["gain_x"] == 2.5 and data["note"] == "mine" and data["curve"] == 1.3
+    assert load_config(path).calibration == CAL
+
+
+def test_save_calibration_creates_file(tmp_path):
+    path = tmp_path / "new" / "config.json"
+    save_calibration(CAL, path)
+    assert load_config(path).calibration == CAL
+
+
+def test_save_calibration_does_not_clobber_broken_file(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text("{ not json")
+    with pytest.raises(ConfigError):
+        save_calibration(CAL, path)
+    assert path.read_text() == "{ not json"
+
+
+def test_save_invalid_calibration_refused(tmp_path):
+    with pytest.raises(ConfigError):
+        save_calibration(Calibration(yaw_min=0.1), tmp_path / "c.json")
+
+
+def test_ensure_config_file_creates_defaults_once(tmp_path):
+    path = tmp_path / "c.json"
+    ensure_config_file(path)
+    assert load_config(path) == Config()
+    path.write_text(json.dumps({"gain_x": 3}))
+    ensure_config_file(path)
+    assert load_config(path).gain_x == 3
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        [],
+        {"gain_x": 0},
+        {"gain_y": -1},
+        {"curve": "fast"},
+        {"gain_x": True},
+        {"camera_index": -1},
+        {"camera_index": 1.5},
+        {"one_euro": {"min_cutoff": 0}},
+        {"one_euro": {"beta": -1}},
+        {"one_euro": 5},
+        {"calibration": {"yaw_min": 0.5}},
+        {"calibration": {"pitch_max": "x"}},
+        {"voice_prompts": "yes"},
+    ],
+)
+def test_invalid_values_raise(bad):
+    with pytest.raises(ConfigError):
+        config_from_dict(bad)
+
+
+def test_invalid_json_raises(tmp_path):
+    p = tmp_path / "c.json"
+    p.write_text("{")
+    with pytest.raises(ConfigError):
+        load_config(p)
+
+
+def test_partial_config_fills_defaults():
+    cfg = config_from_dict({"one_euro": {"beta": 2.0}, "calibration": {"yaw_min": -0.5}})
+    assert cfg.one_euro.beta == 2.0
+    assert cfg.one_euro.min_cutoff == Config().one_euro.min_cutoff
+    assert cfg.calibration.yaw_min == -0.5
+    assert cfg.calibration.yaw_max == Calibration().yaw_max
+
+
+def test_overrides_win_and_are_validated():
+    base = Config(gain_x=1.0, curve=1.0)
+    out = Overrides(gain_x=2.0, min_cutoff=0.5, camera_index=1).apply(base)
+    assert out.gain_x == 2.0 and out.gain_y == 1.0
+    assert out.one_euro.min_cutoff == 0.5 and out.one_euro.beta == base.one_euro.beta
+    assert out.camera_index == 1
+    assert Overrides().apply(base) == base
+    with pytest.raises(ConfigError):
+        Overrides(curve=0).apply(base)
+    with pytest.raises(ConfigError):
+        Overrides(beta=-1).apply(base)

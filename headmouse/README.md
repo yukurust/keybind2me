@@ -4,6 +4,7 @@
 
 - 動かすのはカーソルだけです。クリック、ドラッグ、スクロール、ドウェルは実装していません（クリックは別のキーボード側で行う前提です）。マウスボタンのイベントは合成しません。
 - 近くのボタンやリンクには、Accessibility API で見えた押せる要素の中心へカーソルを寄せるマグネット吸着があります。吸着もカーソルの移動だけで、要素の押下は行いません。詳細は [マグネット吸着](#マグネット吸着) です。
+- キーを押している間だけカーソルをゆっくり動かす微調整モード（fine mode）があります。既定ホットキーは `⌃⌥⌘F` で、離すと通常の絶対位置の座標へすぐ戻ります。詳細は [微調整モード（fine mode）](#微調整モードfine-mode) です。
 - 他のプロジェクトからは独立していて、EyeTrax には依存しません。
 - v1 の対象はメインディスプレイ 1 枚です（[既知の制約](#既知の制約)）。
 
@@ -40,6 +41,7 @@ uv run headmouse --calibrate                  # 起動時に 5 点キャリブ�
 uv run headmouse trigger simple-calibrate     # すでに起動中の headmouse で簡易キャリブレーションを実行
 uv run headmouse --dry-run                    # カーソルを動かさず yaw/pitch と対応先をログに出す
 uv run headmouse --no-magnet                  # マグネット吸着をオフにして起動する
+uv run headmouse trigger fine-on              # 起動中の headmouse で微調整モードをオンにする（fine-off / toggle-fine も可）
 uv run headmouse --gain 1.5 --curve 1.3       # 設定ファイルの値を一時的に上書きする
 uv run headmouse --no-menubar                 # メニューバーなしでターミナルだけで動かす（Ctrl-C で終了）
 uv run headmouse --help
@@ -150,35 +152,67 @@ u = d * gain / (center - min)   (d <  0 のとき)
 
 ## マグネット吸着
 
-頭の向きだけでは、ボタンやリンクのような小さい操作対象の上にカーソルを止めにくいことがあります。マグネット吸着は、頭の向きから計算した生の目標位置の近くにある押せる UI 要素を macOS の Accessibility API で探し、カーソルをその要素の中心へ動かします。クリック、ドウェル、`AXPress` の実行はしません。
+頭の向きだけでは、ボタンやリンクのような小さい操作対象の上にカーソルを止めにくいことがあります。マグネット吸着は、頭の向きから計算した生の目標位置の近くにある押せる UI 要素を macOS の Accessibility API で探し、カーソルをその要素の中心へ寄せます。クリック、ドウェル、`AXPress` の実行はしません。
 
-探索は `AXUIElementCreateSystemWide()` と `AXUIElementCopyElementAtPosition` です。生の目標位置の周囲を、半径 `magnet.radius_px`（既定 16px）の中で格子状にヒットテストします。対象は `AXPress`、`AXPick`、`AXConfirm`、`AXShowMenu` のいずれかを持つボタン、リンク、チェックボックス、ラジオボタン、ポップアップボタン、メニュー項目、タブなどです。ウィンドウ、グループ、静的テキスト、画像、および幅が 8px 未満か 600px を超えるもの、高さが 8px 未満か 300px を超えるものは候補にしません。画面との重なりが幅・高さとも 4px に満たない要素も除きます。ラベルやアイコンに当たったときは、親の押せる要素まで遡ります。
+探索は `AXUIElementCreateSystemWide()` と `AXUIElementCopyElementAtPosition` です。生の目標位置の周囲を、半径 `magnet.radius_px`（既定 10px）の中で格子状にヒットテストします。対象は `AXPress`、`AXPick`、`AXConfirm`、`AXShowMenu` のいずれかを持つボタン、リンク、チェックボックス、ラジオボタン、ポップアップボタン、メニュー項目、タブなどです。ウィンドウ、グループ、静的テキスト、画像、および幅が 8px 未満か 600px を超えるもの、高さが 8px 未満か 300px を超えるものは候補にしません。画面との重なりが幅・高さとも 4px に満たない要素も除きます。ラベルやアイコンに当たったときは、親の押せる要素まで遡ります。
 
 規則は次のとおりです。
 
-- 生の目標位置が候補の矩形から `magnet.radius_px`（既定 16px）以内にあるとき、カーソルをその要素の中心へ動かします。中心が要素の矩形または画面の外に出るときは、矩形と画面の内側に収めます。
-- 一度吸着すると、生の目標位置が矩形から `magnet.radius_px * magnet.release_factor`（既定 1.25 倍、20px）より離れるか、次の問い合わせで要素が見つからなくなるまで、その要素に留まります。
-- `magnet.require_slow` が true（既定）のとき、速さが分かるサンプルで、生の目標位置の速さが `magnet.max_speed_px_per_s`（既定 60px/秒）以下のときだけ、新しい吸着を始めます。速く通り過ぎるときは吸い付きません。すでに吸着している要素は、離れる距離を超えるまで維持します。速さがまだ無い最初の 1 サンプルでは、新しい吸着を始めません。
+- 生の目標位置が候補の矩形から `magnet.radius_px`（既定 10px）以内にあるとき、吸着先（要素の中心。矩形と画面の外に出るときは内側に収めた点）を求めます。カーソルは生の目標位置と吸着先の線形補間 `final = raw + (target - raw) * magnet.strength` の位置へ動きます。`magnet.strength` の既定は 0.5 で、半分だけ寄ります。1.0 で従来どおり完全に中心へスナップし、0.0 で吸着しません（0.0〜1.0 以外の値は設定エラーになります）。
+- 一度吸着すると、生の目標位置が矩形から `magnet.radius_px * magnet.release_factor`（既定 1.15 倍、11.5px）より離れるか、次の問い合わせで要素が見つからなくなるまで、その要素に留まります。留まっている間も出力は `magnet.strength` で補間されます。
+- `magnet.require_slow` が true（既定）のとき、速さが分かるサンプルで、生の目標位置の速さが `magnet.max_speed_px_per_s`（既定 40px/秒）以下のときだけ、新しい吸着を始めます。速く通り過ぎるときは吸い付きません。すでに吸着している要素は、離れる距離を超えるまで維持します。速さがまだ無い最初の 1 サンプルでは、新しい吸着を始めません。
 - 問い合わせは `magnet.poll_ms`（既定 100ms）ごとに別スレッドで行い、その間は直前の候補を使います。30fps の追跡ループは待ちません。問い合わせが失敗したときも直前の候補を使い、例外でプロセスは落ちません。
 - ポーズ中、キャリブレーション中、顔が検出できないあいだは吸着しません。対象が消えたら吸着をやめます。
+- fine mode 中は新しい吸着を始めません。fine mode に入るときはそれまでの吸着も解除し、解除後は通常どおり吸着できるようになります。
 - アクセシビリティ許可がないとき（`AXIsProcessTrusted` が false）は吸着だけを止め、ログとメニューに警告を出します。カーソル移動とホットキーは、マグネット吸着を止めても、これまでと同じ条件で動きます。
 
-メニューバーの `Magnet snap`（既定 `⌃⌥⌘M`）で、実行中にオンとオフを切り替えられます。状態行は `Magnet: on (N nearby)`、吸着中は `Magnet: on, snapped (N nearby)`、オフは `Magnet: off`、許可がないときは `⚠️ Magnet: on (no Accessibility permission)` です。`Reload config` で `magnet` と `hotkeys.magnet_toggle` を読み直します。起動時からオフにするには `uv run headmouse --no-magnet` を使います。起動中は `uv run headmouse trigger magnet-on`、`magnet-off`、`toggle-magnet` でも切り替えられます。
+メニューバーの `Magnet snap`（既定 `⌃⌥⌘M`）で、実行中にオンとオフを切り替えられます。状態行は `Magnet: on (N nearby)`、吸着中は `Magnet: on, snapped (N nearby)`、オフは `Magnet: off`、許可がないときは `⚠️ Magnet: on (no Accessibility permission)` です。`Reload config` で `magnet` と `hotkeys.magnet_toggle` を読み直します。起動時からオフにするには `uv run headmouse --no-magnet` を使います。起動中は `uv run headmouse trigger magnet-on`、`magnet-off`、`toggle-magnet` でも切り替えられます。fine mode 中かどうかは別の状態行 `Fine: on` / `Fine: off` に表示されます。
 
 ```json
 "magnet": {
   "enabled": true,
-  "radius_px": 16,
-  "release_factor": 1.25,
+  "strength": 0.5,
+  "radius_px": 10,
+  "release_factor": 1.15,
   "poll_ms": 100,
   "require_slow": true,
-  "max_speed_px_per_s": 60
+  "max_speed_px_per_s": 40
 }
 ```
 
 ボタンやリンクが Accessibility の要素として出ているアプリで働きます。システム設定、Finder、Safari の多くのコントロール、Chrome のようにページ内のボタンやリンクを AX で出すブラウザがこれに当たります。操作対象を AX 要素にしないものは候補になりません。Electron 製アプリの一部、Unity、ゲーム、キャンバスに描いた UI はここに入ります。そのときは吸着せず、頭の向きの位置のまま動きます。
 
 試し方は [オーナーに試してほしい項目](#オーナーに試してほしい項目) の 8 です。
+
+## 微調整モード（fine mode）
+
+Cornix LP のキーを押している間だけ、カーソルをゆっくり細かく動かすモードです。押しっぱなしにしている間は頭の向きに対するカーソルの移動量が `fine_mode.gain` 倍に縮み、離すと即座に通常の絶対位置マッピングの座標へ戻ります。アニメーションやイージングはありません。
+
+1. キーを押した瞬間のカーソル位置 `anchor_cursor` と、その時点の通常の絶対マッピング先 `anchor_target`（平滑化後の値）を記録します。
+2. 押している間は `cursor = anchor_cursor + (raw_target - anchor_target) * fine_mode.gain` を画面の内側にクランプして出力します。`raw_target` はその時点の通常の絶対マッピング先です。`fine_mode.gain` の既定は 0.25 で、0 に近いほど遅く細かくなります（0 以下は設定エラー）。
+3. キーを離すと、その時点の通常の絶対位置マッピング座標（平滑化後の `raw_target`）へ、1 フレームでそのまま移動します。押していた間に動かした分は引きずりません。
+
+ホットキーは `hotkeys.fine_mode`（既定 `⌃⌥⌘F`）で、`Reload config` で反映できます。`"F20"` のような単一ファンクションキー（`F13`〜`F20` など）も指定できます。キーリピートは無視し、押下状態はホットキー側とコントローラ側の両方で管理します。ポーズ中、キャリブレーション中（Simple calibration / Recenter / Full calibration）、顔が検出できないあいだは fine mode を解除して状態を残しません。再開や顔の復帰後に続けたいときは、もう一度キーを押してください。
+
+fine mode 中はマグネットの新しい吸着をしません。入るときは既存の吸着も解除されるので、カーソルが余計に引っ張られません。解除後は通常どおりマグネット吸着が働きます。
+
+```json
+"fine_mode": {
+  "enabled": true,
+  "gain": 0.25
+},
+"hotkeys": {
+  "fine_mode": "⌃⌥⌘F"
+}
+```
+
+メニューバーの状態行に `Fine: on` / `Fine: off` が出ます。起動中は `uv run headmouse trigger fine-on`、`fine-off`、`toggle-fine` でも切り替えられます（`fine-on` はキーを押し続けている状態に相当し、`fine-off` で解除します）。
+
+Cornix LP からの設定例:
+
+- Vial / QMK: 既定の `⌃⌥⌘F` を送るなら `LCAG(KC_F)` を割り当てます。ZMK なら `&kp LC(LA(LG(F)))` です。
+- 単一キー: `config.json` の `"hotkeys": {"fine_mode": "F20"}` にして `Reload config` し、Cornix 側の好きなキーに `KC_F20`（ZMK なら `&kp F20`）を割り当てます。押している間だけ fine mode になり、離すと通常の絶対位置へ戻ります。
+- mbp5 環境では `F18` / `F19` は SunshineIMERemap と競合するため、fine mode やほかのホットキーに `F18` / `F19` は使わず、`F13`〜`F17` や `F20` を使ってください。
 
 ## 設定ファイル
 
@@ -195,17 +229,23 @@ u = d * gain / (center - min)   (d <  0 のとき)
   "pitch_half_range": 0.21,
   "magnet": {
     "enabled": true,
-    "radius_px": 16,
-    "release_factor": 1.25,
+    "strength": 0.5,
+    "radius_px": 10,
+    "release_factor": 1.15,
     "poll_ms": 100,
     "require_slow": true,
-    "max_speed_px_per_s": 60
+    "max_speed_px_per_s": 40
+  },
+  "fine_mode": {
+    "enabled": true,
+    "gain": 0.25
   },
   "hotkeys": {
     "pause": "⌃⌥⌘H",
     "recenter": "⌃⌥⌘R",
     "simple_calibrate": "⌃⌥⌘C",
-    "magnet_toggle": "⌃⌥⌘M"
+    "magnet_toggle": "⌃⌥⌘M",
+    "fine_mode": "⌃⌥⌘F"
   },
   "calibration": {
     "yaw_center": 0.0, "pitch_center": 0.0,
@@ -227,15 +267,21 @@ u = d * gain / (center - min)   (d <  0 のとき)
 | `hotkeys.pause` | `"⌃⌥⌘H"` | ポーズ切り替えのホットキー |
 | `hotkeys.recenter` | `"⌃⌥⌘R"` | Recenter（中立のみ更新）のホットキー |
 | `hotkeys.simple_calibrate` | `"⌃⌥⌘C"` | Simple calibration（中央 1 点で中立＋範囲を更新）のホットキー |
-| `hotkeys.magnet_toggle` | `"⌃⌥⌘M"` | マグネット吸着のオン / オフ。`"F18"` のような単独ファンクションキーも可 |
+| `hotkeys.magnet_toggle` | `"⌃⌥⌘M"` | マグネット吸着のオン / オフ。`"F20"` のような単独ファンクションキーも可 |
+| `hotkeys.fine_mode` | `"⌃⌥⌘F"` | fine mode（押している間だけゆっくり動かす）のホットキー。`"F20"` のような単独ファンクションキーも可 |
 | `magnet.enabled` | true | マグネット吸着を使うか |
-| `magnet.radius_px` | 16 | 新しい吸着を始める距離（px、0 より大きい値）。矩形からの距離です |
-| `magnet.release_factor` | 1.25 | 吸着を維持する距離は `radius_px` のこの倍率（1.0 以上） |
+| `magnet.strength` | 0.5 | 吸着先へ寄せる強さ（0.0〜1.0）。`raw + (target - raw) * strength`。1.0 で完全スナップ、0.0 で吸着しない |
+| `magnet.radius_px` | 10 | 新しい吸着を始める距離（px、0 より大きい値）。矩形からの距離です |
+| `magnet.release_factor` | 1.15 | 吸着を維持する距離は `radius_px` のこの倍率（1.0 以上） |
 | `magnet.poll_ms` | 100 | Accessibility へ問い合わせる間隔（ms、0 より大きい値） |
 | `magnet.require_slow` | true | true のとき、遅い動きのときだけ新しい吸着を始める |
-| `magnet.max_speed_px_per_s` | 60 | `require_slow` のときの上限速度（px/秒、0 より大きい値） |
+| `magnet.max_speed_px_per_s` | 40 | `require_slow` のときの上限速度（px/秒、0 より大きい値） |
+| `fine_mode.enabled` | true | fine mode を使うか |
+| `fine_mode.gain` | 0.25 | fine mode 中の移動量の倍率（0 より大きい値）。小さいほど遅く細かい |
 | `calibration.*` | 下記 | 中立と 4 端の角度（rad）。Simple calibration、Recenter、5 点キャリブレーションで保存されます |
 | `voice_prompts` | true | キャリブレーションおよび `--auto-recenter` の音声案内 |
+
+すでに `~/.config/headmouse/config.json` がある場合、そこに書かれた `magnet.radius_px` / `release_factor` / `max_speed_px_per_s` の古い値（16 / 1.25 / 60 など）が優先されます。新しい既定値を試すには、その項目を削除するか `10` / `1.15` / `40` に書き換えて（`magnet.strength` は未指定なら `0.5`）、`Reload config` または再起動してください。`fine_mode` や `hotkeys.fine_mode` がない場合も、未指定のキーは既定値（`enabled: true`、`gain: 0.25`、`"⌃⌥⌘F"`）で動きます。
 
 初回起動時に作成される `config.json` には `calibration` キーを含めません。Simple calibration、Recenter、5 点キャリブレーションのいずれかを一度保存すると `calibration` が書き込まれ、次回以降の起動で自動読み込みされます。`calibration` の `yaw_min` は左端、`yaw_max` は右端、`pitch_min` は下端、`pitch_max` は上端を向いたときの角度です。既定の角度半幅は yaw ±0.35 rad（約 ±20°）、pitch ±0.21 rad（約 ±12°）です。中立から各端まで 0.03 rad（約 1.7°）以上離れていない値は無効として扱います。
 
@@ -257,14 +303,16 @@ One Euro フィルタは画面に対する割合（0 から 1。1 が画面の�
 
 | 項目 | 既定ホットキー | 動作 |
 | --- | --- | --- |
-| 状態表示 | | `Running` / `Paused` / `No face (waiting)` / `Waiting for stable face…` / `Simple calibrating: …` / `Recentering: …` / `Calibrating n/5` / カメラの問題 |
+| 状態表示 | | `Running` / `Paused` / `No face (waiting)` / `Waiting for stable face…` / `Simple calibrating: …` / `Recentering: …` / `Calibrating n/5` / カメラの問題。fine mode 中は別の状態行が `Fine: on` になる |
 | キャリブレーション状態 | | `Calibration: saved` / `Calibration: default` / `Calibration: last simple HH:MM:SS` / `Calibration: last recenter HH:MM:SS` |
+| マグネット状態 | | `Magnet: on (N nearby)` / `Magnet: on, snapped (N nearby)` / `Magnet: off` / `⚠️ Magnet: on (no Accessibility permission)` |
+| fine mode 状態 | | `Fine: on`（押している間） / `Fine: off` |
 | `Pause` / `Resume` | `⌃⌥⌘H` | 一時停止と再開 |
 | `Magnet snap` | `⌃⌥⌘M` | マグネット吸着のオン / オフ。状態行に on / off、吸着中、近くの候補数、許可の警告を出す |
 | `Simple calibration (center only)` | `⌃⌥⌘C` | 画面中央を見た状態で約 1.2 秒サンプリングし、中立と角度範囲（既定 ±0.35 / ±0.21 rad）を更新・保存 |
 | `Recenter — look at center` | `⌃⌥⌘R` | 画面中央を見た状態で約 1 秒サンプリングし、角度幅を保ったまま中立だけを更新・保存 |
 | `Full calibration` | | 5 点キャリブレーション（完了まで停止し、中立と 4 端の範囲を保存） |
-| `Reload config` | | 設定ファイル、ホットキー、マグネット吸着の再読み込み（`camera_index` を除く） |
+| `Reload config` | | 設定ファイル、ホットキー、マグネット吸着、fine mode の再読み込み（`camera_index` を除く） |
 | `Open config` | | 設定ファイルをテキストエディタで開く |
 | `Quit` | | 終了 |
 
@@ -282,17 +330,21 @@ Cornix LP などの分割キーボードから任意の 1 キーで Simple calib
      - Recenter（`⌃⌥⌘R`）: `LCAG(KC_R)`
      - Pause / Resume（`⌃⌥⌘H`）: `LCAG(KC_H)`
      - Magnet snap（`⌃⌥⌘M`）: `LCAG(KC_M)`
-   - ZMK ファームウェア: Simple calibration は `&kp LC(LA(LG(C)))`、Recenter は `&kp LC(LA(LG(R)))`、Pause / Resume は `&kp LC(LA(LG(H)))`、Magnet snap は `&kp LC(LA(LG(M)))` を割り当てます。
-2. 未使用のファンクションキー（`F19` など）1 キーに置き換える
+     - fine mode（`⌃⌥⌘F`、押している間だけ）: `LCAG(KC_F)`
+   - ZMK ファームウェア: Simple calibration は `&kp LC(LA(LG(C)))`、Recenter は `&kp LC(LA(LG(R)))`、Pause / Resume は `&kp LC(LA(LG(H)))`、Magnet snap は `&kp LC(LA(LG(M)))`、fine mode は `&kp LC(LA(LG(F)))` を割り当てます。
+2. 未使用のファンクションキー（`F20` など）1 キーに置き換える
    - `~/.config/headmouse/config.json` で `"hotkeys"` を変更し、メニューの `Reload config` を実行します。
      ```json
      "hotkeys": {
-       "pause": "F18",
+       "pause": "F17",
        "recenter": "⌃⌥⌘R",
-       "simple_calibrate": "F19"
+       "simple_calibrate": "⌃⌥⌘C",
+       "magnet_toggle": "⌃⌥⌘M",
+       "fine_mode": "F20"
      }
      ```
-   - Cornix 側のキーには修飾キーなしの `KC_F19`（ZMK なら `&kp F19`）を割り当てるだけで動作し、他アプリのショートカットとも干渉しません。
+   - Cornix 側のキーには修飾キーなしの `KC_F20`（ZMK なら `&kp F20`）を割り当てるだけで動作し、他アプリのショートカットとも干渉しません。fine mode は押している間だけ有効で、離すと通常の絶対位置へ戻ります。
+   - mbp5 では `F18` / `F19` は SunshineIMERemap と競合するため、`F18` / `F19` は使わず `F13`〜`F17` や `F20` を使ってください。
 
 ### コマンドラインからの外部トリガー（`headmouse trigger`）
 
@@ -304,7 +356,9 @@ uv run headmouse trigger recenter           # 中立のみ更新するリセン�
 uv run headmouse trigger calibrate          # 5 点キャリブレーションを開始
 uv run headmouse trigger toggle-pause       # ポーズ／再開を切り替え（pause / resume も可）
 uv run headmouse trigger toggle-magnet      # マグネット吸着のオン／オフ（magnet-on / magnet-off も可）
-uv run headmouse trigger status             # 現在の状態（キャリブレーションと Magnet の状態を含む）を表示
+uv run headmouse trigger fine-on            # fine mode をオンにする（押し続けている状態に相当）
+uv run headmouse trigger fine-off           # fine mode をオフにして通常の絶対位置へ戻す（toggle-fine も可）
+uv run headmouse trigger status             # 現在の状態（キャリブレーション、Magnet、fine mode を含む）を表示
 ```
 
 ### ポーズと再開、顔が見えないとき
@@ -329,8 +383,9 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 | --- | --- |
 | ログに `cannot open camera 0`、または `camera opened but delivers no frames` が出る。メニューバーが `HM ⚠️` になる | カメラの許可がない、別アプリが使用中、または `camera_index` が違います。許可を確認します。許可を出した直後は 2 秒ごとに開き直すので、そのまま待てば動き出します |
 | `--dry-run` では yaw/pitch が出るが、通常起動ではカーソルが動かない | アクセシビリティの許可が必要です。起動時に警告のログが出ます |
-| `⌃⌥⌘H` / `⌃⌥⌘R` / `⌃⌥⌘C` / `⌃⌥⌘M` が反応しない | アクセシビリティ（または入力監視）の許可を確認します。メニューバーの各項目や `uv run headmouse trigger simple-calibrate` で代用できます |
-| ボタンに近づいてもカーソルが寄らない。メニューが `⚠️ Magnet: on (no Accessibility permission)` | マグネット吸着にはアクセシビリティ許可が必要です。許可すると吸着が戻り、カーソル移動自体は許可の状態に従います。メニューの `Magnet snap` がオフ、ポーズ中、キャリブレーション中、顔なし、速く通過しているときも寄りません |
+| `⌃⌥⌘H` / `⌃⌥⌘R` / `⌃⌥⌘C` / `⌃⌥⌘M` / `⌃⌥⌘F` が反応しない | アクセシビリティ（または入力監視）の許可を確認します。メニューバーの各項目や `uv run headmouse trigger simple-calibrate` / `fine-on` で代用できます。設定ファイルでキーを変更した場合は `Reload config` を実行します |
+| ボタンに近づいてもカーソルが寄らない。メニューが `⚠️ Magnet: on (no Accessibility permission)` | マグネット吸着にはアクセシビリティ許可が必要です。許可すると吸着が戻り、カーソル移動自体は許可の状態に従います。メニューの `Magnet snap` がオフ、ポーズ中、キャリブレーション中、顔なし、fine mode 中、速く通過しているときも寄りません。`magnet.strength` が小さいと寄る量も小さくなります |
+| `⌃⌥⌘F` を押してもカーソルが遅くならない。`Fine: on` にならない | `config.json` の `fine_mode.enabled` が true か、`hotkeys.fine_mode` が他のホットキーと衝突していないかを確認し、`Reload config` を実行します。ポーズ中、キャリブレーション中、顔なしのあいだは無効です。離したときに元の位置へ戻らないときは、押している間ずっと `Fine: on` が出ているか確認します |
 | 座り直したら中央の位置がずれた | 画面中央を見た状態で、範囲ごと合わせ直すなら `⌃⌥⌘C`（Simple calibration）、5 点の範囲を保ったまま中立だけ直すなら `⌃⌥⌘R`（Recenter）を押し、約 1 秒そのまま保ちます |
 | 顔が検出されず `No face (waiting)` のまま | 明るさ、カメラの向き、顔がフレームに入っているかを確認します |
 | 動きの向きが逆に感じる | 角度の定義とキャリブレーションの順番を確認します。実機で yaw の符号が想定と違う場合は報告してください |
@@ -364,11 +419,12 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 1. 初回起動（保存なし）: `~/.config/headmouse/config.json` がない（または `calibration` が未保存の）状態で `uv run headmouse` を起動し、5 点フローなしで顔が安定した時点から既定範囲（yaw ±20°、pitch ±12°）でカーソルが動くこと、メニューに `Calibration: default` と出ることを確認する。
 2. 簡易キャリブレーション（Simple calibration）: 画面中央を見た状態で `⌃⌥⌘C`（またはメニューの `Simple calibration (center only)`、別ターミナルからの `uv run headmouse trigger simple-calibrate`）を実行し、`center` の音声と `HM 🎯` 表示のあと約 1.2 秒で `Glass` 音が鳴って中央と範囲が設定・保存され、メニューが `Calibration: last simple ...` になることを確認する。
 3. 手動リセンター（Recenter）: 画面中央を見た状態で `⌃⌥⌘R`（またはメニューの `Recenter — look at center`）を押し、約 1 秒後に既存の角度幅を保ったまま中立だけが更新され、メニューが `Calibration: last recenter ...` に変わること、再起動すると保存済みの値（`Calibration: saved`）ですぐ動き出すことを確認する。
-4. ホットキー変更と Cornix 連携: `config.json` の `hotkeys.simple_calibrate` を `"F19"` などに変えて `Reload config` し、Cornix 側に割り当てたキーから呼び出せることを確認する。
+4. ホットキー変更と Cornix 連携: `config.json` の `hotkeys.simple_calibrate` を `"F17"`、`hotkeys.fine_mode` を `"F20"` などに変えて `Reload config` し、Cornix 側に割り当てたキーから呼び出せることを確認する。mbp5 では `F18` / `F19` は SunshineIMERemap と競合するため使わない。
 5. 5 点キャリブレーション: 左右・上下の可動域そのものを実測したい場合に `uv run headmouse --calibrate`（またはメニューの `Full calibration`）を実行し、5 点の音声案内に従って四隅まで届く範囲が保存されることを確認する。
 6. 速度感・応答カーブ・平滑化: 既定では感度控えめ（`gain` 0.75）で平滑化強め（`min_cutoff` 0.4、`beta` 3.0）です。以前の感度に戻すなら `--gain 1.0`、さらに速くしたいなら `--gain 1.5`、中央を細かくしたいなら `--curve 1.5`、もっと滑らかにしたいなら `--min-cutoff 0.3`、速い動きの遅れを減らしたいなら `--beta 6` などを試し、気に入った値を設定ファイルに書く。
 7. ポーズと顔なし・Quit: `⌃⌥⌘H` でポーズと再開ができること、カメラを手で覆って外したときに勝手にリセンターされず元の位置から続きで動くこと、Quit でカーソル制御とカメラが止まること、Cornix LP キーボードでのクリックが頭で動かしたカーソル位置で効くこと。
-8. マグネット吸着: アクセシビリティを許可したうえで、システム設定や Finder のボタンに頭をごくゆっくり向けると、ボタンの矩形から半径 16px 以内に入ったときだけ中心へ寄ること。同じボタンの上を速く通り過ぎると寄らないこと。一度寄ったあとは少し動かしても留まり、矩形から 20px より離すと外れること。`⌃⌥⌘H` のポーズ中、キャリブレーション中、顔を隠しているあいだは寄らないこと。`⌃⌥⌘M` またはメニューの `Magnet snap` でオフにすると寄らなくなること。Chrome のボタンやリンクでも試し、Unity やキャンバスの UI では寄らないことがあることを確認する。許可を外すとメニューが `⚠️ Magnet: on (no Accessibility permission)` になり、カーソルは頭の向きだけで動くこと。
+8. マグネット吸着: アクセシビリティを許可したうえで、システム設定や Finder のボタンに頭をごくゆっくり向けると、ボタンの矩形から半径 10px 以内に入ったときだけ半分（`magnet.strength` 0.5）だけ寄ること。同じボタンの上を速く通り過ぎると寄らないこと。一度寄ったあとは少し動かしても留まり、矩形から 11.5px より離すと外れること。`⌃⌥⌘H` のポーズ中、キャリブレーション中、顔を隠しているあいだは寄らないこと。`⌃⌥⌘M` またはメニューの `Magnet snap` でオフにすると寄らなくなること。`magnet.strength` を 1.0 にすると従来の完全スナップ、0.0 にすると吸着しなくなることを確認する。Chrome のボタンやリンクでも試し、Unity やキャンバスの UI では寄らないことがあることを確認する。許可を外すとメニューが `⚠️ Magnet: on (no Accessibility permission)` になり、カーソルは頭の向きだけで動くこと。
+9. fine mode（hold-to-slow）: 画面中央付近を見ている状態で `⌃⌥⌘F`（Cornix LP からは `LCAG(KC_F)` または単一キー `F20`。mbp5 では `F18` / `F19` を使わない）を押しっぱなしにし、メニューの状態行が `Fine: on` になること。押している間に頭を動かすと、通常の 1/4（`fine_mode.gain` 0.25）の移動量でゆっくり動くこと。キーを離すと即座に通常の絶対位置の座標へ戻り、`Fine: off` になること。押している間はボタンに吸着しないこと。ポーズ中・キャリブレーション中・顔を隠しているあいだにキーを押しても状態が残らず、再開後にもう一度押すまで fine mode にならないこと。
 
 気に入った値が見つかったら、設定ファイルに書くか、起動コマンドにオプションとして付けてください。
 
@@ -388,11 +444,11 @@ uv run ruff check .
 | `src/headmouse/filters.py` | One Euro フィルタ |
 | `src/headmouse/config.py` | 設定の読み込み、検証、保存、コマンドラインによる上書き |
 | `src/headmouse/calibration.py` | 5 点キャリブレーション、安定姿勢の検出、リセンターの状態遷移 |
-| `src/headmouse/controller.py` | フレームごとの制御（初期ニュートラル、リセンター、ポーズ、顔なし、再開、平滑化、カーソル移動） |
+| `src/headmouse/controller.py` | フレームごとの制御（初期ニュートラル、リセンター、ポーズ、顔なし、再開、平滑化、fine mode、カーソル移動） |
 | `src/headmouse/tracker.py` | カメラ、モデルのダウンロード、FaceLandmarker |
 | `src/headmouse/runner.py` | カメラから制御までの 30 fps ループ |
 | `src/headmouse/cursor.py` | Quartz のカーソル操作と、テスト・`--dry-run` 用の仮想カーソル |
-| `src/headmouse/magnet.py` | 近くの押せる要素へのマグネット吸着（Accessibility のヒットテスト） |
+| `src/headmouse/magnet.py` | 近くの押せる要素へのマグネット吸着（Accessibility のヒットテスト、`strength` による部分スナップ） |
 | `src/headmouse/ipc.py` | `headmouse trigger` 用のローカル Unix ドメインソケット制御 |
 | `src/headmouse/app.py`, `hotkey.py`, `announcer.py` | メニューバー、設定可能なグローバルホットキー、音声案内 |
 

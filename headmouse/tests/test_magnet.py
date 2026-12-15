@@ -26,19 +26,27 @@ SCREEN = ScreenRect(0.0, 0.0, 1000.0, 800.0)
 # Neutral head pose maps to this point on the controller test screen (1000x600).
 CTRL_CENTER = ((CTRL_SCREEN.width - 1) / 2, (CTRL_SCREEN.height - 1) / 2)
 
-# Button whose rectangle sits just to the right of CTRL_CENTER (distance about 10.5px,
-# inside the default 16px acquire radius).
-NEAR_BUTTON = TargetElement(510.0, 280.0, 40.0, 24.0, role="AXButton", key="near")
+# Button whose rectangle sits just to the right of CTRL_CENTER (distance about 8.5px,
+# inside the default 10px acquire radius).
+NEAR_BUTTON = TargetElement(508.0, 280.0, 40.0, 24.0, role="AXButton", key="near")
+
+
+def _blend(raw, target, strength=0.5):
+    return (
+        raw[0] + (target[0] - raw[0]) * strength,
+        raw[1] + (target[1] - raw[1]) * strength,
+    )
 
 
 def _settings(**overrides) -> MagnetSettings:
     base = {
         "enabled": True,
-        "radius_px": 16.0,
-        "release_factor": 1.25,
+        "strength": 0.5,
+        "radius_px": 10.0,
+        "release_factor": 1.15,
         "poll_ms": 100.0,
         "require_slow": True,
-        "max_speed_px_per_s": 60.0,
+        "max_speed_px_per_s": 40.0,
     }
     base.update(overrides)
     return MagnetSettings(**base)
@@ -241,19 +249,50 @@ def test_snap_point_clamps_into_the_element_and_the_screen():
 def test_snaps_to_center_when_the_raw_point_is_within_radius():
     button = TargetElement(200, 200, 40, 20, role="AXButton", key="btn")
     snap = _snapper(FixedProvider([button]))
-    # Bottom of the rect is y=220. A point 15px below is inside the default 16px radius;
-    # 17px below is not.
-    snap.apply((220, 235), SCREEN, 0.0)
-    caught = snap.apply((220, 236), SCREEN, 0.2)
-    assert caught == button.snap_point(SCREEN)
+    # Bottom of the rect is y=220. A point 9px below is inside the default 10px radius;
+    # 11px below is not.
+    snap.apply((220, 228), SCREEN, 0.0)
+    caught = snap.apply((220, 229), SCREEN, 0.2)
+    assert caught == pytest.approx(_blend((220, 229), button.snap_point(SCREEN)))
     assert snap.locked_target is not None
     assert "snapped" in snap.status_label()
 
     outside = _snapper(FixedProvider([button]))
-    outside.apply((220, 237), SCREEN, 0.0)
-    missed = outside.apply((220, 238), SCREEN, 0.2)
-    assert missed == (220, 238)
+    outside.apply((220, 231), SCREEN, 0.0)
+    missed = outside.apply((220, 231), SCREEN, 0.2)
+    assert missed == pytest.approx((220, 231))
     assert outside.locked_target is None
+
+
+def test_magnet_strength_interpolates_between_raw_and_snap_point():
+    button = TargetElement(200, 200, 40, 20, role="AXButton", key="btn")
+    snap_point = button.snap_point(SCREEN)  # (220, 210)
+    raw = (220.0, 228.0)
+
+    full = _snapper(FixedProvider([button]), require_slow=False, strength=1.0)
+    assert full.apply(raw, SCREEN, 0.0) == pytest.approx(snap_point)
+
+    half = _snapper(FixedProvider([button]), require_slow=False, strength=0.5)
+    assert half.apply(raw, SCREEN, 0.0) == pytest.approx(_blend(raw, snap_point, 0.5))
+
+    light = _snapper(FixedProvider([button]), require_slow=False, strength=0.25)
+    assert light.apply(raw, SCREEN, 0.0) == pytest.approx(_blend(raw, snap_point, 0.25))
+
+    provider = FixedProvider([button])
+    none = _snapper(provider, require_slow=False, strength=0.0)
+    assert none.apply(raw, SCREEN, 0.0) == pytest.approx(raw)
+    assert none.locked_target is None
+    assert provider.calls == 0
+
+
+def test_strength_is_preserved_when_toggling_magnet_enabled():
+    snap = _snapper(FixedProvider([]), strength=0.3)
+    snap.set_enabled(False)
+    assert snap.settings.enabled is False
+    assert snap.settings.strength == 0.3
+    snap.set_enabled(True)
+    assert snap.settings.enabled is True
+    assert snap.settings.strength == 0.3
 
 
 def test_hysteresis_holds_past_the_acquire_radius_until_release_or_disappearance():
@@ -261,18 +300,18 @@ def test_hysteresis_holds_past_the_acquire_radius_until_release_or_disappearance
     provider = FixedProvider([button])
     snap = _snapper(provider)
     snap.apply(button.center, SCREEN, 0.0)
-    assert snap.apply((button.center[0] + 1, button.center[1]), SCREEN, 0.2) == button.snap_point(
-        SCREEN
+    assert snap.apply((button.center[0] + 1, button.center[1]), SCREEN, 0.2) == pytest.approx(
+        _blend((button.center[0] + 1, button.center[1]), button.snap_point(SCREEN))
     )
 
-    # 19px outside the rect: past acquire radius 16, still inside release 20. A fast jump stays
-    # locked.
-    held = snap.apply((220, 239), SCREEN, 0.21)
-    assert held == button.snap_point(SCREEN)
+    # 11px outside the rect: past acquire radius 10, still inside release 11.5. A fast jump
+    # stays locked.
+    held = snap.apply((220, 231), SCREEN, 0.21)
+    assert held == pytest.approx(_blend((220, 231), button.snap_point(SCREEN)))
     assert snap.locked_target is not None
 
-    released = snap.apply((220, 241), SCREEN, 0.5)  # 21px outside the rect
-    assert released == (220.0, 241.0)
+    released = snap.apply((220, 232), SCREEN, 0.5)  # 12px outside the rect
+    assert released == pytest.approx((220.0, 232.0))
     assert snap.locked_target is None
 
     # Once locked, a cached poll keeps the lock; the next poll that misses the element drops it.
@@ -300,18 +339,18 @@ def test_new_snap_requires_a_slow_sample_and_ignores_a_fast_pass():
     assert first == button.center
     assert snap.locked_target is None
 
-    # 60px/s is the default limit and still acquires. 61px/s does not.
+    # 40px/s is the default limit and still acquires. 41px/s does not.
     slow = _snapper(FixedProvider([button]))
-    slow.apply((220, 175), SCREEN, 0.0)
-    caught = slow.apply((220, 235), SCREEN, 1.0)  # 60 px/s, 15px from the rect
+    slow.apply((220, 189), SCREEN, 0.0)
+    caught = slow.apply((220, 229), SCREEN, 1.0)  # 40 px/s, 9px from the rect
     assert slow.locked_target is not None
-    assert caught == button.snap_point(SCREEN)
+    assert caught == pytest.approx(_blend((220, 229), button.snap_point(SCREEN)))
 
     fast_edge = _snapper(FixedProvider([button]))
-    fast_edge.apply((220, 174), SCREEN, 0.0)
-    missed = fast_edge.apply((220, 235), SCREEN, 1.0)  # 61 px/s
+    fast_edge.apply((220, 188), SCREEN, 0.0)
+    missed = fast_edge.apply((220, 229), SCREEN, 1.0)  # 41 px/s
     assert fast_edge.locked_target is None
-    assert missed == (220, 235)
+    assert missed == pytest.approx((220, 229))
 
     # A fast sweep onto the control does not stick.
     sweeping = _snapper(FixedProvider([button]))
@@ -323,8 +362,8 @@ def test_new_snap_requires_a_slow_sample_and_ignores_a_fast_pass():
     assert settled == button.snap_point(SCREEN)
 
     # An existing lock survives a fast move that stays inside the release radius.
-    held = sweeping.apply((220, 239), SCREEN, 0.52)
-    assert held == button.snap_point(SCREEN)
+    held = sweeping.apply((220, 231), SCREEN, 0.52)
+    assert held == pytest.approx(_blend((220, 231), button.snap_point(SCREEN)))
 
 
 def test_require_slow_false_snaps_on_the_first_sample():
@@ -353,8 +392,8 @@ def test_failed_query_keeps_the_last_candidates_and_does_not_raise():
     snap.apply(button.center, SCREEN, 0.0)
     caught = snap.apply(button.center, SCREEN, 0.2)
     assert caught == button.snap_point(SCREEN)
-    still = snap.apply((220, 239), SCREEN, 0.4)
-    assert still == button.snap_point(SCREEN)
+    still = snap.apply((220, 231), SCREEN, 0.4)
+    assert still == pytest.approx(_blend((220, 231), button.snap_point(SCREEN)))
     assert snap.locked_target is not None
 
 
@@ -399,7 +438,9 @@ def test_closer_candidate_wins_and_offscreen_center_is_clamped():
 
     hanging = TargetElement(980, 10, 40, 20, role="AXButton", key="edge")
     edge = _snapper(FixedProvider([hanging]), require_slow=False)
-    assert edge.apply((990, 20), SCREEN, 0.0) == (999.0, 20.0)
+    assert edge.apply((990, 20), SCREEN, 0.0) == pytest.approx(_blend((990, 20), (999.0, 20.0)))
+    edge_full = _snapper(FixedProvider([hanging]), require_slow=False, strength=1.0)
+    assert edge_full.apply((990, 20), SCREEN, 0.0) == pytest.approx((999.0, 20.0))
 
 
 def test_async_poll_does_not_block_the_caller():
@@ -432,7 +473,9 @@ def test_async_poll_does_not_block_the_caller():
             time.sleep(0.01)
         assert snap.candidate_count == 1
         second = snap.apply((button.center[0] + 1, button.center[1]), SCREEN, 0.2)
-        assert second == button.snap_point(SCREEN)
+        assert second == pytest.approx(
+            _blend((button.center[0] + 1, button.center[1]), button.snap_point(SCREEN))
+        )
     finally:
         release.set()
         snap.close()
@@ -459,7 +502,8 @@ def test_controller_snaps_while_running_and_not_while_paused_or_calibrating(make
     sim.hold(0.0, 0.0, 0.4)
     assert ctrl.state == State.RUNNING
     assert ctrl.magnet.locked_target is not None
-    assert cursor.position() == pytest.approx(NEAR_BUTTON.center, abs=1.0)
+    expected = _blend(CTRL_CENTER, NEAR_BUTTON.snap_point(CTRL_SCREEN))
+    assert cursor.position() == pytest.approx(expected, abs=1.0)
 
     frozen = cursor.position()
     ctrl.request_pause()
@@ -524,7 +568,8 @@ def test_reload_and_ipc_apply_magnet_settings(make):
     assert dispatch_command(ctrl, "magnet-off") == "ok: magnet snap disabled"
     sim.frame(Pose(0.0, 0.0))
     assert ctrl.magnet_enabled is False
-    assert dispatch_command(ctrl, "status").split("|")[-1].strip().startswith("Magnet: off")
+    assert "Magnet: off" in dispatch_command(ctrl, "status")
+    assert "Fine: off" in dispatch_command(ctrl, "status")
     assert dispatch_command(ctrl, "toggle-magnet") == "ok: toggled magnet snap"
     sim.frame(Pose(0.0, 0.0))
     assert ctrl.magnet_enabled is True

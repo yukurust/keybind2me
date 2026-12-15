@@ -24,6 +24,9 @@ TRIGGER_ACTIONS = (
     "toggle-magnet",
     "magnet-on",
     "magnet-off",
+    "fine-on",
+    "fine-off",
+    "toggle-fine",
     "status",
 )
 
@@ -62,10 +65,19 @@ def dispatch_command(controller: Controller, raw_command: str) -> str:
     if cmd == "magnet-off":
         controller.request_set_magnet(False)
         return "ok: magnet snap disabled"
+    if cmd == "fine-on":
+        controller.request_set_fine_mode(True)
+        return "ok: fine mode enabled"
+    if cmd == "fine-off":
+        controller.request_set_fine_mode(False)
+        return "ok: fine mode disabled"
+    if cmd == "toggle-fine":
+        controller.request_toggle_fine_mode()
+        return "ok: toggled fine mode"
     if cmd == "status":
         return (
             f"ok: {controller.state.value} | {controller.calibration_status} | "
-            f"{controller.magnet_status}"
+            f"{controller.magnet_status} | {controller.fine_status}"
         )
     return f"error: unknown command {raw_command.strip()!r}"
 

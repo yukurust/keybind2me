@@ -12,10 +12,12 @@ from pathlib import Path
 from typing import Any
 
 from .hotkey import (
+    DEFAULT_FINE_MODE_BINDING,
     DEFAULT_MAGNET_TOGGLE_BINDING,
     DEFAULT_PAUSE_BINDING,
     DEFAULT_RECENTER_BINDING,
     DEFAULT_SIMPLE_CALIBRATE_BINDING,
+    FINE_MODE_HOTKEY_LABEL,
     MAGNET_TOGGLE_HOTKEY_LABEL,
     PAUSE_HOTKEY_LABEL,
     RECENTER_HOTKEY_LABEL,
@@ -30,6 +32,7 @@ from .magnet import (
     DEFAULT_MAGNET_POLL_MS,
     DEFAULT_MAGNET_RADIUS_PX,
     DEFAULT_MAGNET_RELEASE_FACTOR,
+    DEFAULT_MAGNET_STRENGTH,
     MagnetSettings,
 )
 from .mapping import (
@@ -49,6 +52,7 @@ CONFIG_PATH = Path.home() / ".config" / "headmouse" / "config.json"
 # (1.0 = one full screen width/height), so beta is "extra Hz per screen-width/second".
 DEFAULT_MIN_CUTOFF = 0.4
 DEFAULT_BETA = 3.0
+DEFAULT_FINE_MODE_GAIN = 0.25
 
 
 class ConfigError(ValueError):
@@ -62,11 +66,20 @@ class OneEuroConfig:
 
 
 @dataclass(frozen=True)
+class FineModeConfig:
+    """Hold-to-slow fine adjustment: scale head movement around the press-time anchor."""
+
+    enabled: bool = True
+    gain: float = DEFAULT_FINE_MODE_GAIN
+
+
+@dataclass(frozen=True)
 class HotkeyConfig:
     pause: str = PAUSE_HOTKEY_LABEL
     recenter: str = RECENTER_HOTKEY_LABEL
     simple_calibrate: str = SIMPLE_CALIBRATE_HOTKEY_LABEL
     magnet_toggle: str = MAGNET_TOGGLE_HOTKEY_LABEL
+    fine_mode: str = FINE_MODE_HOTKEY_LABEL
     warnings: tuple[str, ...] = field(default=(), compare=False, repr=False)
 
     def to_dict(self) -> dict[str, str]:
@@ -75,6 +88,7 @@ class HotkeyConfig:
             "recenter": self.recenter,
             "simple_calibrate": self.simple_calibrate,
             "magnet_toggle": self.magnet_toggle,
+            "fine_mode": self.fine_mode,
         }
 
     def bindings(self) -> HotkeyBindings:
@@ -89,6 +103,7 @@ class HotkeyConfig:
             recenter=_safe(self.recenter, DEFAULT_RECENTER_BINDING),
             simple_calibrate=_safe(self.simple_calibrate, DEFAULT_SIMPLE_CALIBRATE_BINDING),
             magnet_toggle=_safe(self.magnet_toggle, DEFAULT_MAGNET_TOGGLE_BINDING),
+            fine_mode=_safe(self.fine_mode, DEFAULT_FINE_MODE_BINDING),
         )
 
 
@@ -103,6 +118,7 @@ class Config:
     yaw_half_range: float = DEFAULT_YAW_HALF_RANGE
     pitch_half_range: float = DEFAULT_PITCH_HALF_RANGE
     magnet: MagnetConfig = field(default_factory=MagnetConfig)
+    fine_mode: FineModeConfig = field(default_factory=FineModeConfig)
     hotkeys: HotkeyConfig = field(default_factory=HotkeyConfig)
     # Speak the calibration prompts ("left", "right", ...) with macOS `say`.
     voice_prompts: bool = True
@@ -122,11 +138,16 @@ class Config:
             "pitch_half_range": self.pitch_half_range,
             "magnet": {
                 "enabled": self.magnet.enabled,
+                "strength": self.magnet.strength,
                 "radius_px": self.magnet.radius_px,
                 "release_factor": self.magnet.release_factor,
                 "poll_ms": self.magnet.poll_ms,
                 "require_slow": self.magnet.require_slow,
                 "max_speed_px_per_s": self.magnet.max_speed_px_per_s,
+            },
+            "fine_mode": {
+                "enabled": self.fine_mode.enabled,
+                "gain": self.fine_mode.gain,
             },
             "hotkeys": self.hotkeys.to_dict(),
             "voice_prompts": self.voice_prompts,
@@ -164,6 +185,7 @@ def _hotkeys_from_dict(data: dict[str, Any]) -> HotkeyConfig:
         "recenter": DEFAULT_RECENTER_BINDING,
         "simple_calibrate": DEFAULT_SIMPLE_CALIBRATE_BINDING,
         "magnet_toggle": DEFAULT_MAGNET_TOGGLE_BINDING,
+        "fine_mode": DEFAULT_FINE_MODE_BINDING,
     }
     warnings: list[str] = []
     for unknown in sorted(set(raw) - set(defaults)):
@@ -212,6 +234,7 @@ def _hotkeys_from_dict(data: dict[str, Any]) -> HotkeyConfig:
         recenter=resolved["recenter"],
         simple_calibrate=resolved["simple_calibrate"],
         magnet_toggle=resolved["magnet_toggle"],
+        fine_mode=resolved["fine_mode"],
         warnings=tuple(warnings),
     )
 
@@ -224,6 +247,9 @@ def _magnet_from_dict(data: dict[str, Any]) -> MagnetConfig:
     require_slow = raw.get("require_slow", True)
     if not isinstance(require_slow, bool):
         raise ConfigError(f"'magnet.require_slow' must be true or false, got {require_slow!r}")
+    strength = _number(raw, "strength", DEFAULT_MAGNET_STRENGTH)
+    if not 0.0 <= strength <= 1.0:
+        raise ConfigError(f"'magnet.strength' must be between 0.0 and 1.0, got {strength!r}")
     radius_px = _number(raw, "radius_px", DEFAULT_MAGNET_RADIUS_PX, positive=True)
     release_factor = _number(raw, "release_factor", DEFAULT_MAGNET_RELEASE_FACTOR)
     if release_factor < 1.0:
@@ -232,12 +258,22 @@ def _magnet_from_dict(data: dict[str, Any]) -> MagnetConfig:
     max_speed = _number(raw, "max_speed_px_per_s", DEFAULT_MAGNET_MAX_SPEED_PX_PER_S, positive=True)
     return MagnetConfig(
         enabled=enabled,
+        strength=strength,
         radius_px=radius_px,
         release_factor=release_factor,
         poll_ms=poll_ms,
         require_slow=require_slow,
         max_speed_px_per_s=max_speed,
     )
+
+
+def _fine_mode_from_dict(data: dict[str, Any]) -> FineModeConfig:
+    raw = _section(data, "fine_mode")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"'fine_mode.enabled' must be true or false, got {enabled!r}")
+    gain = _number(raw, "gain", DEFAULT_FINE_MODE_GAIN, positive=True)
+    return FineModeConfig(enabled=enabled, gain=gain)
 
 
 def config_from_dict(data: Any) -> Config:
@@ -287,6 +323,7 @@ def config_from_dict(data: Any) -> Config:
 
     hotkeys = _hotkeys_from_dict(data)
     magnet = _magnet_from_dict(data)
+    fine_mode = _fine_mode_from_dict(data)
 
     return Config(
         camera_index=camera,
@@ -298,6 +335,7 @@ def config_from_dict(data: Any) -> Config:
         yaw_half_range=yaw_half,
         pitch_half_range=pitch_half,
         magnet=magnet,
+        fine_mode=fine_mode,
         hotkeys=hotkeys,
         voice_prompts=voice,
     )

@@ -52,6 +52,7 @@ class HeadMouseApp(rumps.App):
             self._on_recenter_hotkey,
             self._on_simple_calibrate_hotkey,
             self._on_magnet_toggle_hotkey,
+            on_fine_mode=self._on_fine_mode_hotkey,
             bindings=controller.config.hotkeys.bindings(),
         )
 
@@ -59,6 +60,7 @@ class HeadMouseApp(rumps.App):
         self._status_item = rumps.MenuItem("Starting…")
         self._cal_status_item = rumps.MenuItem(self._controller.calibration_status)
         self._magnet_status_item = rumps.MenuItem(self._controller.magnet_status)
+        self._fine_status_item = rumps.MenuItem(self._controller.fine_status)
         self._hotkey_warn_item = rumps.MenuItem("")
         self._pause_item = rumps.MenuItem(
             _with_hotkey("Pause", hk.pause), callback=self._on_pause
@@ -78,6 +80,7 @@ class HeadMouseApp(rumps.App):
             self._status_item,
             self._cal_status_item,
             self._magnet_status_item,
+            self._fine_status_item,
             self._hotkey_warn_item,
             None,
             self._pause_item,
@@ -155,7 +158,13 @@ class HeadMouseApp(rumps.App):
                 hk = self._controller.config.hotkeys
                 active = " / ".join(
                     label
-                    for label in (hk.pause, hk.recenter, hk.simple_calibrate, hk.magnet_toggle)
+                    for label in (
+                        hk.pause,
+                        hk.recenter,
+                        hk.simple_calibrate,
+                        hk.magnet_toggle,
+                        hk.fine_mode,
+                    )
                     if label
                 )
                 log.warning(
@@ -168,13 +177,17 @@ class HeadMouseApp(rumps.App):
         state = self._controller.state
         self._cal_status_item.title = self._controller.calibration_status
         self._magnet_status_item.title = self._controller.magnet_status
+        self._fine_status_item.title = self._controller.fine_status
         self._sync_hotkey_labels()
         if self._fatal:
             self.title = "HM ⚠️"
             self._status_item.title = f"Stopped: {self._fatal.splitlines()[0]}"
             return
         self.title = "HM ⚠️" if self._notice else _TITLES[state]
-        self._status_item.title = self._notice or self._controller.status
+        status_text = self._notice or self._controller.status
+        if self._controller.fine_active:
+            status_text = f"{status_text} ({self._controller.fine_status})"
+        self._status_item.title = status_text
 
     def _on_hotkey(self) -> None:
         self._controller.request_toggle_pause()
@@ -187,6 +200,9 @@ class HeadMouseApp(rumps.App):
 
     def _on_magnet_toggle_hotkey(self) -> None:
         self._controller.request_toggle_magnet()
+
+    def _on_fine_mode_hotkey(self, active: bool) -> None:
+        self._controller.request_set_fine_mode(active)
 
     def _on_pause(self, _item: rumps.MenuItem) -> None:
         self._controller.request_toggle_pause()

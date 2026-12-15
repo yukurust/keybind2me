@@ -22,10 +22,11 @@ from .mapping import clamp
 
 log = logging.getLogger(__name__)
 
-DEFAULT_MAGNET_RADIUS_PX = 16.0
-DEFAULT_MAGNET_RELEASE_FACTOR = 1.25
+DEFAULT_MAGNET_RADIUS_PX = 10.0
+DEFAULT_MAGNET_RELEASE_FACTOR = 1.15
 DEFAULT_MAGNET_POLL_MS = 100.0
-DEFAULT_MAGNET_MAX_SPEED_PX_PER_S = 60.0
+DEFAULT_MAGNET_MAX_SPEED_PX_PER_S = 40.0
+DEFAULT_MAGNET_STRENGTH = 0.5
 
 MIN_ELEMENT_WIDTH = 8.0
 MIN_ELEMENT_HEIGHT = 8.0
@@ -118,6 +119,7 @@ class MagnetSettings:
     poll_ms: float = DEFAULT_MAGNET_POLL_MS
     require_slow: bool = True
     max_speed_px_per_s: float = DEFAULT_MAGNET_MAX_SPEED_PX_PER_S
+    strength: float = DEFAULT_MAGNET_STRENGTH
 
 
 @dataclass(frozen=True)
@@ -526,7 +528,7 @@ class MagnetSnapper:
     def configure(self, settings: MagnetSettings) -> None:
         was_enabled = self._settings.enabled
         self._settings = settings
-        if not settings.enabled:
+        if not settings.enabled or settings.strength <= 0.0:
             self.reset()
         elif not was_enabled:
             # Re-evaluate permission cleanly when re-enabled.
@@ -536,6 +538,7 @@ class MagnetSnapper:
         self.configure(
             MagnetSettings(
                 enabled=enabled,
+                strength=self._settings.strength,
                 radius_px=self._settings.radius_px,
                 release_factor=self._settings.release_factor,
                 poll_ms=self._settings.poll_ms,
@@ -665,8 +668,18 @@ class MagnetSnapper:
         """Map ``raw_target`` to a snapped point (if captured) or return ``raw_target``."""
         if not self._settings.enabled:
             return raw_target
+        strength = self._settings.strength
+        if strength <= 0.0:
+            self._locked = None
+            return raw_target
 
         rx, ry = raw_target
+        def blend(snap_point: tuple[float, float]) -> tuple[float, float]:
+            return (
+                rx + (snap_point[0] - rx) * strength,
+                ry + (snap_point[1] - ry) * strength,
+            )
+
         have_speed = False
         speed = 0.0
         if self._prev_raw is not None and self._prev_t is not None and now > self._prev_t:
@@ -701,7 +714,7 @@ class MagnetSnapper:
             if self._locked is not None:
                 release_radius = self._settings.radius_px * self._settings.release_factor
                 if self._locked.distance_to_rect(rx, ry) <= release_radius:
-                    return self._locked.snap_point(screen)
+                    return blend(self._locked.snap_point(screen))
                 self._locked = None
 
         # 2. Acquire a new lock when slow enough and within radius_px.
@@ -730,6 +743,6 @@ class MagnetSnapper:
 
         if best is not None:
             self._locked = best
-            return best.snap_point(screen)
+            return blend(best.snap_point(screen))
 
         return raw_target

@@ -150,6 +150,8 @@ def _hotkey_summary(config: Config) -> str:
         parts.append(f"{hk.pause} pause")
     if hk.magnet_toggle:
         parts.append(f"{hk.magnet_toggle} magnet")
+    if hk.fine_mode:
+        parts.append(f"{hk.fine_mode} fine")
     return ", ".join(parts) if parts else "hotkeys disabled"
 
 

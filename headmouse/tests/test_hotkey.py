@@ -2,6 +2,7 @@ import pytest
 
 from headmouse import hotkey
 from headmouse.hotkey import (
+    FINE_MODE_HOTKEY_KEYCODE,
     FLAG_COMMAND,
     FLAG_CONTROL,
     FLAG_OPTION,
@@ -12,6 +13,7 @@ from headmouse.hotkey import (
     GlobalHotkey,
     HotkeyBindings,
     HotkeyError,
+    is_fine_mode_hotkey,
     is_hotkey,
     is_magnet_toggle_hotkey,
     is_recenter_hotkey,
@@ -44,6 +46,8 @@ def test_label_documents_the_binding():
     assert hotkey.HOTKEY_LABEL == "⌃⌥⌘H"
     assert hotkey.RECENTER_HOTKEY_LABEL == "⌃⌥⌘R"
     assert hotkey.SIMPLE_CALIBRATE_HOTKEY_LABEL == "⌃⌥⌘C"
+    assert hotkey.MAGNET_TOGGLE_HOTKEY_LABEL == "⌃⌥⌘M"
+    assert hotkey.FINE_MODE_HOTKEY_LABEL == "⌃⌥⌘F"
 
 
 def test_matches_ctrl_opt_cmd_r_for_recenter():
@@ -153,3 +157,44 @@ def test_magnet_toggle_hotkey_defaults_to_ctrl_opt_cmd_m_and_can_rebind():
     assert gh.dispatch(46, ALL3) is None
     assert gh.dispatch(79, 0) == "magnet_toggle"  # kVK_F18 = 79
     assert fired == ["magnet"]
+
+
+def test_fine_mode_hotkey_defaults_to_ctrl_opt_cmd_f_and_can_rebind():
+    assert is_fine_mode_hotkey(FINE_MODE_HOTKEY_KEYCODE, ALL3)
+    assert is_fine_mode_hotkey(FINE_MODE_HOTKEY_KEYCODE, ALL3 | CAPS | FN)
+    assert not is_fine_mode_hotkey(FINE_MODE_HOTKEY_KEYCODE, ALL3, is_repeat=True)
+    assert not is_fine_mode_hotkey(3, FLAG_CONTROL | FLAG_OPTION)
+    assert parse_hotkey("f20").label == "F20"
+
+    events = []
+    gh = GlobalHotkey(
+        lambda: None,
+        on_fine_mode=lambda active: events.append(active),
+    )
+    assert gh.dispatch(FINE_MODE_HOTKEY_KEYCODE, ALL3) == "fine_mode"
+    assert events == [True]
+    # Key repeat while held is ignored and does not re-trigger or re-anchor.
+    assert gh.dispatch(FINE_MODE_HOTKEY_KEYCODE, ALL3, is_repeat=True) is None
+    assert events == [True]
+    assert gh.dispatch_key_up(FINE_MODE_HOTKEY_KEYCODE, ALL3) == "fine_mode_off"
+    assert events == [True, False]
+    assert gh.dispatch_key_up(FINE_MODE_HOTKEY_KEYCODE, ALL3) is None
+    assert events == [True, False]
+
+    # Rebind to standalone F20 (kVK_F20 = 90) and check press/release.
+    gh.set_bindings(HotkeyBindings(fine_mode=parse_hotkey("F20")))
+    assert gh.dispatch(90, 0) == "fine_mode"
+    assert gh.dispatch_key_up(90, 0) == "fine_mode_off"
+    assert events == [True, False, True, False]
+
+
+def test_rebinding_fine_mode_while_held_releases_it():
+    events = []
+    gh = GlobalHotkey(
+        lambda: None,
+        on_fine_mode=lambda active: events.append(active),
+    )
+    assert gh.dispatch(FINE_MODE_HOTKEY_KEYCODE, ALL3) == "fine_mode"
+    gh.set_bindings(HotkeyBindings(fine_mode=parse_hotkey("F20")))
+    assert events == [True, False]
+    assert gh.dispatch_key_up(FINE_MODE_HOTKEY_KEYCODE, ALL3) is None

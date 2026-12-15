@@ -208,17 +208,19 @@ def test_invalid_hotkey_config_never_crashes_and_records_warnings():
 def test_magnet_section_defaults_round_trip_and_override(tmp_path):
     cfg = config_from_dict({})
     assert cfg.magnet.enabled is True
-    assert cfg.magnet.radius_px == 16
-    assert cfg.magnet.release_factor == 1.25
+    assert cfg.magnet.strength == 0.5
+    assert cfg.magnet.radius_px == 10
+    assert cfg.magnet.release_factor == 1.15
     assert cfg.magnet.poll_ms == 100
     assert cfg.magnet.require_slow is True
-    assert cfg.magnet.max_speed_px_per_s == 60
+    assert cfg.magnet.max_speed_px_per_s == 40
     assert cfg.hotkeys.magnet_toggle == "⌃⌥⌘M"
 
     custom = config_from_dict(
         {
             "magnet": {
                 "enabled": False,
+                "strength": 0.25,
                 "radius_px": 40,
                 "release_factor": 2,
                 "poll_ms": 200,
@@ -229,6 +231,7 @@ def test_magnet_section_defaults_round_trip_and_override(tmp_path):
         }
     )
     assert custom.magnet.enabled is False
+    assert custom.magnet.strength == 0.25
     assert custom.magnet.radius_px == 40
     assert custom.magnet.release_factor == 2.0
     assert custom.magnet.poll_ms == 200
@@ -262,7 +265,60 @@ def test_magnet_section_rejects_bad_values():
     with pytest.raises(ConfigError):
         config_from_dict({"magnet": {"require_slow": 1}})
     with pytest.raises(ConfigError):
+        config_from_dict({"magnet": {"strength": -0.01}})
+    with pytest.raises(ConfigError):
+        config_from_dict({"magnet": {"strength": 1.01}})
+    with pytest.raises(ConfigError):
+        config_from_dict({"magnet": {"strength": "half"}})
+    with pytest.raises(ConfigError):
+        config_from_dict({"magnet": {"strength": True}})
+    with pytest.raises(ConfigError):
         config_from_dict({"magnet": []})
+
+
+def test_magnet_strength_accepts_the_endpoints():
+    assert config_from_dict({"magnet": {"strength": 0.0}}).magnet.strength == 0.0
+    assert config_from_dict({"magnet": {"strength": 1.0}}).magnet.strength == 1.0
+
+
+def test_fine_mode_defaults_round_trip_and_follow_hotkey_config(tmp_path):
+    cfg = config_from_dict({})
+    assert cfg.fine_mode.enabled is True
+    assert cfg.fine_mode.gain == 0.25
+    assert cfg.hotkeys.fine_mode == "⌃⌥⌘F"
+    assert cfg.hotkeys.bindings().fine_mode.label == "⌃⌥⌘F"
+
+    custom = config_from_dict(
+        {
+            "fine_mode": {"enabled": False, "gain": 0.1},
+            "hotkeys": {"fine_mode": "f20"},
+        }
+    )
+    assert custom.fine_mode.enabled is False
+    assert custom.fine_mode.gain == 0.1
+    assert custom.hotkeys.fine_mode == "F20"
+    assert custom.hotkeys.bindings().fine_mode.label == "F20"
+
+    path = tmp_path / "config.json"
+    write_config(custom, path)
+    loaded = load_config(path)
+    assert loaded.fine_mode == custom.fine_mode
+    assert loaded.hotkeys.fine_mode == "F20"
+
+
+def test_fine_mode_rejects_bad_values():
+    with pytest.raises(ConfigError):
+        config_from_dict({"fine_mode": {"enabled": "yes"}})
+    with pytest.raises(ConfigError):
+        config_from_dict({"fine_mode": {"gain": 0}})
+    with pytest.raises(ConfigError):
+        config_from_dict({"fine_mode": {"gain": -0.25}})
+    with pytest.raises(ConfigError):
+        config_from_dict({"fine_mode": {"gain": "slow"}})
+    with pytest.raises(ConfigError):
+        config_from_dict({"fine_mode": {"gain": True}})
+    with pytest.raises(ConfigError):
+        config_from_dict({"fine_mode": []})
 
 
 def test_too_small_half_ranges_rejected():

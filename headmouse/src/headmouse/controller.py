@@ -31,7 +31,7 @@ from .config import Config
 from .cursor import Cursor, accessibility_trusted
 from .filters import OneEuroFilter
 from .magnet import AXProvider, MagnetSnapper
-from .mapping import Calibration, Mapper, normalized_to_point, point_to_normalized
+from .mapping import Calibration, Mapper, clamp, normalized_to_point, point_to_normalized
 from .pose import Pose
 
 log = logging.getLogger(__name__)
@@ -66,6 +66,7 @@ class FrameResult:
     moved: bool = False
     raw_target: tuple[float, float] | None = None  # pre-magnet target in points
     snapped: bool = False  # True when magnetic snap captured the target
+    fine: bool = False  # True while hold-to-slow fine mode is steering the cursor
 
 
 EventCallback = Callable[..., None]
@@ -116,6 +117,7 @@ class Controller:
         self._halt = True  # True: never touch the cursor. Guarded by _lock.
         self._user_paused = False  # Guarded by _lock.
         self._magnet_requested = config.magnet.enabled  # Guarded by _lock.
+        self._fine_requested = False  # Guarded by _lock.
         self._stopped = False
 
         self.config = config
@@ -134,6 +136,9 @@ class Controller:
         self._offset = (0.0, 0.0)
         self._last_filtered: tuple[float, float] | None = None
         self._last_target: tuple[float, float] | None = None
+        self._fine_active = False
+        self._fine_anchor_cursor: tuple[float, float] | None = None
+        self._fine_anchor_target: tuple[float, float] | None = None
         self._session: CalibrationSession | None = None
         self._simple_session: RecenterSession | None = None
         self._recenter_session: RecenterSession | None = None
@@ -187,6 +192,19 @@ class Controller:
     def magnet_status(self) -> str:
         return self._magnet.status_label()
 
+    @property
+    def fine_active(self) -> bool:
+        return self._fine_active
+
+    @property
+    def fine_requested(self) -> bool:
+        with self._lock:
+            return self._fine_requested
+
+    @property
+    def fine_status(self) -> str:
+        return "Fine: on" if self._fine_active else "Fine: off"
+
     # ------------------------------------------------------------------ thread-safe requests
     def request_pause(self) -> None:
         """Stop moving the cursor *now*; the state change follows with the next frame."""
@@ -194,6 +212,7 @@ class Controller:
             if self.state in _SAMPLING_STATES:
                 log.info("pause ignored while %s", self.state.value)
                 return
+            self._fine_requested = False
             self._user_paused = True
             self._halt = True
             self._commands.append(("pause", None))
@@ -209,9 +228,11 @@ class Controller:
                 log.info("pause toggle ignored while %s", self.state.value)
                 return
             if self._user_paused:
+                self._fine_requested = False
                 self._user_paused = False
                 self._commands.append(("resume", None))
             else:
+                self._fine_requested = False
                 self._user_paused = True
                 self._halt = True
                 self._commands.append(("pause", None))
@@ -219,6 +240,7 @@ class Controller:
     def request_recenter(self) -> None:
         """Sample neutral for ~1 s while keeping the current angular half-ranges."""
         with self._lock:
+            self._fine_requested = False
             self._user_paused = False
             self._halt = True
             self._commands.append(("recenter", None))
@@ -226,12 +248,14 @@ class Controller:
     def request_simple_calibrate(self) -> None:
         """Sample center for ~1.2 s and set both neutral and ±half_range around it."""
         with self._lock:
+            self._fine_requested = False
             self._user_paused = False
             self._halt = True
             self._commands.append(("simple_calibrate", None))
 
     def request_recalibrate(self) -> None:
         with self._lock:
+            self._fine_requested = False
             self._user_paused = False
             self._halt = True
             self._commands.append(("recalibrate", None))
@@ -248,6 +272,30 @@ class Controller:
             self._magnet_requested = val
             self._commands.append(("set_magnet", val))
 
+    def request_set_fine_mode(self, active: bool) -> None:
+        """Hold-to-slow fine mode on/off (pressed/released hotkey or IPC)."""
+        with self._lock:
+            requested = bool(active)
+            if requested and (
+                not self.config.fine_mode.enabled
+                or self.state != State.RUNNING
+                or self._awaiting_initial_neutral
+            ):
+                requested = False
+            self._fine_requested = requested
+            self._commands.append(("set_fine", requested))
+
+    def request_fine_mode_on(self) -> None:
+        self.request_set_fine_mode(True)
+
+    def request_fine_mode_off(self) -> None:
+        self.request_set_fine_mode(False)
+
+    def request_toggle_fine_mode(self) -> None:
+        with self._lock:
+            desired = not self._fine_requested
+        self.request_set_fine_mode(desired)
+
     def request_reload(self, config: Config, *, has_saved_calibration: bool = True) -> None:
         with self._lock:
             self._magnet_requested = config.magnet.enabled
@@ -258,6 +306,8 @@ class Controller:
         with self._lock:
             self._halt = True
             self._stopped = True
+            self._fine_requested = False
+        self._clear_fine_worker_state()
         self._magnet.reset()
         self._magnet.close()
 
@@ -295,6 +345,7 @@ class Controller:
             return FrameResult(state, pose)
 
         if pose is None:
+            self._clear_fine()
             if self._awaiting_initial_neutral:
                 self._initial_stabilizer.update(None, now)
             if self._lost_since is None:
@@ -306,6 +357,7 @@ class Controller:
         self._lost_since = None
 
         if self._awaiting_initial_neutral:
+            self._clear_fine()
             if state == State.FACE_LOST:
                 self._set_state(State.RUNNING)
             center = self._initial_stabilizer.update(pose, now)
@@ -335,10 +387,22 @@ class Controller:
         if state != self.state:
             log.info("state: %s -> %s", self.state.value, state.value)
         if state != State.RUNNING:
+            self._clear_fine()
             self._magnet.reset()
         self.state = state
         self._update_status()
         self._on_event("state", state=state)
+
+    def _clear_fine_worker_state(self) -> None:
+        self._fine_active = False
+        self._fine_anchor_cursor = None
+        self._fine_anchor_target = None
+
+    def _clear_fine(self) -> None:
+        """Disable fine mode completely so no anchor or held state survives."""
+        with self._lock:
+            self._fine_requested = False
+        self._clear_fine_worker_state()
 
     def _update_status(self) -> None:
         if self.state == State.CALIBRATING and self._session is not None:
@@ -526,6 +590,22 @@ class Controller:
                 self._magnet.set_enabled(enabled)
                 self.config = replace(self.config, magnet=self._magnet.settings)
                 log.info("magnet snap: %s", "on" if enabled else "off")
+            elif name == "set_fine":
+                requested = bool(arg)
+                if requested and (
+                    self.config.fine_mode.enabled
+                    and self.state == State.RUNNING
+                    and not self._awaiting_initial_neutral
+                ):
+                    with self._lock:
+                        self._fine_requested = True
+                elif requested:
+                    self._clear_fine()
+                else:
+                    with self._lock:
+                        self._fine_requested = False
+                    if not self._fine_active:
+                        self._clear_fine_worker_state()
             elif name == "reload":
                 assert isinstance(arg, tuple)
                 new_cfg, has_saved = arg
@@ -543,6 +623,8 @@ class Controller:
                     if self.calibration_source == "default":
                         self.calibration_source = "saved"
                 self._rebuild()
+                if not self.config.fine_mode.enabled:
+                    self._clear_fine()
                 self._update_status()
                 log.info("config reloaded")
 
@@ -580,6 +662,44 @@ class Controller:
 
         nx, ny = fx + self._offset[0], fy + self._offset[1]
         raw_target = normalized_to_point(nx, ny, rect.width, rect.height, origin)
+
+        if self._fine_requested and self.config.fine_mode.enabled:
+            if not self._fine_active or self._fine_anchor_cursor is None:
+                self._fine_active = True
+                self._fine_anchor_cursor = self._cursor.position()
+                self._fine_anchor_target = raw_target
+                self._magnet.reset()
+            assert self._fine_anchor_target is not None
+            ax, ay = self._fine_anchor_cursor
+            tx, ty = self._fine_anchor_target
+            gain = self.config.fine_mode.gain
+            fx_point = ax + (raw_target[0] - tx) * gain
+            fy_point = ay + (raw_target[1] - ty) * gain
+            target = (
+                clamp(fx_point, rect.x, rect.x + max(rect.width - 1.0, 0.0)),
+                clamp(fy_point, rect.y, rect.y + max(rect.height - 1.0, 0.0)),
+            )
+            moved = self._warp(target)
+            return FrameResult(
+                self.state,
+                pose,
+                (nx, ny),
+                target,
+                moved,
+                raw_target=raw_target,
+                snapped=False,
+                fine=True,
+            )
+
+        if self._fine_active:
+            # Released: jump straight back to the smoothed absolute mapping coordinate.
+            self._clear_fine()
+            self._magnet.reset()
+            moved = self._warp(raw_target)
+            return FrameResult(
+                self.state, pose, (nx, ny), raw_target, moved, raw_target=raw_target
+            )
+
         target = self._magnet.apply(raw_target, rect, now)
         snapped = self._magnet.locked_target is not None
         moved = self._warp(target)

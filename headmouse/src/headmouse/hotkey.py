@@ -37,6 +37,9 @@ SIMPLE_CALIBRATE_HOTKEY_KEYCODE = 8  # kVK_ANSI_C
 MAGNET_TOGGLE_HOTKEY_LABEL = "⌃⌥⌘M"
 MAGNET_TOGGLE_HOTKEY_KEYCODE = 46  # kVK_ANSI_M
 
+FINE_MODE_HOTKEY_LABEL = "⌃⌥⌘F"
+FINE_MODE_HOTKEY_KEYCODE = 3  # kVK_ANSI_F
+
 # macOS HIToolbox/Events.h virtual key codes -> (keycode, canonical display name)
 _KEY_TABLE: dict[str, tuple[int, str]] = {
     "a": (0, "A"),
@@ -280,6 +283,9 @@ DEFAULT_SIMPLE_CALIBRATE_BINDING = HotkeyBinding(
 DEFAULT_MAGNET_TOGGLE_BINDING = HotkeyBinding(
     MAGNET_TOGGLE_HOTKEY_KEYCODE, HOTKEY_FLAGS, MAGNET_TOGGLE_HOTKEY_LABEL
 )
+DEFAULT_FINE_MODE_BINDING = HotkeyBinding(
+    FINE_MODE_HOTKEY_KEYCODE, HOTKEY_FLAGS, FINE_MODE_HOTKEY_LABEL
+)
 
 
 @dataclass(frozen=True)
@@ -288,6 +294,7 @@ class HotkeyBindings:
     recenter: HotkeyBinding | None = DEFAULT_RECENTER_BINDING
     simple_calibrate: HotkeyBinding | None = DEFAULT_SIMPLE_CALIBRATE_BINDING
     magnet_toggle: HotkeyBinding | None = DEFAULT_MAGNET_TOGGLE_BINDING
+    fine_mode: HotkeyBinding | None = DEFAULT_FINE_MODE_BINDING
 
 
 def is_hotkey(keycode: int, modifier_flags: int, is_repeat: bool = False) -> bool:
@@ -310,6 +317,10 @@ def is_magnet_toggle_hotkey(
     return DEFAULT_MAGNET_TOGGLE_BINDING.matches(keycode, modifier_flags, is_repeat)
 
 
+def is_fine_mode_hotkey(keycode: int, modifier_flags: int, is_repeat: bool = False) -> bool:
+    return DEFAULT_FINE_MODE_BINDING.matches(keycode, modifier_flags, is_repeat)
+
+
 class GlobalHotkey:
     """Calls the configured action callbacks on the main thread's run loop when pressed."""
 
@@ -319,6 +330,7 @@ class GlobalHotkey:
         on_recenter: Callable[[], None] | None = None,
         on_simple_calibrate: Callable[[], None] | None = None,
         on_magnet_toggle: Callable[[], None] | None = None,
+        on_fine_mode: Callable[[bool], None] | None = None,
         *,
         bindings: HotkeyBindings | None = None,
     ):
@@ -326,9 +338,12 @@ class GlobalHotkey:
         self._on_recenter = on_recenter
         self._on_simple_calibrate = on_simple_calibrate
         self._on_magnet_toggle = on_magnet_toggle
+        self._on_fine_mode = on_fine_mode
         self._lock = threading.Lock()
         self._bindings = bindings or HotkeyBindings()
         self._monitor = None
+        self._key_up_monitor = None
+        self._fine_held_keycode: int | None = None
 
     @property
     def bindings(self) -> HotkeyBindings:
@@ -338,6 +353,11 @@ class GlobalHotkey:
     def set_bindings(self, bindings: HotkeyBindings) -> None:
         with self._lock:
             self._bindings = bindings
+            held = self._fine_held_keycode
+        if held is not None:
+            binding = bindings.fine_mode
+            if binding is None or binding.keycode != held:
+                self._release_fine_mode()
 
     def dispatch(self, keycode: int, modifier_flags: int, is_repeat: bool = False) -> str | None:
         """Match a key event against current bindings and invoke its callback; returns action."""
@@ -367,14 +387,44 @@ class GlobalHotkey:
         ):
             self._on_magnet_toggle()
             return "magnet_toggle"
+        if (
+            b.fine_mode is not None
+            and self._on_fine_mode is not None
+            and b.fine_mode.matches(keycode, modifier_flags, is_repeat)
+        ):
+            with self._lock:
+                already_held = self._fine_held_keycode == keycode
+                if not already_held:
+                    self._fine_held_keycode = keycode
+            if not already_held:
+                self._on_fine_mode(True)
+            return "fine_mode"
         return None
+
+    def dispatch_key_up(self, keycode: int, modifier_flags: int = 0) -> str | None:
+        """Release the hold-to-slow fine mode when its bound key goes up."""
+        with self._lock:
+            held = self._fine_held_keycode
+        if held is None or keycode != held:
+            return None
+        self._release_fine_mode()
+        return "fine_mode_off"
+
+    def _release_fine_mode(self) -> None:
+        with self._lock:
+            if self._fine_held_keycode is None:
+                return
+            self._fine_held_keycode = None
+            callback = self._on_fine_mode
+        if callback is not None:
+            callback(False)
 
     def install(self) -> bool:
         """Returns False if the monitor could not be installed (menu bar still works)."""
         try:
             import AppKit
 
-            def handler(event):
+            def _dispatch_down(event):
                 try:
                     self.dispatch(
                         event.keyCode(), int(event.modifierFlags()), event.isARepeat()
@@ -382,20 +432,32 @@ class GlobalHotkey:
                 except Exception:
                     log.exception("hotkey handler failed")
 
+            def _dispatch_up(event):
+                try:
+                    self.dispatch_key_up(event.keyCode(), int(event.modifierFlags()))
+                except Exception:
+                    log.exception("hotkey handler failed")
+
             self._monitor = AppKit.NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(
-                AppKit.NSEventMaskKeyDown, handler
+                AppKit.NSEventMaskKeyDown, _dispatch_down
+            )
+            self._key_up_monitor = AppKit.NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(
+                AppKit.NSEventMaskKeyUp, _dispatch_up
             )
         except Exception:
             log.exception("could not install the global hotkey")
             return False
-        return self._monitor is not None
+        return self._monitor is not None and self._key_up_monitor is not None
 
     def uninstall(self) -> None:
-        if self._monitor is not None:
+        if self._monitor is not None or self._key_up_monitor is not None:
             try:
                 import AppKit
 
-                AppKit.NSEvent.removeMonitor_(self._monitor)
+                for monitor in (self._monitor, self._key_up_monitor):
+                    if monitor is not None:
+                        AppKit.NSEvent.removeMonitor_(monitor)
             except Exception:
                 log.debug("could not remove hotkey monitor", exc_info=True)
             self._monitor = None
+            self._key_up_monitor = None

@@ -40,7 +40,7 @@ def test_default_startup_with_saved_calibration_skips_5point_and_tracks_immediat
     sim.hold(0.05, -0.02, 0.2)
     assert cursor.position() == pytest.approx((CX, CY), abs=1.0)
     sim.hold(0.45, -0.02, 2.0)
-    assert cursor.position()[0] == pytest.approx(W - 1, abs=1.0)
+    assert cursor.position()[0] == pytest.approx(CX + 0.75 * (W - 1) / 2, abs=1.0)
 
 
 def test_default_startup_without_saved_calibration_uses_default_range_and_first_stable_neutral(
@@ -76,10 +76,15 @@ def test_default_startup_without_saved_calibration_uses_default_range_and_first_
     assert cal.pitch_center - cal.pitch_min == pytest.approx(DEFAULT_PITCH_HALF_RANGE)
     assert cal.pitch_max - cal.pitch_center == pytest.approx(DEFAULT_PITCH_HALF_RANGE)
 
-    # Turning by the default half-ranges reaches the screen edges.
+    # With the default gain 0.75, turning by the default half-ranges moves 75% of the way to
+    # the edges; turning 1 / 0.75 times the half-range reaches the edges.
     sim.hold(neutral_yaw + DEFAULT_YAW_HALF_RANGE, neutral_pitch, 2.0)
-    assert cursor.position()[0] == pytest.approx(W - 1, abs=1.0)
+    assert cursor.position()[0] == pytest.approx(CX + 0.75 * (W - 1) / 2, abs=1.0)
     sim.hold(neutral_yaw, neutral_pitch + DEFAULT_PITCH_HALF_RANGE, 2.0)
+    assert cursor.position()[1] == pytest.approx(CY - 0.75 * (H - 1) / 2, abs=1.0)
+    sim.hold(neutral_yaw + DEFAULT_YAW_HALF_RANGE / 0.75, neutral_pitch, 2.0)
+    assert cursor.position()[0] == pytest.approx(W - 1, abs=1.0)
+    sim.hold(neutral_yaw, neutral_pitch + DEFAULT_PITCH_HALF_RANGE / 0.75, 2.0)
     assert cursor.position()[1] == pytest.approx(0.0, abs=1.0)
 
 
@@ -224,7 +229,7 @@ def test_simple_calibration_sets_neutral_and_default_range_around_center_and_sav
         pitch_max=0.35,  # up span 0.30
     )
     ctrl, cursor, sim = make(
-        Config(calibration=asymmetric),
+        Config(gain_x=1.0, gain_y=1.0, calibration=asymmetric),
         has_saved=True,
         saved=saved,
         events=events,
@@ -357,7 +362,7 @@ def test_face_return_and_large_pose_jumps_never_auto_recenter(make, auto_recente
 
 # --- mapping
 def test_synthetic_sequence_is_mapped_through_calibration(make):
-    ctrl, cursor, sim = calibrated(make)
+    ctrl, cursor, sim = calibrated(make, Config(gain_x=1.0, gain_y=1.0))
     yc, pc = TARGETS["center"]
     r = sim.hold(yc, pc, 1.5)
     assert r.target == pytest.approx((CX, CY), abs=1.0)
@@ -393,7 +398,10 @@ def test_gain_and_curve_from_config_are_used(make):
 
 
 def test_smoothing_lags_then_settles(make):
-    ctrl, cursor, sim = calibrated(make, Config(one_euro=OneEuroConfig(min_cutoff=1.0, beta=0.0)))
+    ctrl, cursor, sim = calibrated(
+        make,
+        Config(gain_x=1.0, gain_y=1.0, one_euro=OneEuroConfig(min_cutoff=1.0, beta=0.0)),
+    )
     sim.hold(*TARGETS["center"], 1.0)
     first = sim.hold(*TARGETS["right"], DT)  # one frame after a jump
     assert cursor.position()[0] < W - 1 - 50  # not there yet
@@ -495,7 +503,7 @@ def test_after_resume_head_motion_moves_relative_to_the_resume_point(make):
 
 
 def test_offset_fades_so_the_screen_edges_are_reachable_again(make):
-    ctrl, cursor, sim = calibrated(make)
+    ctrl, cursor, sim = calibrated(make, Config(gain_x=1.0, gain_y=1.0))
     sim.hold(*TARGETS["center"], 1.0)
     ctrl.request_pause()
     sim.hold(*TARGETS["center"], 0.1)

@@ -24,7 +24,10 @@ CAL = Calibration(
 def test_missing_file_gives_defaults(tmp_path):
     cfg = load_config(tmp_path / "nope.json")
     assert cfg == Config()
-    assert cfg.gain_x == cfg.gain_y == cfg.curve == 1.0
+    assert cfg.gain_x == cfg.gain_y == 0.75
+    assert cfg.curve == 1.0
+    assert cfg.one_euro.min_cutoff == 0.4
+    assert cfg.one_euro.beta == 3.0
     assert cfg.camera_index == 0
 
 
@@ -139,7 +142,7 @@ def test_partial_config_fills_defaults():
 
 
 def test_overrides_win_and_are_validated():
-    base = Config(gain_x=1.0, curve=1.0)
+    base = Config(gain_x=1.0, gain_y=1.0, curve=1.0)
     out = Overrides(gain_x=2.0, min_cutoff=0.5, camera_index=1).apply(base)
     assert out.gain_x == 2.0 and out.gain_y == 1.0
     assert out.one_euro.min_cutoff == 0.5 and out.one_euro.beta == base.one_euro.beta
@@ -205,11 +208,11 @@ def test_invalid_hotkey_config_never_crashes_and_records_warnings():
 def test_magnet_section_defaults_round_trip_and_override(tmp_path):
     cfg = config_from_dict({})
     assert cfg.magnet.enabled is True
-    assert cfg.magnet.radius_px == 60
-    assert cfg.magnet.release_factor == 1.5
-    assert cfg.magnet.poll_ms == 150
+    assert cfg.magnet.radius_px == 16
+    assert cfg.magnet.release_factor == 1.25
+    assert cfg.magnet.poll_ms == 100
     assert cfg.magnet.require_slow is True
-    assert cfg.magnet.max_speed_px_per_s == 150
+    assert cfg.magnet.max_speed_px_per_s == 60
     assert cfg.hotkeys.magnet_toggle == "⌃⌥⌘M"
 
     custom = config_from_dict(

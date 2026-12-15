@@ -26,18 +26,19 @@ SCREEN = ScreenRect(0.0, 0.0, 1000.0, 800.0)
 # Neutral head pose maps to this point on the controller test screen (1000x600).
 CTRL_CENTER = ((CTRL_SCREEN.width - 1) / 2, (CTRL_SCREEN.height - 1) / 2)
 
-# Button whose rectangle sits just to the right of CTRL_CENTER (distance about 20px).
-NEAR_BUTTON = TargetElement(520.0, 280.0, 40.0, 24.0, role="AXButton", key="near")
+# Button whose rectangle sits just to the right of CTRL_CENTER (distance about 10.5px,
+# inside the default 16px acquire radius).
+NEAR_BUTTON = TargetElement(510.0, 280.0, 40.0, 24.0, role="AXButton", key="near")
 
 
 def _settings(**overrides) -> MagnetSettings:
     base = {
         "enabled": True,
-        "radius_px": 60.0,
-        "release_factor": 1.5,
-        "poll_ms": 150.0,
+        "radius_px": 16.0,
+        "release_factor": 1.25,
+        "poll_ms": 100.0,
         "require_slow": True,
-        "max_speed_px_per_s": 150.0,
+        "max_speed_px_per_s": 60.0,
     }
     base.update(overrides)
     return MagnetSettings(**base)
@@ -240,17 +241,18 @@ def test_snap_point_clamps_into_the_element_and_the_screen():
 def test_snaps_to_center_when_the_raw_point_is_within_radius():
     button = TargetElement(200, 200, 40, 20, role="AXButton", key="btn")
     snap = _snapper(FixedProvider([button]))
-    # Bottom of the rect is y=220. A point 50px below is inside the radius; 61px is not.
-    snap.apply((220, 270), SCREEN, 0.0)
-    caught = snap.apply((220, 271), SCREEN, 0.2)
+    # Bottom of the rect is y=220. A point 15px below is inside the default 16px radius;
+    # 17px below is not.
+    snap.apply((220, 235), SCREEN, 0.0)
+    caught = snap.apply((220, 236), SCREEN, 0.2)
     assert caught == button.snap_point(SCREEN)
     assert snap.locked_target is not None
     assert "snapped" in snap.status_label()
 
     outside = _snapper(FixedProvider([button]))
-    outside.apply((220, 281), SCREEN, 0.0)
-    missed = outside.apply((220, 282), SCREEN, 0.2)
-    assert missed == (220, 282)
+    outside.apply((220, 237), SCREEN, 0.0)
+    missed = outside.apply((220, 238), SCREEN, 0.2)
+    assert missed == (220, 238)
     assert outside.locked_target is None
 
 
@@ -263,13 +265,14 @@ def test_hysteresis_holds_past_the_acquire_radius_until_release_or_disappearance
         SCREEN
     )
 
-    # 80px outside the rect: past radius 60, still inside release 90. A fast jump stays locked.
-    held = snap.apply((220, 300), SCREEN, 0.21)
+    # 19px outside the rect: past acquire radius 16, still inside release 20. A fast jump stays
+    # locked.
+    held = snap.apply((220, 239), SCREEN, 0.21)
     assert held == button.snap_point(SCREEN)
     assert snap.locked_target is not None
 
-    released = snap.apply((220, 311), SCREEN, 0.5)  # 91px outside the rect
-    assert released == (220.0, 311.0)
+    released = snap.apply((220, 241), SCREEN, 0.5)  # 21px outside the rect
+    assert released == (220.0, 241.0)
     assert snap.locked_target is None
 
     # Once locked, a cached poll keeps the lock; the next poll that misses the element drops it.
@@ -297,18 +300,18 @@ def test_new_snap_requires_a_slow_sample_and_ignores_a_fast_pass():
     assert first == button.center
     assert snap.locked_target is None
 
-    # 150px in 1s is the limit and still acquires. 151px does not.
+    # 60px/s is the default limit and still acquires. 61px/s does not.
     slow = _snapper(FixedProvider([button]))
-    slow.apply((220, 420), SCREEN, 0.0)
-    caught = slow.apply((220, 270), SCREEN, 1.0)  # 150 px/s, 50px from the rect
+    slow.apply((220, 175), SCREEN, 0.0)
+    caught = slow.apply((220, 235), SCREEN, 1.0)  # 60 px/s, 15px from the rect
     assert slow.locked_target is not None
     assert caught == button.snap_point(SCREEN)
 
     fast_edge = _snapper(FixedProvider([button]))
-    fast_edge.apply((220, 421), SCREEN, 0.0)
-    missed = fast_edge.apply((220, 270), SCREEN, 1.0)  # 151 px/s
+    fast_edge.apply((220, 174), SCREEN, 0.0)
+    missed = fast_edge.apply((220, 235), SCREEN, 1.0)  # 61 px/s
     assert fast_edge.locked_target is None
-    assert missed == (220, 270)
+    assert missed == (220, 235)
 
     # A fast sweep onto the control does not stick.
     sweeping = _snapper(FixedProvider([button]))
@@ -320,7 +323,7 @@ def test_new_snap_requires_a_slow_sample_and_ignores_a_fast_pass():
     assert settled == button.snap_point(SCREEN)
 
     # An existing lock survives a fast move that stays inside the release radius.
-    held = sweeping.apply((220, 300), SCREEN, 0.52)
+    held = sweeping.apply((220, 239), SCREEN, 0.52)
     assert held == button.snap_point(SCREEN)
 
 
@@ -333,13 +336,13 @@ def test_require_slow_false_snaps_on_the_first_sample():
 def test_poll_interval_reuses_cached_candidates():
     button = TargetElement(200, 200, 40, 20, role="AXButton", key="btn")
     provider = FixedProvider([button])
-    snap = _snapper(provider, poll_ms=150)
+    snap = _snapper(provider, poll_ms=100)
     snap.apply(button.center, SCREEN, 0.0)
     snap.apply((221, 210), SCREEN, 0.05)
-    snap.apply((222, 210), SCREEN, 0.149)
+    snap.apply((222, 210), SCREEN, 0.099)
     assert provider.calls == 1
     assert snap.locked_target is not None
-    snap.apply((223, 210), SCREEN, 0.150)
+    snap.apply((223, 210), SCREEN, 0.100)
     assert provider.calls == 2
 
 
@@ -350,7 +353,7 @@ def test_failed_query_keeps_the_last_candidates_and_does_not_raise():
     snap.apply(button.center, SCREEN, 0.0)
     caught = snap.apply(button.center, SCREEN, 0.2)
     assert caught == button.snap_point(SCREEN)
-    still = snap.apply((220, 250), SCREEN, 0.4)
+    still = snap.apply((220, 239), SCREEN, 0.4)
     assert still == button.snap_point(SCREEN)
     assert snap.locked_target is not None
 

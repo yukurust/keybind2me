@@ -47,8 +47,8 @@ CONFIG_PATH = Path.home() / ".config" / "headmouse" / "config.json"
 
 # Defaults for the One Euro filter. The filter runs on normalized screen coordinates
 # (1.0 = one full screen width/height), so beta is "extra Hz per screen-width/second".
-DEFAULT_MIN_CUTOFF = 1.0
-DEFAULT_BETA = 6.0
+DEFAULT_MIN_CUTOFF = 0.4
+DEFAULT_BETA = 3.0
 
 
 class ConfigError(ValueError):
@@ -95,8 +95,8 @@ class HotkeyConfig:
 @dataclass(frozen=True)
 class Config:
     camera_index: int = 0
-    gain_x: float = 1.0
-    gain_y: float = 1.0
+    gain_x: float = 0.75
+    gain_y: float = 0.75
     curve: float = 1.0
     one_euro: OneEuroConfig = field(default_factory=OneEuroConfig)
     calibration: Calibration = field(default_factory=Calibration)

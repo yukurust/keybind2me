@@ -70,9 +70,10 @@ def test_loop_end_to_end_with_synthetic_frames_and_clean_shutdown():
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline and not (ctrl.state == State.RUNNING and cursor.moves):
         time.sleep(0.02)
-    time.sleep(0.5)  # let the smoothing settle on the right edge
+    time.sleep(0.5)  # let the smoothing settle at the mapped position
     assert ctrl.state == State.RUNNING
-    assert cursor.position()[0] == pytest.approx(SCREEN.width - 1, abs=3)
+    expected_x = (SCREEN.width - 1) * (0.5 + 0.5 * Config().gain_x)
+    assert cursor.position()[0] == pytest.approx(expected_x, abs=3)
     loop.stop()
     assert not loop.alive
     assert FakeCamera.instances[0].index == 3

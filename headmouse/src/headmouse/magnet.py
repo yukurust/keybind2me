@@ -2,7 +2,7 @@
 
 Design notes:
 * Purely adjusts the target cursor coordinates; never synthesizes clicks, drags or scrolls.
-* AX hit-testing runs at most every ``poll_ms`` (default 150 ms) on a background daemon thread
+* AX hit-testing runs at most every ``poll_ms`` (default 100 ms) on a background daemon thread
   so the 30 fps tracking loop never blocks on slow apps.
 * If Accessibility permission is missing (``AXIsProcessTrusted() is False``), snapping disables
   itself cleanly and reports a warning for the log and menu bar.
@@ -22,10 +22,10 @@ from .mapping import clamp
 
 log = logging.getLogger(__name__)
 
-DEFAULT_MAGNET_RADIUS_PX = 60.0
-DEFAULT_MAGNET_RELEASE_FACTOR = 1.5
-DEFAULT_MAGNET_POLL_MS = 150.0
-DEFAULT_MAGNET_MAX_SPEED_PX_PER_S = 150.0
+DEFAULT_MAGNET_RADIUS_PX = 16.0
+DEFAULT_MAGNET_RELEASE_FACTOR = 1.25
+DEFAULT_MAGNET_POLL_MS = 100.0
+DEFAULT_MAGNET_MAX_SPEED_PX_PER_S = 60.0
 
 MIN_ELEMENT_WIDTH = 8.0
 MIN_ELEMENT_HEIGHT = 8.0

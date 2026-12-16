@@ -108,26 +108,28 @@ public struct MatrixDimensions: Codable, Hashable, Sendable {
 
 public enum LayoutPresetID: String, Codable, CaseIterable, Sendable {
     case magicKeyboardJIS = "magic_keyboard_jis"
-    case cornixLP42 = "cornix_lp_42"
+    /// Internal case name is kept for source compatibility; the physical
+    /// layout has 48 keys (4 rows x 6 columns per half).
+    case cornixLP42 = "cornix_lp_48"
 
     public var displayName: String {
         switch self {
         case .magicKeyboardJIS: return "Magic Keyboard (JIS)"
-        case .cornixLP42: return "Cornix LP (42)"
+        case .cornixLP42: return "Cornix LP (48)"
         }
     }
 
     public var detailName: String {
         switch self {
         case .magicKeyboardJIS: return "MacBook 内蔵 Magic Keyboard (JIS)"
-        case .cornixLP42: return "Cornix LP (左右分割・42キー)"
+        case .cornixLP42: return "Cornix LP (左右分割・48キー)"
         }
     }
 
     public var defaultLayerCount: Int {
         switch self {
         case .magicKeyboardJIS: return 1
-        case .cornixLP42: return 3
+        case .cornixLP42: return 10
         }
     }
 }
@@ -138,7 +140,7 @@ public struct KeyLayoutPreset: Codable, Equatable, Sendable {
     public let name: String
     public let description: String
     /// Optional explicit switch-matrix size. Cornix LP uses the Vial 8x7 matrix,
-    /// where column 6 is unused by this 42-key physical layout.
+    /// where column 6 is reserved for the rotary encoders (not physical keys).
     public let matrix: MatrixDimensions?
     public let keys: [KeyDefinition]
     public let layers: [PresetLayer]?

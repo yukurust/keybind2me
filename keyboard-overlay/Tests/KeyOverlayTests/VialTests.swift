@@ -213,43 +213,50 @@ final class VialTests: XCTestCase {
         let cornix = try LayoutPresetStore.loadBundled(.cornixLP42)
         let keymap = try XCTUnwrap(VialKeymap.fromPreset(cornix))
         let resolver = VialLayerResolver(keymap: keymap)
-        let mo1 = MatrixPosition(row: 3, col: 3) // LT0 MO(1)
-        let mo2 = MatrixPosition(row: 7, col: 5) // RT0 MO(2)
+        let lt1 = MatrixPosition(row: 7, col: 5) // RT0 LT(1, KC_SPC)
+        let lt2 = MatrixPosition(row: 7, col: 3) // RT2 LT(2, KC_ENT)
         XCTAssertEqual(resolver.activeLayer(heldPositions: []), 0)
-        XCTAssertEqual(resolver.activeLayer(heldPositions: [mo1]), 1)
-        XCTAssertEqual(resolver.activeLayer(heldPositions: [mo2]), 2)
-        XCTAssertEqual(resolver.activeLayer(heldPositions: [mo1, mo2]), 2)
-        let sources1 = resolver.layerHoldSourcePositions(heldPositions: [mo1], activeLayer: 1)
-        XCTAssertEqual(sources1, [mo1])
-        let sources2 = resolver.layerHoldSourcePositions(heldPositions: [mo1, mo2], activeLayer: 2)
-        XCTAssertEqual(sources2, [mo1, mo2])
-        // A regular key held alongside MO(1) is not a layer source.
+        XCTAssertEqual(resolver.activeLayer(heldPositions: [lt1]), 1)
+        XCTAssertEqual(resolver.activeLayer(heldPositions: [lt2]), 2)
+        XCTAssertEqual(resolver.activeLayer(heldPositions: [lt1, lt2]), 2)
+        // The real keymap stores KC_NO on the activated layer at the LT key cell,
+        // so the hold source is still recovered from the lower layer.
+        let sources1 = resolver.layerHoldSourcePositions(heldPositions: [lt1], activeLayer: 1)
+        XCTAssertEqual(sources1, [lt1])
+        let sources2 = resolver.layerHoldSourcePositions(heldPositions: [lt1, lt2], activeLayer: 2)
+        XCTAssertEqual(sources2, [lt1, lt2])
+        // A regular key held alongside LT(1) is not a layer source.
         let regular = MatrixPosition(row: 0, col: 1) // L01 Q
-        XCTAssertEqual(resolver.layerHoldSourcePositions(heldPositions: [mo1, regular], activeLayer: 1), [mo1])
+        XCTAssertEqual(resolver.layerHoldSourcePositions(heldPositions: [lt1, regular], activeLayer: 1), [lt1])
 
-        // Layer 1 values resolve through KC_TRNS to base; shifted chars follow JIS.
         func presentation(keyID: String, layer: Int, shifted: Bool = false) throws -> QMKKeyPresentation {
             let key = try XCTUnwrap(cornix.key(id: keyID))
             return resolver.qmkPresentation(for: key, activeLayer: layer, shifted: shifted)
         }
-        XCTAssertEqual(try presentation(keyID: "L00", layer: 1).mainLabel, "Tab") // TRNS -> KC_TAB
-        XCTAssertEqual(try presentation(keyID: "L01", layer: 1).mainLabel, "1")
-        XCTAssertEqual(try presentation(keyID: "L01", layer: 1, shifted: true).mainLabel, "!")
-        XCTAssertEqual(try presentation(keyID: "R00", layer: 1).mainLabel, "6")
-        XCTAssertEqual(try presentation(keyID: "R00", layer: 1, shifted: true).mainLabel, "&")
-        XCTAssertEqual(try presentation(keyID: "R12", layer: 1).mainLabel, "]")
-        XCTAssertEqual(try presentation(keyID: "R12", layer: 1, shifted: true).mainLabel, "}")
-        XCTAssertEqual(try presentation(keyID: "R13", layer: 1).mainLabel, "\\")
-        XCTAssertEqual(try presentation(keyID: "R13", layer: 1, shifted: true).mainLabel, "_")
-        XCTAssertEqual(try presentation(keyID: "LT0", layer: 1).mainLabel, "MO")
-        XCTAssertEqual(try presentation(keyID: "LT0", layer: 1).sublabel, "L1")
-        XCTAssertEqual(try presentation(keyID: "R10", layer: 1, shifted: true).mainLabel, "+")
-        XCTAssertEqual(try presentation(keyID: "R11", layer: 1, shifted: true).mainLabel, "*")
-        XCTAssertEqual(try presentation(keyID: "L13", layer: 1, shifted: true).mainLabel, "~")
-        XCTAssertEqual(try presentation(keyID: "L14", layer: 1, shifted: true).mainLabel, "`")
-        XCTAssertEqual(try presentation(keyID: "L15", layer: 1, shifted: true).mainLabel, "{")
-        XCTAssertEqual(try presentation(keyID: "L12", layer: 2).mainLabel, "Home")
-        XCTAssertEqual(try presentation(keyID: "R13", layer: 2).mainLabel, "→")
+        // Base layer.
+        XCTAssertEqual(try presentation(keyID: "L00", layer: 0).mainLabel, "Esc")
+        XCTAssertEqual(try presentation(keyID: "L01", layer: 0).mainLabel, "Q")
+        XCTAssertEqual(try presentation(keyID: "L30", layer: 0).mainLabel, "⌃")
+        XCTAssertEqual(try presentation(keyID: "L31", layer: 0).mainLabel, "⌘")
+        XCTAssertEqual(try presentation(keyID: "L32", layer: 0).mainLabel, "⌥")
+        XCTAssertEqual(try presentation(keyID: "R70", layer: 0).mainLabel, "→")
+        XCTAssertEqual(try presentation(keyID: "R71", layer: 0).mainLabel, "↓")
+        XCTAssertEqual(try presentation(keyID: "R72", layer: 0).mainLabel, "←")
+        XCTAssertEqual(try presentation(keyID: "RT0", layer: 0).mainLabel, "Space")
+        XCTAssertEqual(try presentation(keyID: "RT0", layer: 0).sublabel, "L1")
+        XCTAssertEqual(try presentation(keyID: "RT2", layer: 0).mainLabel, "Return")
+        XCTAssertEqual(try presentation(keyID: "RT2", layer: 0).sublabel, "L2")
+        // Layer 1 (arrows), reached by holding LT(1, KC_SPC).
+        XCTAssertEqual(try presentation(keyID: "R10", layer: 1).mainLabel, "←")
+        XCTAssertEqual(try presentation(keyID: "R11", layer: 1).mainLabel, "↓")
+        XCTAssertEqual(try presentation(keyID: "R12", layer: 1).mainLabel, "↑")
+        XCTAssertEqual(try presentation(keyID: "R13", layer: 1).mainLabel, "→")
+        XCTAssertTrue(try presentation(keyID: "L00", layer: 1).isDisabled) // KC_NO
+        // Layer 2 (symbols), reached by holding LT(2, KC_ENT).
+        XCTAssertEqual(try presentation(keyID: "L01", layer: 2).mainLabel, "!")
+        XCTAssertEqual(try presentation(keyID: "R02", layer: 2).mainLabel, "7")
+        XCTAssertEqual(try presentation(keyID: "R10", layer: 2).mainLabel, "@")
+        XCTAssertEqual(try presentation(keyID: "R10", layer: 2, shifted: true).mainLabel, "`")
     }
 
     func testActiveLayerIteratesThroughNestedLayerKeys() throws {
@@ -370,5 +377,70 @@ final class VialTests: XCTestCase {
         XCTAssertEqual(matrices[0][1][1], "KC_1")
         XCTAssertEqual(matrices[1][0][0], "KC_TRNS")
         XCTAssertNil(VialProtocol.decodeKeymap(layers: 2, rows: 2, cols: 2, data: Array(buffer.prefix(4))))
+    }
+
+    func testVialUnlockStatusRequestDecodingAndResponseMatching() {
+        let request = VialProtocol.vialUnlockStatusRequest()
+        XCTAssertEqual(request.count, 32)
+        XCTAssertEqual(Array(request.prefix(2)), [0xFE, 0x05])
+
+        let unlockedBytes: [UInt8] = [0x01, 0x00, 0x01, 0x01, 0x01, 0x02]
+            + [UInt8](repeating: 0xFF, count: 26)
+        let unlocked = VialProtocol.decodeUnlockStatus(report: unlockedBytes)
+        XCTAssertEqual(unlocked?.unlocked, true)
+        XCTAssertEqual(unlocked?.inProgress, false)
+        XCTAssertEqual(unlocked?.combo, [
+            MatrixPosition(row: 1, col: 1),
+            MatrixPosition(row: 1, col: 2)
+        ])
+        XCTAssertEqual(unlocked?.comboText, "A + S")
+
+        let lockedBytes: [UInt8] = [0x00, 0x00, 0x01, 0x01, 0x01, 0x02]
+            + [UInt8](repeating: 0xFF, count: 26)
+        let locked = VialProtocol.decodeUnlockStatus(report: lockedBytes)
+        XCTAssertEqual(locked?.unlocked, false)
+        XCTAssertEqual(locked?.comboText, "A + S")
+
+        let customCombo = VialProtocol.decodeUnlockStatus(
+            report: [0x00, 0x01, 0x02, 0x03, 0x01, 0x04, 0xFF, 0xFF]
+        )
+        XCTAssertEqual(customCombo?.unlocked, false)
+        XCTAssertEqual(customCombo?.inProgress, true)
+        XCTAssertEqual(customCombo?.comboText, "row 2 col 3 + row 1 col 4")
+        XCTAssertNil(VialProtocol.decodeUnlockStatus(report: [0x02, 0x03]))
+        XCTAssertNil(VialProtocol.decodeUnlockStatus(report: [0x00]))
+
+        // Matching requires the expected header/value id/offset/length.
+        XCTAssertTrue(VialProtocol.matchesResponse(unlockedBytes, expectation: .unlockStatus))
+        XCTAssertFalse(VialProtocol.matchesResponse(unlockedBytes, expectation: .layerCount))
+        let layerCountResponse: [UInt8] = [0x11, 0x0A] + [UInt8](repeating: 0, count: 30)
+        XCTAssertTrue(VialProtocol.matchesResponse(layerCountResponse, expectation: .layerCount))
+        XCTAssertFalse(VialProtocol.matchesResponse(unlockedBytes, expectation: .layerCount))
+
+        let chunk: [UInt8] = [0x12, 0x01, 0x02, 0x04, 0x00, 0x04, 0x52, 0x21]
+            + [UInt8](repeating: 0, count: 24)
+        XCTAssertTrue(VialProtocol.matchesResponse(chunk, expectation: .keymapChunk(offset: 0x0102)))
+        XCTAssertFalse(VialProtocol.matchesResponse(chunk, expectation: .keymapChunk(offset: 0x0103)))
+        let truncatedChunk: [UInt8] = [0x12, 0x00, 0x00, 0x1C, 0x00, 0x04, 0x52, 0x21]
+        XCTAssertFalse(VialProtocol.matchesResponse(truncatedChunk, expectation: .keymapChunk(offset: 0)))
+
+        let matrixReport: [UInt8] = [0x02, 0x03] + [UInt8](repeating: 0, count: 8)
+        XCTAssertTrue(VialProtocol.matchesResponse(matrixReport, expectation: .matrix(rows: 8, cols: 7)))
+        XCTAssertFalse(VialProtocol.matchesResponse(matrixReport, expectation: .matrix(rows: 9, cols: 7)))
+        XCTAssertFalse(VialProtocol.matchesResponse(unlockedBytes, expectation: .matrix(rows: 8, cols: 7)))
+
+        XCTAssertEqual(
+            VialProtocol.decodeKeymapChunk(report: chunk, requestedSize: 4, expectedOffset: 0x0102),
+            [0x00, 0x04, 0x52, 0x21]
+        )
+        XCTAssertNil(
+            VialProtocol.decodeKeymapChunk(report: chunk, requestedSize: 4, expectedOffset: 0x0100)
+        )
+
+        // Non-matrix reports must never be interpreted as pressed cells, even if
+        // they are long enough to cover the matrix bitfields.
+        XCTAssertTrue(VialProtocol.decodeMatrixState(report: unlockedBytes, rows: 8, cols: 7).isEmpty)
+        XCTAssertTrue(VialProtocol.decodeMatrixState(report: layerCountResponse, rows: 8, cols: 7).isEmpty)
+        XCTAssertTrue(VialProtocol.decodeMatrixState(report: truncatedChunk, rows: 8, cols: 7).isEmpty)
     }
 }

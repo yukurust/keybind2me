@@ -3,13 +3,15 @@ import Foundation
 public enum LayoutSelection: String, Codable, CaseIterable, Sendable {
     case automatic
     case magicKeyboardJIS = "magic_keyboard_jis"
+    /// Raw value kept as `cornix_lp_42` so an already-saved manual selection in
+    /// UserDefaults continues to resolve after the layout was corrected to 48 keys.
     case cornixLP42 = "cornix_lp_42"
 
     public var displayName: String {
         switch self {
         case .automatic: return "自動判定"
         case .magicKeyboardJIS: return "Magic Keyboard (JIS)"
-        case .cornixLP42: return "Cornix LP (42)"
+        case .cornixLP42: return "Cornix LP (48)"
         }
     }
 

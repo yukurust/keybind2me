@@ -43,6 +43,7 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var karabinerProfileName: String?
     @Published public private(set) var vialSourceText: String = "内蔵プリセット"
     @Published public private(set) var rawHIDStatusText: String = "Raw HID 未監視"
+    @Published public private(set) var rawHIDDiagnosticsText: String = "Vial 診断: 未接続"
     @Published public private(set) var rawHIDConnected: Bool = false
     @Published public private(set) var hidMonitorStatusText: String = "入力監視 未開始"
     @Published public private(set) var activeDeviceName: String?
@@ -196,7 +197,7 @@ public final class AppModel: ObservableObject {
                 fallback[id] = KeyLayoutPreset(
                     schemaVersion: 1,
                     presetId: id,
-                    name: id == .magicKeyboardJIS ? "Magic Keyboard (JIS)" : "Cornix LP (42)",
+                    name: id == .magicKeyboardJIS ? "Magic Keyboard (JIS)" : "Cornix LP (48)",
                     description: "プリセットの読み込みに失敗しました: \(error.localizedDescription)",
                     keys: []
                 )
@@ -209,6 +210,13 @@ public final class AppModel: ObservableObject {
         // Fade callbacks
         fadeController.onChange = { [weak self] _ in
             guard let self else { return }
+            if self.fadeController.isOverlayVisible,
+               self.cornixHIDMonitoringEnabled,
+               !self.rawHIDConnected {
+                // Overlay display is a good moment to retry a previously
+                // exclusive Raw HID open (for example after Headmouse exits).
+                self.rawHIDService.retryConnectionNow()
+            }
             self.updateRawHIDPolling()
             self.refreshPresentation()
         }
@@ -238,6 +246,9 @@ public final class AppModel: ObservableObject {
         rawHIDService.onKeymapFetched = { [weak self] keymap in
             self?.applyFetchedVialKeymap(keymap)
         }
+        rawHIDService.onDiagnosticsChange = { [weak self] text in
+            self?.rawHIDDiagnosticsText = text
+        }
 
         refreshPermissions()
 
@@ -255,6 +266,7 @@ public final class AppModel: ObservableObject {
         cornixLayerState.selectManualLayer(clamped)
 
         rawHIDStatusText = cornixHIDMonitoringEnabled ? "Raw HID 待機中" : "Raw HID 監視OFF（手動レイヤーモード）"
+        rawHIDDiagnosticsText = rawHIDService.diagnosticsText
         refreshPresentation()
     }
 
@@ -658,6 +670,7 @@ public final class AppModel: ObservableObject {
                 switchActiveLayout(to: .magicKeyboardJIS, preserveHeldInput: true)
             }
         }
+        rawHIDDiagnosticsText = rawHIDService.diagnosticsText
         updateRawHIDPolling()
         refreshPresentation()
     }
@@ -741,6 +754,7 @@ public final class AppModel: ObservableObject {
     private func applyFetchedVialKeymap(_ keymap: VialKeymap) {
         vialKeymaps[.cornixLP42] = keymap
         vialSourceText = "Raw HID（Vial 実機から取得）"
+        rawHIDDiagnosticsText = rawHIDService.diagnosticsText
         updateCornixKeymapState()
         refreshPresentation()
     }
@@ -772,6 +786,24 @@ public final class AppModel: ObservableObject {
             && fadeController.shouldPollRawHID
             && !positionAdjustmentEnabled
         rawHIDService.setPollingActive(shouldPoll)
+    }
+
+    /// Menu action: retry opening Raw HID (after exclusive access ends) or
+    /// re-check Vial lock/refetch the keymap when already connected.
+    public func retryRawHIDConnection() {
+        refreshPermissions()
+        guard !isPreviewMode else {
+            refreshPresentation()
+            return
+        }
+        if !cornixHIDMonitoringEnabled {
+            cornixHIDMonitoringEnabled = true
+            return
+        }
+        rawHIDService.retryConnectionNow(force: true)
+        rawHIDDiagnosticsText = rawHIDService.diagnosticsText
+        updateRawHIDPolling()
+        refreshPresentation()
     }
 
     // MARK: - Layout switching
@@ -923,7 +955,14 @@ public final class AppModel: ObservableObject {
             }
 
             for key in preset.keys {
-                let rawCode = resolver.keycode(for: key, layer: status.index)
+                var rawCode = resolver.keycode(for: key, layer: status.index)
+                if let matrix = key.matrix,
+                   rawHoldSources.contains(matrix),
+                   let holdCode = resolver.holdSourceKeycode(at: matrix, activeLayer: status.index) {
+                    // Keep the held LT/MO key's tap label and layer badge visible
+                    // even when the active layer stores KC_NO at that cell.
+                    rawCode = holdCode
+                }
                 let qmk = QMKKeycodeInterpreter.presentation(for: rawCode, shifted: shiftHeld)
                 let isPressed = pressedIDs.contains(key.id)
                 let isRawHoldSource = key.matrix.map { rawHoldSources.contains($0) } ?? false
@@ -1178,9 +1217,9 @@ public final class AppModel: ObservableObject {
         } else {
             heldStandardUsages = [0xE1, 0x1F, 0x1E] // left_shift, 2, 1
             standardUsageCounts = [0xE1: 1, 0x1F: 1, 0x1E: 1]
-            let targetLayer = min(1, max(0, layerCount - 1))
+            let targetLayer = 0
             selectManualLayer(targetLayer)
-            previewPressedKeyIDs = ["L01", "L02", "LT0"]
+            previewPressedKeyIDs = ["L01", "L03", "L30", "LT1", "R70", "RT2"]
             cornixLayerState.setMonitoringEnabled(false)
         }
         fadeController.forcePreviewVisible(true)

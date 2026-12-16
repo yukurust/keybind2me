@@ -1,0 +1,280 @@
+import XCTest
+@testable import KeyOverlayCore
+
+/// End-to-end AppModel tests that drive the same input callbacks the real HID
+/// managers invoke, without touching real hardware, TCC, or the user's settings.
+@MainActor
+final class AppModelTests: XCTestCase {
+    private func makeModel(
+        defaults: UserDefaults,
+        monitor: NoopKeyboardMonitor,
+        scheduler: ManualFadeScheduler,
+        transport: MockRawHIDTransport = MockRawHIDTransport()
+    ) -> AppModel {
+        AppModel(
+            defaults: defaults,
+            permission: StaticInputMonitoringPermission(status: .granted),
+            keyboardMonitor: monitor,
+            rawHIDTransport: transport,
+            fadeScheduler: scheduler,
+            karabinerFileURL: nil
+        )
+    }
+
+    private func keyEvent(usage: UInt32, isDown: Bool, device: HIDDeviceInfo = .builtInMagicKeyboard) -> KeyboardHIDEvent {
+        KeyboardHIDEvent(
+            device: device,
+            usagePage: 0x07,
+            usage: usage,
+            value: isDown ? 1 : 0,
+            isDown: isDown
+        )
+    }
+
+    // MARK: - Magic Keyboard pipeline
+
+    func testMagicKeyboardShiftLabelsFadeAndPositionAdjustment() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let scheduler = ManualFadeScheduler()
+        let model = makeModel(defaults: defaults, monitor: monitor, scheduler: scheduler)
+        defer { model.stop() }
+        model.layoutSelection = .magicKeyboardJIS
+        model.start()
+
+        XCTAssertFalse(model.isOverlayShown)
+        XCTAssertEqual(model.keyPresentation(for: "2")?.mainLabel, "2")
+
+        // Shift down fades the overlay in without stealing focus and switches labels.
+        monitor.onEvent?(keyEvent(usage: 0xE1, isDown: true))
+        XCTAssertTrue(model.isOverlayShown)
+        XCTAssertEqual(model.keyPresentation(for: "lshift")?.isPressed, true)
+        XCTAssertEqual(model.keyPresentation(for: "2")?.mainLabel, "\"")
+        XCTAssertEqual(model.keyPresentation(for: "1")?.mainLabel, "!")
+        XCTAssertEqual(model.keyPresentation(for: "at")?.mainLabel, "`")
+        XCTAssertEqual(model.keyPresentation(for: "lbracket")?.mainLabel, "{")
+        XCTAssertEqual(model.keyPresentation(for: "yen")?.mainLabel, "|")
+        XCTAssertEqual(scheduler.pendingCount, 0, "held key keeps the overlay visible")
+
+        monitor.onEvent?(keyEvent(usage: 0x1F, isDown: true))
+        monitor.onEvent?(keyEvent(usage: 0x1F, isDown: false))
+        XCTAssertEqual(scheduler.pendingCount, 0, "Shift is still held")
+
+        monitor.onEvent?(keyEvent(usage: 0xE1, isDown: false))
+        XCTAssertEqual(scheduler.pendingCount, 1)
+        XCTAssertEqual(scheduler.scheduledDelays.last ?? 0, 1.4, accuracy: 0.0001)
+        XCTAssertEqual(model.keyPresentation(for: "2")?.mainLabel, "2")
+        scheduler.fireAll()
+        XCTAssertFalse(model.isOverlayShown)
+
+        // Fade-out delay is configurable and persisted.
+        model.setFadeOutDelay(2.0)
+        XCTAssertEqual(model.fadeOutDelay, 2.0, accuracy: 0.0001)
+        XCTAssertEqual(defaults.double(forKey: SettingsKey.fadeOutDelay), 2.0, accuracy: 0.0001)
+
+        // Position adjustment forces visibility and resumes normal fading when locked.
+        model.positionAdjustmentEnabled = true
+        XCTAssertTrue(model.isOverlayShown)
+        XCTAssertEqual(scheduler.pendingCount, 0)
+        model.positionAdjustmentEnabled = false
+        XCTAssertEqual(scheduler.pendingCount, 1)
+        scheduler.fireAll()
+        XCTAssertFalse(model.isOverlayShown)
+    }
+
+    func testAutomaticLayoutSwitchesWithHIDDeviceAndManualSelectionOverrides() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let model = makeModel(defaults: defaults, monitor: monitor, scheduler: ManualFadeScheduler())
+        defer { model.stop() }
+        model.start()
+        XCTAssertEqual(model.layoutSelection, .automatic)
+        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: true, device: .cornixLP))
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        XCTAssertEqual(model.activeDeviceName, "Cornix LP")
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: false, device: .cornixLP))
+
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: true, device: .builtInMagicKeyboard))
+        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: false, device: .builtInMagicKeyboard))
+
+        // Manual selection wins over incoming device identity.
+        model.layoutSelection = .cornixLP42
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: true, device: .builtInMagicKeyboard))
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+    }
+
+    // MARK: - Karabiner integration
+
+    func testKarabinerHoldLayerVariableUpdatesWholeKeyboardAndReleases() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let model = makeModel(defaults: defaults, monitor: monitor, scheduler: ManualFadeScheduler())
+        defer { model.stop() }
+        let config = try KarabinerParser.parse(data: Data(Self.karabinerLayerFixture.utf8))
+        model.layoutSelection = .magicKeyboardJIS
+        model.applyKarabinerConfig(config)
+        model.start()
+
+        XCTAssertEqual(model.keyPresentation(for: "h")?.mainLabel, "H")
+        // The hold-layer key advertises its destination layer before it is pressed.
+        XCTAssertEqual(model.keyPresentation(for: "space")?.sublabel, "L2")
+
+        // Spacebar with to_if_alone + set_variable shows Space + L2 badge and activates layer 2.
+        monitor.onEvent?(keyEvent(usage: 0x2C, isDown: true))
+        XCTAssertEqual(model.layerStatus.index, 2)
+        XCTAssertEqual(model.layerStatus.source, .karabiner)
+        XCTAssertEqual(model.keyPresentation(for: "space")?.mainLabel, "Space")
+        XCTAssertEqual(model.keyPresentation(for: "space")?.sublabel, "L2")
+        XCTAssertEqual(model.keyPresentation(for: "space")?.isPressed, true)
+        XCTAssertEqual(model.keyPresentation(for: "space")?.isLayerActiveSource, true)
+        XCTAssertEqual(model.keyPresentation(for: "h")?.mainLabel, "←")
+
+        monitor.onEvent?(keyEvent(usage: 0x2C, isDown: false))
+        XCTAssertEqual(model.layerStatus.index, 0)
+        XCTAssertEqual(model.keyPresentation(for: "h")?.mainLabel, "H")
+        XCTAssertEqual(model.keyPresentation(for: "space")?.isPressed, false)
+    }
+
+    // MARK: - Cornix LP layer modes
+
+    func testCornixFallbackLayersManualLayersAndHIDMonitoringToggle() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        let model = makeModel(
+            defaults: defaults,
+            monitor: monitor,
+            scheduler: ManualFadeScheduler(),
+            transport: transport
+        )
+        defer { model.stop() }
+        model.layoutSelection = .cornixLP42
+        model.start()
+
+        // Raw HID monitoring starts by default, but the device is not connected yet.
+        XCTAssertTrue(transport.isMonitoring)
+        XCTAssertEqual(transport.startCount, 1)
+        XCTAssertFalse(model.rawHIDConnected)
+        XCTAssertEqual(model.layerStatus.source, .manual)
+
+        // Without Raw HID, F13–F19 act as hold-layer keys for layers 1–7.
+        monitor.onEvent?(keyEvent(usage: 0x68, isDown: true)) // F13 -> layer 1
+        XCTAssertEqual(model.layerStatus.index, 1)
+        XCTAssertEqual(model.layerStatus.source, .fnKeyFallback)
+        XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "1")
+        monitor.onEvent?(keyEvent(usage: 0x68, isDown: false))
+        XCTAssertEqual(model.layerStatus.index, 0)
+        XCTAssertEqual(model.layerStatus.source, .manual)
+
+        // Manual layer selection works independently of Raw HID.
+        model.selectManualLayer(2)
+        XCTAssertEqual(model.layerStatus.index, 2)
+        XCTAssertEqual(model.keyPresentation(for: "R10")?.mainLabel, "←")
+
+        // Turning Cornix HID monitoring OFF releases Raw HID handles immediately.
+        model.cornixHIDMonitoringEnabled = false
+        XCTAssertFalse(model.rawHIDConnected)
+        XCTAssertFalse(model.rawHIDService.isMonitoring)
+        XCTAssertFalse(model.rawHIDService.isPollingActive)
+        XCTAssertFalse(transport.isMonitoring)
+        XCTAssertEqual(transport.stopCount, 1)
+        XCTAssertTrue(model.rawHIDStatusText.contains("手動レイヤー"))
+
+        // Fallback keys are ignored while monitoring is OFF.
+        monitor.onEvent?(keyEvent(usage: 0x69, isDown: true)) // F14 -> would be layer 2
+        XCTAssertEqual(model.layerStatus.index, 2)
+        XCTAssertEqual(model.layerStatus.source, .manual)
+        monitor.onEvent?(keyEvent(usage: 0x69, isDown: false))
+
+        // Turning it back ON restarts the dedicated Raw HID transport.
+        model.cornixHIDMonitoringEnabled = true
+        XCTAssertEqual(transport.startCount, 2)
+        XCTAssertTrue(transport.isMonitoring)
+    }
+
+    // MARK: - Vial keymap loading
+
+    func testVialKeymapLoadPersistsAndRestoresBundledPreset() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let model = makeModel(defaults: defaults, monitor: monitor, scheduler: ManualFadeScheduler())
+        defer { model.stop() }
+        model.layoutSelection = .cornixLP42
+        model.start()
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KeyOverlayVialTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let vilURL = directory.appendingPathComponent("cornix.vil")
+        let contents = """
+        {
+          "layer_names": ["Base", "Fn"],
+          "layout": [
+            [["KC_Q", "KC_W"], ["KC_A", "KC_B"]],
+            [["KC_1", "KC_TRNS"], ["KC_TRNS", "KC_TRNS"]]
+          ]
+        }
+        """
+        try Data(contents.utf8).write(to: vilURL)
+
+        try model.loadVialKeymap(from: vilURL)
+        XCTAssertEqual(model.layerCount, 2)
+        XCTAssertTrue(model.vialSourceText.contains("cornix.vil"))
+        XCTAssertEqual(defaults.string(forKey: SettingsKey.vialKeymapPath), vilURL.path)
+
+        model.selectManualLayer(1)
+        XCTAssertEqual(model.layerStatus.index, 1)
+        XCTAssertEqual(model.keyPresentation(for: "L00")?.mainLabel, "1")
+        // KC_TRNS on layer 1 falls back to KC_W on layer 0.
+        XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "W")
+
+        model.restoreBundledVialKeymap()
+        XCTAssertEqual(model.layerCount, 3)
+        XCTAssertEqual(model.vialSourceText, "内蔵プリセット")
+        XCTAssertNil(defaults.string(forKey: SettingsKey.vialKeymapPath))
+    }
+
+    private static let karabinerLayerFixture = """
+    {
+      "profiles": [
+        {
+          "name": "Layer test",
+          "selected": true,
+          "complex_modifications": {
+            "rules": [
+              {
+                "description": "Hold layer",
+                "manipulators": [
+                  {
+                    "type": "basic",
+                    "from": { "key_code": "spacebar", "modifiers": { "optional": ["any"] } },
+                    "to": [ { "set_variable": { "name": "test_layer", "value": 2 } } ],
+                    "to_if_alone": [ { "key_code": "spacebar" } ],
+                    "to_after_key_up": [ { "set_variable": { "name": "test_layer", "value": 0 } } ]
+                  },
+                  {
+                    "type": "basic",
+                    "from": { "key_code": "h", "modifiers": { "optional": ["any"] } },
+                    "to": [ { "key_code": "left_arrow" } ],
+                    "conditions": [
+                      { "type": "variable_if", "name": "test_layer", "value": 2 }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+    """
+}

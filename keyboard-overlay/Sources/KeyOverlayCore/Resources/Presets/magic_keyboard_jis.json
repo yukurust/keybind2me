@@ -1,0 +1,1304 @@
+{
+  "schemaVersion": 1,
+  "presetId": "magic_keyboard_jis",
+  "name": "MacBook Magic Keyboard (JIS)",
+  "description": "MacBook 内蔵 Magic Keyboard の JIS（日本語）配列。14.5u x 6.0u。上段 Esc(1.5u)+F1-F12+Touch ID、逆L字 Return、逆T字矢印（↑↓は0.5uハーフ）を含む全81キー。",
+  "keys": [
+    {
+      "id": "esc",
+      "matrix": [
+        0,
+        0
+      ],
+      "x": 0.0,
+      "y": 0.0,
+      "w": 1.5,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "escape"
+    },
+    {
+      "id": "f1",
+      "matrix": [
+        0,
+        1
+      ],
+      "x": 1.5,
+      "y": 0.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "f1"
+    },
+    {
+      "id": "f2",
+      "matrix": [
+        0,
+        2
+      ],
+      "x": 2.5,
+      "y": 0.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "f2"
+    },
+    {
+      "id": "f3",
+      "matrix": [
+        0,
+        3
+      ],
+      "x": 3.5,
+      "y": 0.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "f3"
+    },
+    {
+      "id": "f4",
+      "matrix": [
+        0,
+        4
+      ],
+      "x": 4.5,
+      "y": 0.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "f4"
+    },
+    {
+      "id": "f5",
+      "matrix": [
+        0,
+        5
+      ],
+      "x": 5.5,
+      "y": 0.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "f5"
+    },
+    {
+      "id": "f6",
+      "matrix": [
+        0,
+        6
+      ],
+      "x": 6.5,
+      "y": 0.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "f6"
+    },
+    {
+      "id": "f7",
+      "matrix": [
+        0,
+        7
+      ],
+      "x": 7.5,
+      "y": 0.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "f7"
+    },
+    {
+      "id": "f8",
+      "matrix": [
+        0,
+        8
+      ],
+      "x": 8.5,
+      "y": 0.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "f8"
+    },
+    {
+      "id": "f9",
+      "matrix": [
+        0,
+        9
+      ],
+      "x": 9.5,
+      "y": 0.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "f9"
+    },
+    {
+      "id": "f10",
+      "matrix": [
+        0,
+        10
+      ],
+      "x": 10.5,
+      "y": 0.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "f10"
+    },
+    {
+      "id": "f11",
+      "matrix": [
+        0,
+        11
+      ],
+      "x": 11.5,
+      "y": 0.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "f11"
+    },
+    {
+      "id": "f12",
+      "matrix": [
+        0,
+        12
+      ],
+      "x": 12.5,
+      "y": 0.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "f12"
+    },
+    {
+      "id": "touch_id",
+      "matrix": [
+        0,
+        13
+      ],
+      "x": 13.5,
+      "y": 0.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "touch_id"
+    },
+    {
+      "id": "1",
+      "matrix": [
+        1,
+        0
+      ],
+      "x": 0.0,
+      "y": 1.0,
+      "w": 1.5,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "1"
+    },
+    {
+      "id": "2",
+      "matrix": [
+        1,
+        1
+      ],
+      "x": 1.5,
+      "y": 1.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "2"
+    },
+    {
+      "id": "3",
+      "matrix": [
+        1,
+        2
+      ],
+      "x": 2.5,
+      "y": 1.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "3"
+    },
+    {
+      "id": "4",
+      "matrix": [
+        1,
+        3
+      ],
+      "x": 3.5,
+      "y": 1.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "4"
+    },
+    {
+      "id": "5",
+      "matrix": [
+        1,
+        4
+      ],
+      "x": 4.5,
+      "y": 1.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "5"
+    },
+    {
+      "id": "6",
+      "matrix": [
+        1,
+        5
+      ],
+      "x": 5.5,
+      "y": 1.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "6"
+    },
+    {
+      "id": "7",
+      "matrix": [
+        1,
+        6
+      ],
+      "x": 6.5,
+      "y": 1.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "7"
+    },
+    {
+      "id": "8",
+      "matrix": [
+        1,
+        7
+      ],
+      "x": 7.5,
+      "y": 1.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "8"
+    },
+    {
+      "id": "9",
+      "matrix": [
+        1,
+        8
+      ],
+      "x": 8.5,
+      "y": 1.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "9"
+    },
+    {
+      "id": "0",
+      "matrix": [
+        1,
+        9
+      ],
+      "x": 9.5,
+      "y": 1.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "0"
+    },
+    {
+      "id": "minus",
+      "matrix": [
+        1,
+        10
+      ],
+      "x": 10.5,
+      "y": 1.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "hyphen"
+    },
+    {
+      "id": "caret",
+      "matrix": [
+        1,
+        11
+      ],
+      "x": 11.5,
+      "y": 1.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "equal_sign"
+    },
+    {
+      "id": "yen",
+      "matrix": [
+        1,
+        12
+      ],
+      "x": 12.5,
+      "y": 1.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "international3"
+    },
+    {
+      "id": "delete",
+      "matrix": [
+        1,
+        13
+      ],
+      "x": 13.5,
+      "y": 1.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "delete_or_backspace"
+    },
+    {
+      "id": "tab",
+      "matrix": [
+        2,
+        0
+      ],
+      "x": 0.0,
+      "y": 2.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "tab"
+    },
+    {
+      "id": "q",
+      "matrix": [
+        2,
+        1
+      ],
+      "x": 1.0,
+      "y": 2.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "q"
+    },
+    {
+      "id": "w",
+      "matrix": [
+        2,
+        2
+      ],
+      "x": 2.0,
+      "y": 2.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "w"
+    },
+    {
+      "id": "e",
+      "matrix": [
+        2,
+        3
+      ],
+      "x": 3.0,
+      "y": 2.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "e"
+    },
+    {
+      "id": "r",
+      "matrix": [
+        2,
+        4
+      ],
+      "x": 4.0,
+      "y": 2.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "r"
+    },
+    {
+      "id": "t",
+      "matrix": [
+        2,
+        5
+      ],
+      "x": 5.0,
+      "y": 2.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "t"
+    },
+    {
+      "id": "y",
+      "matrix": [
+        2,
+        6
+      ],
+      "x": 6.0,
+      "y": 2.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "y"
+    },
+    {
+      "id": "u",
+      "matrix": [
+        2,
+        7
+      ],
+      "x": 7.0,
+      "y": 2.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "u"
+    },
+    {
+      "id": "i",
+      "matrix": [
+        2,
+        8
+      ],
+      "x": 8.0,
+      "y": 2.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "i"
+    },
+    {
+      "id": "o",
+      "matrix": [
+        2,
+        9
+      ],
+      "x": 9.0,
+      "y": 2.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "o"
+    },
+    {
+      "id": "p",
+      "matrix": [
+        2,
+        10
+      ],
+      "x": 10.0,
+      "y": 2.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "p"
+    },
+    {
+      "id": "at",
+      "matrix": [
+        2,
+        11
+      ],
+      "x": 11.0,
+      "y": 2.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "open_bracket"
+    },
+    {
+      "id": "lbracket",
+      "matrix": [
+        2,
+        12
+      ],
+      "x": 12.0,
+      "y": 2.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "close_bracket"
+    },
+    {
+      "id": "return",
+      "matrix": [
+        2,
+        13
+      ],
+      "x": 13.0,
+      "y": 2.0,
+      "w": 1.5,
+      "h": 2.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "jis_enter",
+      "defaultCode": "return_or_enter"
+    },
+    {
+      "id": "caps",
+      "matrix": [
+        3,
+        0
+      ],
+      "x": 0.0,
+      "y": 3.0,
+      "w": 1.25,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "caps_lock"
+    },
+    {
+      "id": "a",
+      "matrix": [
+        3,
+        1
+      ],
+      "x": 1.25,
+      "y": 3.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "a"
+    },
+    {
+      "id": "s",
+      "matrix": [
+        3,
+        2
+      ],
+      "x": 2.25,
+      "y": 3.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "s"
+    },
+    {
+      "id": "d",
+      "matrix": [
+        3,
+        3
+      ],
+      "x": 3.25,
+      "y": 3.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "d"
+    },
+    {
+      "id": "f",
+      "matrix": [
+        3,
+        4
+      ],
+      "x": 4.25,
+      "y": 3.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "f"
+    },
+    {
+      "id": "g",
+      "matrix": [
+        3,
+        5
+      ],
+      "x": 5.25,
+      "y": 3.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "g"
+    },
+    {
+      "id": "h",
+      "matrix": [
+        3,
+        6
+      ],
+      "x": 6.25,
+      "y": 3.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "h"
+    },
+    {
+      "id": "j",
+      "matrix": [
+        3,
+        7
+      ],
+      "x": 7.25,
+      "y": 3.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "j"
+    },
+    {
+      "id": "k",
+      "matrix": [
+        3,
+        8
+      ],
+      "x": 8.25,
+      "y": 3.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "k"
+    },
+    {
+      "id": "l",
+      "matrix": [
+        3,
+        9
+      ],
+      "x": 9.25,
+      "y": 3.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "l"
+    },
+    {
+      "id": "semicolon",
+      "matrix": [
+        3,
+        10
+      ],
+      "x": 10.25,
+      "y": 3.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "semicolon"
+    },
+    {
+      "id": "colon",
+      "matrix": [
+        3,
+        11
+      ],
+      "x": 11.25,
+      "y": 3.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "quote"
+    },
+    {
+      "id": "rbracket",
+      "matrix": [
+        3,
+        12
+      ],
+      "x": 12.25,
+      "y": 3.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "non_us_pound"
+    },
+    {
+      "id": "lshift",
+      "matrix": [
+        4,
+        0
+      ],
+      "x": 0.0,
+      "y": 4.0,
+      "w": 1.75,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "left_shift"
+    },
+    {
+      "id": "z",
+      "matrix": [
+        4,
+        1
+      ],
+      "x": 1.75,
+      "y": 4.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "z"
+    },
+    {
+      "id": "x",
+      "matrix": [
+        4,
+        2
+      ],
+      "x": 2.75,
+      "y": 4.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "x"
+    },
+    {
+      "id": "c",
+      "matrix": [
+        4,
+        3
+      ],
+      "x": 3.75,
+      "y": 4.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "c"
+    },
+    {
+      "id": "v",
+      "matrix": [
+        4,
+        4
+      ],
+      "x": 4.75,
+      "y": 4.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "v"
+    },
+    {
+      "id": "b",
+      "matrix": [
+        4,
+        5
+      ],
+      "x": 5.75,
+      "y": 4.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "b"
+    },
+    {
+      "id": "n",
+      "matrix": [
+        4,
+        6
+      ],
+      "x": 6.75,
+      "y": 4.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "n"
+    },
+    {
+      "id": "m",
+      "matrix": [
+        4,
+        7
+      ],
+      "x": 7.75,
+      "y": 4.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "m"
+    },
+    {
+      "id": "comma",
+      "matrix": [
+        4,
+        8
+      ],
+      "x": 8.75,
+      "y": 4.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "comma"
+    },
+    {
+      "id": "period",
+      "matrix": [
+        4,
+        9
+      ],
+      "x": 9.75,
+      "y": 4.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "period"
+    },
+    {
+      "id": "slash",
+      "matrix": [
+        4,
+        10
+      ],
+      "x": 10.75,
+      "y": 4.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "slash"
+    },
+    {
+      "id": "ro",
+      "matrix": [
+        4,
+        11
+      ],
+      "x": 11.75,
+      "y": 4.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "international1"
+    },
+    {
+      "id": "rshift",
+      "matrix": [
+        4,
+        12
+      ],
+      "x": 12.75,
+      "y": 4.0,
+      "w": 1.75,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "right_shift"
+    },
+    {
+      "id": "fn",
+      "matrix": [
+        5,
+        0
+      ],
+      "x": 0.0,
+      "y": 5.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "fn"
+    },
+    {
+      "id": "lctrl",
+      "matrix": [
+        5,
+        1
+      ],
+      "x": 1.0,
+      "y": 5.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "left_control"
+    },
+    {
+      "id": "lopt",
+      "matrix": [
+        5,
+        2
+      ],
+      "x": 2.0,
+      "y": 5.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "left_option"
+    },
+    {
+      "id": "lcmd",
+      "matrix": [
+        5,
+        3
+      ],
+      "x": 3.0,
+      "y": 5.0,
+      "w": 1.25,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "left_command"
+    },
+    {
+      "id": "eisuu",
+      "matrix": [
+        5,
+        4
+      ],
+      "x": 4.25,
+      "y": 5.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "japanese_eisuu"
+    },
+    {
+      "id": "space",
+      "matrix": [
+        5,
+        5
+      ],
+      "x": 5.25,
+      "y": 5.0,
+      "w": 3.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "spacebar"
+    },
+    {
+      "id": "kana",
+      "matrix": [
+        5,
+        6
+      ],
+      "x": 8.25,
+      "y": 5.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "japanese_kana"
+    },
+    {
+      "id": "rcmd",
+      "matrix": [
+        5,
+        7
+      ],
+      "x": 9.25,
+      "y": 5.0,
+      "w": 1.25,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "right_command"
+    },
+    {
+      "id": "ropt",
+      "matrix": [
+        5,
+        8
+      ],
+      "x": 10.5,
+      "y": 5.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "right_option"
+    },
+    {
+      "id": "left",
+      "matrix": [
+        5,
+        9
+      ],
+      "x": 11.5,
+      "y": 5.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "left_arrow"
+    },
+    {
+      "id": "up",
+      "matrix": [
+        5,
+        10
+      ],
+      "x": 12.5,
+      "y": 5.0,
+      "w": 1.0,
+      "h": 0.5,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "up_arrow"
+    },
+    {
+      "id": "down",
+      "matrix": [
+        5,
+        11
+      ],
+      "x": 12.5,
+      "y": 5.5,
+      "w": 1.0,
+      "h": 0.5,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "down_arrow"
+    },
+    {
+      "id": "right",
+      "matrix": [
+        5,
+        12
+      ],
+      "x": 13.5,
+      "y": 5.0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "right_arrow"
+    }
+  ]
+}

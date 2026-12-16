@@ -1,0 +1,12 @@
+.build/
+dist/
+*.xcodeproj/
+.DS_Store
+*.xcuserstate
+scripts/.icon-build/
+.tmp/
+.clang-cache/
+.module-cache/
+.swiftpm-cache/
+.swiftpm-config/
+.swiftpm-security/

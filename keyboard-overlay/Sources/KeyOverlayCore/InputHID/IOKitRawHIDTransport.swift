@@ -12,6 +12,7 @@ public final class IOKitRawHIDTransport: RawHIDTransporting {
 
     public private(set) var isMonitoring: Bool = false
     public private(set) var isDeviceOpen: Bool = false
+    public private(set) var stats = RawHIDTransportStats()
 
     private var manager: IOHIDManager?
     private var device: IOHIDDevice?
@@ -21,6 +22,7 @@ public final class IOKitRawHIDTransport: RawHIDTransporting {
 
     private struct PendingRequest {
         let id: UUID
+        let expectation: VialProtocol.ResponseExpectation
         let completion: @MainActor (Result<[UInt8], RawHIDError>) -> Void
     }
 
@@ -30,6 +32,7 @@ public final class IOKitRawHIDTransport: RawHIDTransporting {
 
     public func start() {
         guard !isMonitoring else { return }
+        stats.startCount += 1
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         self.manager = manager
         let matching: [String: Any] = [
@@ -43,6 +46,7 @@ public final class IOKitRawHIDTransport: RawHIDTransporting {
         IOHIDManagerRegisterInputReportCallback(manager, keyoverlayRawInputReport, context)
         IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
         let result = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+        stats.lastOpenResult = Int32(result)
         if result != kIOReturnSuccess {
             IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
             IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
@@ -55,10 +59,12 @@ public final class IOKitRawHIDTransport: RawHIDTransporting {
             return
         }
         isMonitoring = true
+        stats.successfulOpenCount += 1
         onStatusChange?("Raw HID 監視を開始しました (0xFF60/0x61)")
     }
 
     public func stop() {
+        stats.stopCount += 1
         failPending(with: .closed)
         timeoutTask?.cancel()
         timeoutTask = nil
@@ -86,6 +92,7 @@ public final class IOKitRawHIDTransport: RawHIDTransporting {
     public func request(
         _ bytes: [UInt8],
         timeout: TimeInterval,
+        expectation: VialProtocol.ResponseExpectation,
         completion: @escaping @MainActor (Result<[UInt8], RawHIDError>) -> Void
     ) {
         guard isMonitoring else {
@@ -97,12 +104,14 @@ public final class IOKitRawHIDTransport: RawHIDTransporting {
             return
         }
         guard pending == nil else {
+            stats.busyCount += 1
             completion(.failure(.busy))
             return
         }
+        stats.requestCount += 1
         let report = VialProtocol.paddedReport(bytes)
         let id = UUID()
-        pending = PendingRequest(id: id, completion: completion)
+        pending = PendingRequest(id: id, expectation: expectation, completion: completion)
         let result: IOReturn = report.withUnsafeBufferPointer { buffer in
             guard let base = buffer.baseAddress else { return kIOReturnBadArgument }
             return IOHIDDeviceSetReport(
@@ -123,6 +132,7 @@ public final class IOKitRawHIDTransport: RawHIDTransporting {
             guard !Task.isCancelled, let self, self.pending?.id == id else { return }
             self.pending = nil
             self.timeoutTask = nil
+            self.stats.timeoutCount += 1
             completion(.failure(.timeout))
         }
     }
@@ -163,7 +173,8 @@ public final class IOKitRawHIDTransport: RawHIDTransporting {
     }
 
     fileprivate func handleInputReport(report: UnsafePointer<UInt8>, length: Int) {
-        guard pending != nil else { return }
+        stats.incomingReportCount += 1
+        guard let pending else { return }
         var bytes = Array(UnsafeBufferPointer(start: report, count: length))
         if bytes.count == VialProtocol.reportLength + 1, bytes.first == 0 {
             bytes.removeFirst()
@@ -174,10 +185,17 @@ public final class IOKitRawHIDTransport: RawHIDTransporting {
         if bytes.count < VialProtocol.reportLength {
             bytes.append(contentsOf: [UInt8](repeating: 0, count: VialProtocol.reportLength - bytes.count))
         }
-        guard let pending else { return }
+        guard VialProtocol.matchesResponse(bytes, expectation: pending.expectation) else {
+            // Another Raw HID client (for example Headmouse) can have its
+            // command reply broadcast while our request is pending. Ignore
+            // unrelated reports and keep waiting for our own reply/timeout.
+            stats.ignoredReportCount += 1
+            return
+        }
         self.pending = nil
         timeoutTask?.cancel()
         timeoutTask = nil
+        stats.matchedReportCount += 1
         pending.completion(.success(bytes))
     }
 }

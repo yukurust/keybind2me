@@ -15,6 +15,9 @@ public enum VialProtocol {
     public static let commandViaKeymapGetBuffer: UInt8 = 0x12
     public static let commandViaVialPrefix: UInt8 = 0xFE
     public static let viaSwitchMatrixState: UInt8 = 0x03
+    public static let vialGetUnlockStatus: UInt8 = 0x05
+    public static let vialUnlockStart: UInt8 = 0x06
+    public static let vialUnlockPoll: UInt8 = 0x07
 
     public static func paddedReport(_ bytes: [UInt8]) -> [UInt8] {
         var report = Array(bytes.prefix(reportLength))
@@ -43,6 +46,53 @@ public enum VialProtocol {
         paddedReport([commandViaGetKeyboardValue, viaSwitchMatrixState])
     }
 
+    /// Vial `fe 05` get-unlock-status request. KeyOverlay never starts the unlock
+    /// flow (`fe 06` / `fe 07`) itself; Headmouse prompts and performs the
+    /// physical A + S hold, while KeyOverlay only observes the unlock state.
+    public static func vialUnlockStatusRequest() -> [UInt8] {
+        paddedReport([commandViaVialPrefix, vialGetUnlockStatus])
+    }
+
+    /// What kind of reply a pending request expects. Other clients (for example
+    /// Headmouse) may poll the same non-exclusive Raw HID interface, so replies
+    /// from their commands can arrive while our request is pending. Matching the
+    /// expected header / value id / length lets the transport ignore those
+    /// unrelated broadcasts instead of completing our request with them.
+    public enum ResponseExpectation: Equatable, Sendable {
+        case any
+        case unlockStatus
+        case layerCount
+        case keymapChunk(offset: Int)
+        case matrix(rows: Int, cols: Int)
+    }
+
+    public static func matchesResponse(_ report: [UInt8], expectation: ResponseExpectation) -> Bool {
+        switch expectation {
+        case .any:
+            return true
+        case .unlockStatus:
+            // Vial unlock status/ poll replies start `[unlocked, in_progress, ...]`.
+            guard report.count >= 2 else { return false }
+            return report[0] <= 1 && report[1] <= 1
+        case .layerCount:
+            return report.count >= 2 && report[0] == commandViaGetLayerCount
+        case .keymapChunk(let offset):
+            guard report.count >= 4, report[0] == commandViaKeymapGetBuffer else { return false }
+            let responseOffset = Int(report[1]) << 8 | Int(report[2])
+            let size = Int(report[3])
+            return responseOffset == offset
+                && size > 0
+                && size <= bufferFetchChunk
+                && report.count >= 4 + size
+        case .matrix(let rows, let cols):
+            guard rows > 0, cols > 0 else { return false }
+            let required = matrixPollResponseLength(rows: rows, cols: cols)
+            return report.count >= required
+                && report[0] == commandViaGetKeyboardValue
+                && report[1] == viaSwitchMatrixState
+        }
+    }
+
     /// VIA_GET_LAYER_COUNT response: `[0x11, layerCount, ...]`.
     public static func decodeLayerCount(report: [UInt8]) -> Int? {
         guard report.count >= 2, report[0] == commandViaGetLayerCount else { return nil }
@@ -51,12 +101,18 @@ public enum VialProtocol {
     }
 
     /// VIA_KEYMAP_GET_BUFFER response: `[0x12, offsetHi, offsetLo, size, data...]`.
-    public static func decodeKeymapChunk(report: [UInt8], requestedSize: Int) -> [UInt8]? {
+    public static func decodeKeymapChunk(
+        report: [UInt8],
+        requestedSize: Int,
+        expectedOffset: Int? = nil
+    ) -> [UInt8]? {
         guard report.count >= 4, report[0] == commandViaKeymapGetBuffer else { return nil }
+        let responseOffset = Int(report[1]) << 8 | Int(report[2])
+        if let expectedOffset, responseOffset != expectedOffset { return nil }
         let size = Int(report[3])
         guard size > 0, report.count >= 4 + size else { return nil }
         let expected = min(max(0, requestedSize), bufferFetchChunk)
-        guard size <= expected || expected == 0 else { return nil }
+        guard size <= expected || expected == 0, size <= bufferFetchChunk else { return nil }
         return Array(report[4..<(4 + size)])
     }
 
@@ -64,6 +120,11 @@ public enum VialProtocol {
     /// then row bitfields follow (same bit order as Vial's matrix tester).
     public static func decodeMatrixState(report: [UInt8], rows: Int, cols: Int) -> Set<MatrixPosition> {
         guard rows > 0, cols > 0 else { return [] }
+        guard report.count >= 2,
+              report[0] == commandViaGetKeyboardValue,
+              report[1] == viaSwitchMatrixState else {
+            return []
+        }
         let rowSize = (cols + 7) / 8
         guard report.count >= 2 + rows * rowSize else { return [] }
         var pressed = Set<MatrixPosition>()
@@ -83,6 +144,46 @@ public enum VialProtocol {
 
     public static func matrixPollResponseLength(rows: Int, cols: Int) -> Int {
         2 + rows * ((cols + 7) / 8)
+    }
+
+    /// Reply to Vial's `fe 05` get-unlock-status command:
+    /// `[unlocked, in_progress, row, col, row, col, ..., 0xFF, 0xFF, ...]`.
+    public struct UnlockStatus: Equatable, Sendable {
+        public let unlocked: Bool
+        public let inProgress: Bool
+        public let combo: [MatrixPosition]
+
+        public init(unlocked: Bool, inProgress: Bool = false, combo: [MatrixPosition] = []) {
+            self.unlocked = unlocked
+            self.inProgress = inProgress
+            self.combo = combo
+        }
+
+        public var comboText: String {
+            guard !combo.isEmpty else { return "A + S" }
+            return combo.map { position in
+                switch (position.row, position.col) {
+                case (1, 1): return "A"
+                case (1, 2): return "S"
+                default: return "row \(position.row) col \(position.col)"
+                }
+            }.joined(separator: " + ")
+        }
+    }
+
+    public static func decodeUnlockStatus(report: [UInt8]) -> UnlockStatus? {
+        guard report.count >= 2, report[0] <= 1, report[1] <= 1 else { return nil }
+        var combo: [MatrixPosition] = []
+        var index = 2
+        while index + 1 < report.count {
+            let row = Int(report[index])
+            let col = Int(report[index + 1])
+            if row == 0xFF || col == 0xFF { break }
+            guard row < 30, col < 8 else { break }
+            combo.append(MatrixPosition(row: row, col: col))
+            index += 2
+        }
+        return UnlockStatus(unlocked: report[0] == 1, inProgress: report[1] == 1, combo: combo)
     }
 
     /// Decodes a full big-endian VIA/Vial keymap buffer into layer matrices of

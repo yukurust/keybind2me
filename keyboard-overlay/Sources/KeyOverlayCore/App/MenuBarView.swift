@@ -69,6 +69,9 @@ public struct MenuBarView: View {
         }
 
         Toggle("Cornix HID 監視（\(shortcut(.toggleCornixHIDMonitoring))）", isOn: $model.cornixHIDMonitoringEnabled)
+        Button("Raw HID を再接続（Vial 再取得）") {
+            model.retryRawHIDConnection()
+        }
         Toggle("F13〜F19 を Layer 1〜7 に割当", isOn: $model.fallbackFnLayerEnabled)
         Button("Vial キーマップを読み込む…") {
             presentVialOpenPanel()
@@ -91,6 +94,7 @@ public struct MenuBarView: View {
         Divider()
 
         Text(model.rawHIDStatusText)
+        Text("Vial 診断: \(model.rawHIDDiagnosticsText)")
         Text(model.karabinerStatusText)
         Text("Vial: \(model.vialSourceText)")
         Text("入力監視: \(permissionStatusText)")

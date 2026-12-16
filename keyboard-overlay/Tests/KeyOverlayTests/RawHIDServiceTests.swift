@@ -34,6 +34,33 @@ final class RawHIDServiceTests: XCTestCase {
         return [0x02, 0x03] + rows
     }
 
+    private func unlockedStatusReport() -> [UInt8] {
+        [0x01, 0x00, 0x01, 0x01, 0x01, 0x02] + [UInt8](repeating: 0xFF, count: 26)
+    }
+
+    private func lockedStatusReport() -> [UInt8] {
+        [0x00, 0x00, 0x01, 0x01, 0x01, 0x02] + [UInt8](repeating: 0xFF, count: 26)
+    }
+
+    private func layerCountReport(_ count: UInt8) -> [UInt8] {
+        [0x11, count] + [UInt8](repeating: 0, count: 30)
+    }
+
+    private func keymapChunkResponse(_ buffer: [UInt8], offset: Int, requested: Int) -> [UInt8] {
+        let end = min(offset + requested, buffer.count)
+        let chunk = offset < buffer.count ? Array(buffer[offset..<end]) : []
+        var response: [UInt8] = [
+            0x12,
+            UInt8((offset >> 8) & 0xFF),
+            UInt8(offset & 0xFF),
+            UInt8(chunk.count)
+        ] + chunk
+        if response.count < 32 {
+            response.append(contentsOf: [UInt8](repeating: 0, count: 32 - response.count))
+        }
+        return Array(response.prefix(32))
+    }
+
     private func installHandler(
         on transport: MockRawHIDTransport,
         keymapBuffer: [UInt8],
@@ -43,6 +70,10 @@ final class RawHIDServiceTests: XCTestCase {
         transport.handler = { [keymapBuffer] request in
             // request is padded to 32 bytes
             switch request[0] {
+            case 0xFE where request[1] == 0x05: // Vial get unlock status (unlocked)
+                let response: [UInt8] = [0x01, 0x00, 0x01, 0x01, 0x01, 0x02]
+                    + [UInt8](repeating: 0xFF, count: 26)
+                return .success(response)
             case 0x11: // VIA_GET_LAYER_COUNT
                 let response: [UInt8] = [0x11, layerCount] + [UInt8](repeating: 0, count: 30)
                 return .success(response)
@@ -204,6 +235,9 @@ final class RawHIDServiceTests: XCTestCase {
         let service = VialRawHIDService(transport: transport, rows: 8, cols: 7, pollInterval: 0.01)
         // Layer count only; keymap fetch intentionally left unanswered to test close during pending request.
         transport.handler = { request in
+            if request[0] == 0xFE, request[1] == 0x05 {
+                return .success([0x01, 0x00, 0x01, 0x01, 0x01, 0x02] + [UInt8](repeating: 0xFF, count: 26))
+            }
             if request[0] == 0x11 {
                 return .success([0x11, 2] + [UInt8](repeating: 0, count: 30))
             }
@@ -222,6 +256,9 @@ final class RawHIDServiceTests: XCTestCase {
         let transport = MockRawHIDTransport()
         let service = VialRawHIDService(transport: transport, rows: 8, cols: 7, pollInterval: 0.01)
         transport.handler = { request in
+            if request[0] == 0xFE, request[1] == 0x05 {
+                return .success([0x01, 0x00, 0x01, 0x01, 0x01, 0x02] + [UInt8](repeating: 0xFF, count: 26))
+            }
             if request[0] == 0x11 {
                 return .failure(.timeout)
             }
@@ -244,6 +281,9 @@ final class RawHIDServiceTests: XCTestCase {
         service.setPollingActive(true)
         try? await Task.sleep(nanoseconds: 60_000_000)
         XCTAssertTrue(transport.requests.contains { $0[0] == 0x02 }, "matrix polling should still work when keymap fetch failed")
+        XCTAssertNotNil(service.lastKeymapFetchError)
+        XCTAssertEqual(service.keymapFetchSuccessCount, 0)
+        XCTAssertTrue(service.diagnosticsText.contains("keymap失敗理由"))
         service.setMonitoringEnabled(false)
     }
 
@@ -273,5 +313,282 @@ final class RawHIDServiceTests: XCTestCase {
         XCTAssertEqual(service.statusText, "Raw HID 待機中")
         XCTAssertEqual(transport.startCount, 2)
         service.setMonitoringEnabled(false)
+    }
+
+    func testOpenRetryBackoffRecoversAfterExclusiveAccessEnds() async {
+        let transport = MockRawHIDTransport()
+        let failure = "Raw HID を開けませんでした (0xE00002C5（他プロセスが排他使用中） / 排他クライアント: pid 123, Headmouse)"
+        transport.startFailureStatus = failure
+        let service = VialRawHIDService(
+            transport: transport,
+            rows: 8,
+            cols: 7,
+            pollInterval: 0.01,
+            unlockCheckInterval: 0.05,
+            initialOpenRetryDelay: 0.02,
+            maxOpenRetryDelay: 0.04
+        )
+        service.setMonitoringEnabled(true)
+        XCTAssertFalse(service.isMonitoring)
+        XCTAssertTrue(service.isRetryingOpen)
+        XCTAssertEqual(service.openAttemptCount, 1)
+        XCTAssertEqual(service.statusText, failure)
+        XCTAssertTrue(service.diagnosticsText.contains("再試行待ち"))
+
+        let retried = await waitUntil(timeout: 0.8) { transport.startCount >= 2 }
+        XCTAssertTrue(retried, "failed open should retry with backoff")
+        XCTAssertGreaterThanOrEqual(service.openAttemptCount, 2)
+
+        transport.startFailureStatus = nil
+        let opened = await waitUntil(timeout: 1.0) { service.isMonitoring }
+        XCTAssertTrue(opened, "retry should open once exclusive access is released")
+        XCTAssertTrue(transport.isMonitoring)
+        XCTAssertFalse(service.isRetryingOpen)
+        XCTAssertEqual(service.openSuccessCount, 1)
+        XCTAssertEqual(service.statusText, "Raw HID 待機中")
+        XCTAssertFalse(service.diagnosticsText.contains("再試行待ち"))
+
+        // Explicit menu retry bypasses the remaining backoff delay.
+        service.setMonitoringEnabled(false)
+        transport.startFailureStatus = failure
+        service.setMonitoringEnabled(true)
+        XCTAssertFalse(service.isMonitoring)
+        XCTAssertTrue(service.isRetryingOpen)
+        transport.startFailureStatus = nil
+        let attemptsBefore = service.openAttemptCount
+        service.retryConnectionNow(force: true)
+        XCTAssertTrue(service.isMonitoring)
+        XCTAssertEqual(service.openAttemptCount, attemptsBefore + 1)
+        XCTAssertFalse(service.isRetryingOpen)
+        service.setMonitoringEnabled(false)
+    }
+
+    func testVialLockedSkipsKeymapAndMatrixUntilUnlockedThenResumes() async {
+        let transport = MockRawHIDTransport()
+        let service = VialRawHIDService(
+            transport: transport,
+            rows: 8,
+            cols: 7,
+            pollInterval: 0.01,
+            unlockCheckInterval: 0.03,
+            initialOpenRetryDelay: 0.02,
+            maxOpenRetryDelay: 0.04
+        )
+        let keymapBuffer = makeKeymapBuffer()
+        var unlocked = false
+        var matrixPositions: [MatrixPosition] = []
+        transport.handler = { request in
+            switch request[0] {
+            case 0xFE where request[1] == 0x05:
+                return .success(unlocked ? self.unlockedStatusReport() : self.lockedStatusReport())
+            case 0x11:
+                return .success(self.layerCountReport(2))
+            case 0x12:
+                let offset = Int(request[1]) << 8 | Int(request[2])
+                let requested = Int(request[3])
+                return .success(self.keymapChunkResponse(keymapBuffer, offset: offset, requested: requested))
+            case 0x02 where request[1] == 0x03:
+                return .success(self.makeMatrixReport(pressedPositions: matrixPositions))
+            default:
+                return .failure(.malformedResponse)
+            }
+        }
+
+        var fetchedKeymap: VialKeymap?
+        var matrixUpdates: [Set<MatrixPosition>] = []
+        var statuses: [String] = []
+        service.onKeymapFetched = { fetchedKeymap = $0 }
+        service.onMatrixUpdate = { matrixUpdates.append($0) }
+        service.onStatusChange = { statuses.append($0) }
+
+        service.setMonitoringEnabled(true)
+        transport.simulateConnect(.cornixLP)
+        let locked = await waitUntil(timeout: 1.0) {
+            service.vialLockState.isLocked && service.statusText.contains("ロック中")
+        }
+        XCTAssertTrue(locked)
+        XCTAssertTrue(statuses.contains { $0.contains("ロック中") })
+        XCTAssertTrue(service.statusText.contains("行列・キーマップ取得不可"))
+        XCTAssertEqual(
+            transport.requests.filter { $0[0] == 0x11 || $0[0] == 0x12 }.count,
+            0,
+            "locked Vial must not be queried for keymap"
+        )
+        XCTAssertNil(fetchedKeymap)
+        XCTAssertTrue(service.diagnosticsText.contains("ロック中"))
+
+        // Even if the overlay wants polling, locked Vial suppresses matrix polling.
+        service.setPollingActive(true)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(transport.requests.filter { $0[0] == 0x02 }.count, 0)
+        XCTAssertTrue(matrixUpdates.isEmpty)
+
+        // Headmouse prompts the user; once unlocked, KeyOverlay rechecks and resumes.
+        matrixPositions = [MatrixPosition(row: 3, col: 3)]
+        unlocked = true
+        let fetched = await waitUntil(timeout: 2.0) { fetchedKeymap != nil }
+        XCTAssertTrue(fetched, "keymap should be fetched after unlock")
+        XCTAssertEqual(fetchedKeymap?.layerCount, 2)
+        let polled = await waitUntil(timeout: 1.0) {
+            service.lastMatrix == [MatrixPosition(row: 3, col: 3)]
+        }
+        XCTAssertTrue(polled, "matrix polling should resume after unlock")
+        XCTAssertTrue(service.vialLockState.isUnlocked)
+        XCTAssertEqual(service.keymapFetchSuccessCount, 1)
+        XCTAssertEqual(service.keymapLayerCount, 2)
+        XCTAssertTrue(service.statusText.contains("キーマップ取得済み"))
+        XCTAssertTrue(service.diagnosticsText.contains("Vial 解除済み"))
+        XCTAssertTrue(service.diagnosticsText.contains("keymap成功 1回"))
+        XCTAssertTrue(service.diagnosticsText.contains("open成功 1/試行 1"))
+        XCTAssertGreaterThan(service.matrixPollCount, 0)
+        XCTAssertNotNil(service.lastMatrixPollAt)
+        XCTAssertNotNil(service.lastKeymapFetchAt)
+        XCTAssertNotNil(service.lastMatrixUpdateAt)
+
+        // Locking again stops polling and clears held state.
+        unlocked = false
+        let relocked = await waitUntil(timeout: 1.0) {
+            service.vialLockState.isLocked && service.lastMatrix.isEmpty
+        }
+        XCTAssertTrue(relocked)
+        let pollsAtLock = service.matrixPollCount
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(service.matrixPollCount, pollsAtLock)
+        XCTAssertEqual(matrixUpdates.last, Set<MatrixPosition>())
+        service.setMonitoringEnabled(false)
+    }
+
+    func testInterleavedOtherClientReportsAreFilteredDuringKeymapAndPolling() async {
+        let transport = MockRawHIDTransport()
+        let service = VialRawHIDService(
+            transport: transport,
+            rows: 8,
+            cols: 7,
+            pollInterval: 0.01,
+            unlockCheckInterval: 0.05
+        )
+        let keymapBuffer = makeKeymapBuffer()
+        let expectedMatrix = Set([MatrixPosition(row: 3, col: 3)])
+        let unlockNoise = unlockedStatusReport()
+        let layerNoise = layerCountReport(2)
+        let matrixNoise = makeMatrixReport(pressedPositions: [MatrixPosition(row: 0, col: 0)])
+        let wrongOffsetChunk: [UInt8] = [0x12, 0x00, 0x1C, 0x04, 0x00, 0x04, 0x52, 0x21]
+            + [UInt8](repeating: 0, count: 24)
+
+        transport.handler = { request in
+            switch request[0] {
+            case 0xFE where request[1] == 0x05:
+                // Another client's matrix / keymap broadcasts while we wait.
+                transport.deliver(matrixNoise)
+                transport.deliver(wrongOffsetChunk)
+                return .success(self.unlockedStatusReport())
+            case 0x11:
+                transport.deliver(unlockNoise)
+                transport.deliver(matrixNoise)
+                return .success(self.layerCountReport(2))
+            case 0x12:
+                let offset = Int(request[1]) << 8 | Int(request[2])
+                let requested = Int(request[3])
+                transport.deliver(matrixNoise)
+                transport.deliver(unlockNoise)
+                transport.deliver(layerNoise)
+                if offset != 0 {
+                    transport.deliver(self.keymapChunkResponse(keymapBuffer, offset: 0, requested: 28))
+                }
+                transport.deliver(wrongOffsetChunk)
+                return .success(self.keymapChunkResponse(keymapBuffer, offset: offset, requested: requested))
+            case 0x02 where request[1] == 0x03:
+                transport.deliver(unlockNoise)
+                transport.deliver(layerNoise)
+                transport.deliver(wrongOffsetChunk)
+                return .success(self.makeMatrixReport(pressedPositions: [MatrixPosition(row: 3, col: 3)]))
+            default:
+                return .failure(.malformedResponse)
+            }
+        }
+
+        var fetchedKeymap: VialKeymap?
+        var matrixUpdates: [Set<MatrixPosition>] = []
+        service.onKeymapFetched = { fetchedKeymap = $0 }
+        service.onMatrixUpdate = { matrixUpdates.append($0) }
+
+        service.setMonitoringEnabled(true)
+        transport.simulateConnect(.cornixLP)
+        let fetched = await waitUntil(timeout: 2.0) { fetchedKeymap != nil }
+        XCTAssertTrue(fetched, "interleaved reports must not break keymap fetch")
+        XCTAssertEqual(fetchedKeymap?.layerCount, 2)
+        XCTAssertEqual(fetchedKeymap?.rawKeycode(layer: 0, row: 0, col: 0), "KC_A")
+        XCTAssertEqual(fetchedKeymap?.rawKeycode(layer: 0, row: 3, col: 3), "MO(1)")
+        XCTAssertEqual(fetchedKeymap?.rawKeycode(layer: 1, row: 0, col: 1), "KC_1")
+        XCTAssertNil(service.lastKeymapFetchError)
+        XCTAssertEqual(service.keymapFetchSuccessCount, 1)
+
+        service.setPollingActive(true)
+        let polled = await waitUntil(timeout: 1.0) { service.lastMatrix == expectedMatrix }
+        XCTAssertTrue(polled, "matrix reply should be decoded despite noise")
+        XCTAssertTrue(matrixUpdates.contains(expectedMatrix))
+        XCTAssertGreaterThan(transport.stats.ignoredReportCount, 0)
+        XCTAssertGreaterThan(transport.stats.incomingReportCount, transport.stats.matchedReportCount)
+        XCTAssertTrue(service.diagnosticsText.contains("無視"))
+        service.setMonitoringEnabled(false)
+    }
+
+    func testTransportTimeoutIsNotConfirmedByOtherClientReport() async {
+        let transport = MockRawHIDTransport()
+        transport.start()
+        transport.simulateConnect(.cornixLP)
+
+        var result: Result<[UInt8], RawHIDError>?
+        transport.request(
+            VialProtocol.getLayerCountRequest(),
+            timeout: 0.05,
+            expectation: .layerCount
+        ) { result = $0 }
+
+        // Other clients' broadcasts arrive while our reply is missing.
+        transport.deliver([0x02, 0x03] + [UInt8](repeating: 0, count: 8))
+        transport.deliver(unlockedStatusReport())
+        transport.deliver(
+            [0x12, 0x00, 0x00, 0x04, 0x00, 0x04, 0x52, 0x21] + [UInt8](repeating: 0, count: 24)
+        )
+        XCTAssertNil(result, "unrelated reports must not complete the request")
+
+        let finished = await waitUntil(timeout: 1.0) { result != nil }
+        XCTAssertTrue(finished)
+        guard case .failure(let error)? = result else {
+            return XCTFail("expected timeout failure, got \(String(describing: result))")
+        }
+        XCTAssertEqual(error, .timeout)
+        XCTAssertEqual(transport.stats.ignoredReportCount, 3)
+        XCTAssertEqual(transport.stats.matchedReportCount, 0)
+        XCTAssertEqual(transport.stats.timeoutCount, 1)
+        transport.stop()
+    }
+
+    func testUnmatchedScriptedReplyDoesNotCompleteRequest() async {
+        let transport = MockRawHIDTransport()
+        transport.handler = { _ in
+            // Returned immediately, but it is another command's response.
+            .success([0x02, 0x03] + [UInt8](repeating: 0, count: 8))
+        }
+        transport.start()
+        transport.simulateConnect(.cornixLP)
+
+        var result: Result<[UInt8], RawHIDError>?
+        transport.request(
+            VialProtocol.getLayerCountRequest(),
+            timeout: 0.05,
+            expectation: .layerCount
+        ) { result = $0 }
+        XCTAssertNil(result)
+        let finished = await waitUntil(timeout: 1.0) { result != nil }
+        XCTAssertTrue(finished)
+        guard case .failure(let error)? = result else {
+            return XCTFail("expected timeout failure, got \(String(describing: result))")
+        }
+        XCTAssertEqual(error, .timeout)
+        XCTAssertEqual(transport.stats.ignoredReportCount, 1)
+        XCTAssertEqual(transport.stats.matchedReportCount, 0)
+        transport.stop()
     }
 }

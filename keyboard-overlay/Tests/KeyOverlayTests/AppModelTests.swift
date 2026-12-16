@@ -444,6 +444,221 @@ final class AppModelTests: XCTestCase {
         monitor.onEvent?(keyEvent(usage: 0x04, isDown: false, device: Self.virtualKeyboard))
     }
 
+    // MARK: - Raw HID sharing / Vial keymap / layer display
+
+    private func vialUnlockedStatus() -> [UInt8] {
+        [0x01, 0x00, 0x01, 0x01, 0x01, 0x02] + [UInt8](repeating: 0xFF, count: 26)
+    }
+
+    private func vialKeymapChunk(
+        _ buffer: [UInt8],
+        request: [UInt8],
+        rows: Int = 8,
+        cols: Int = 7
+    ) -> [UInt8] {
+        let offset = Int(request[1]) << 8 | Int(request[2])
+        let requested = Int(request[3])
+        let end = min(offset + requested, buffer.count)
+        let chunk = offset < buffer.count ? Array(buffer[offset..<end]) : []
+        var response: [UInt8] = [
+            0x12,
+            UInt8((offset >> 8) & 0xFF),
+            UInt8(offset & 0xFF),
+            UInt8(chunk.count)
+        ] + chunk
+        if response.count < 32 {
+            response.append(contentsOf: [UInt8](repeating: 0, count: 32 - response.count))
+        }
+        return Array(response.prefix(32))
+    }
+
+    private func vialMatrixReport(_ positions: [MatrixPosition]) -> [UInt8] {
+        var rows = [UInt8](repeating: 0, count: 8)
+        for position in positions where position.row >= 0 && position.row < rows.count {
+            rows[position.row] |= UInt8(1 << position.col)
+        }
+        return [0x02, 0x03] + rows
+    }
+
+    func testFetchedVialKeymapAndRawMatrixSwitchWholeOverlayLayer() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        let model = makeModel(
+            defaults: defaults,
+            monitor: monitor,
+            scheduler: ManualFadeScheduler(),
+            transport: transport
+        )
+        defer { model.stop() }
+        model.layoutSelection = .cornixLP42
+
+        let layers = 3
+        let rows = 8
+        let cols = 7
+        var values = [UInt16](repeating: 0, count: layers * rows * cols)
+        func set(_ layer: Int, _ row: Int, _ col: Int, _ value: UInt16) {
+            values[(layer * rows * cols) + (row * cols) + col] = value
+        }
+        set(0, 0, 0, 0x002B) // KC_TAB
+        set(0, 0, 1, 0x0014) // KC_Q
+        set(0, 3, 3, 0x5221) // MO(1)
+        set(1, 0, 0, 0x0001) // KC_TRNS -> falls back to KC_TAB
+        set(1, 0, 1, 0x001E) // KC_1
+        set(1, 3, 3, 0x0001) // KC_TRNS -> MO(1) hold source remains resolvable on layer 1
+        set(2, 0, 1, 0x003A) // KC_F1
+        var keymapBuffer: [UInt8] = []
+        for value in values {
+            keymapBuffer.append(UInt8((value >> 8) & 0xFF))
+            keymapBuffer.append(UInt8(value & 0xFF))
+        }
+
+        var matrixPositions: [MatrixPosition] = []
+        transport.handler = { request in
+            switch request[0] {
+            case 0xFE where request[1] == 0x05:
+                return .success(self.vialUnlockedStatus())
+            case 0x11:
+                return .success([0x11, UInt8(layers)] + [UInt8](repeating: 0, count: 30))
+            case 0x12:
+                return .success(self.vialKeymapChunk(keymapBuffer, request: request))
+            case 0x02 where request[1] == 0x03:
+                return .success(self.vialMatrixReport(matrixPositions))
+            default:
+                return .failure(.malformedResponse)
+            }
+        }
+
+        model.start()
+        transport.simulateConnect(.cornixLP)
+        let loaded = await waitUntil(timeout: 2.0) {
+            model.rawHIDConnected
+                && model.layerCount == 3
+                && model.vialSourceText == "Raw HID（Vial 実機から取得）"
+                && model.keyPresentation(for: "L01")?.mainLabel == "Q"
+        }
+        XCTAssertTrue(loaded, "fetched Vial keymap should be applied to the overlay")
+        XCTAssertEqual(model.vialSourceText, "Raw HID（Vial 実機から取得）")
+        XCTAssertTrue(model.rawHIDDiagnosticsText.contains("Vial 解除済み"))
+        XCTAssertTrue(model.rawHIDDiagnosticsText.contains("keymap成功 1回"))
+        XCTAssertTrue(model.rawHIDDiagnosticsText.contains("open成功 1"))
+
+        // Showing the overlay enables Raw HID matrix polling.
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: true))
+        XCTAssertTrue(model.isOverlayShown)
+        matrixPositions = [MatrixPosition(row: 3, col: 3)] // MO(1)
+        let layer1 = await waitUntil(timeout: 1.0) {
+            model.layerStatus.index == 1 && model.layerStatus.source == .rawHID
+        }
+        XCTAssertTrue(layer1, "holding MO(1) from Raw HID should switch the whole overlay to layer 1")
+        XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "1")
+        XCTAssertEqual(model.keyPresentation(for: "L00")?.mainLabel, "Tab", "KC_TRNS must fall back to layer 0")
+        XCTAssertEqual(model.keyPresentation(for: "LT0")?.isPressed, true)
+        XCTAssertEqual(model.keyPresentation(for: "LT0")?.isLayerActiveSource, true)
+        XCTAssertEqual(model.keyPresentation(for: "LT0")?.layerTarget, 1)
+
+        // Press Q while MO(1) is held: it is highlighted with the layer-1 label.
+        matrixPositions = [MatrixPosition(row: 3, col: 3), MatrixPosition(row: 0, col: 1)]
+        let pressed = await waitUntil(timeout: 1.0) {
+            model.keyPresentation(for: "L01")?.isPressed == true
+        }
+        XCTAssertTrue(pressed)
+        XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "1")
+
+        // Releasing MO(1) returns to Base while Q remains held.
+        matrixPositions = [MatrixPosition(row: 0, col: 1)]
+        let base = await waitUntil(timeout: 1.0) { model.layerStatus.index == 0 }
+        XCTAssertTrue(base)
+        XCTAssertEqual(model.layerStatus.source, .base)
+        XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "Q")
+        XCTAssertEqual(model.keyPresentation(for: "L01")?.isPressed, true)
+
+        matrixPositions = []
+        let released = await waitUntil(timeout: 1.0) {
+            model.keyPresentation(for: "L01")?.isPressed == false
+        }
+        XCTAssertTrue(released)
+        XCTAssertTrue(model.rawHIDDiagnosticsText.contains("行列poll"))
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: false))
+    }
+
+    func testRawHIDOpenRetriesOnOverlayShowAndMenuRefetchesKeymap() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        transport.startFailureStatus =
+            "Raw HID を開けませんでした (0xE00002C5（他プロセスが排他使用中） / 排他クライアント: pid 123, Headmouse)"
+        let model = makeModel(
+            defaults: defaults,
+            monitor: monitor,
+            scheduler: ManualFadeScheduler(),
+            transport: transport
+        )
+        defer { model.stop() }
+        model.layoutSelection = .cornixLP42
+        model.start()
+        XCTAssertFalse(model.rawHIDConnected)
+        XCTAssertTrue(model.rawHIDStatusText.contains("0xE00002C5"))
+        XCTAssertTrue(model.rawHIDStatusText.contains("Headmouse"))
+        XCTAssertTrue(model.rawHIDDiagnosticsText.contains("再試行待ち"))
+
+        // The exclusive holder exits; the next overlay-show trigger retries immediately.
+        transport.startFailureStatus = nil
+        let layers = 2
+        let rows = 8
+        let cols = 7
+        var values = [UInt16](repeating: 0, count: layers * rows * cols)
+        values[(0 * rows * cols) + 1] = 0x0014 // KC_Q at [0,1]
+        values[(1 * rows * cols) + 1] = 0x001E // KC_1 at [0,1]
+        var keymapBuffer: [UInt8] = []
+        for value in values {
+            keymapBuffer.append(UInt8((value >> 8) & 0xFF))
+            keymapBuffer.append(UInt8(value & 0xFF))
+        }
+        transport.handler = { request in
+            switch request[0] {
+            case 0xFE where request[1] == 0x05:
+                return .success(self.vialUnlockedStatus())
+            case 0x11:
+                return .success([0x11, UInt8(layers)] + [UInt8](repeating: 0, count: 30))
+            case 0x12:
+                return .success(self.vialKeymapChunk(keymapBuffer, request: request))
+            case 0x02 where request[1] == 0x03:
+                return .success(self.vialMatrixReport([]))
+            default:
+                return .failure(.malformedResponse)
+            }
+        }
+
+        // Wait past the short retry throttle, but before the 0.5s backoff retry,
+        // so the open below is triggered by the overlay-show path.
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(transport.startCount, 1)
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: true))
+        XCTAssertTrue(model.rawHIDService.isMonitoring, "showing the overlay should retry opening Raw HID")
+        XCTAssertEqual(transport.startCount, 2)
+        XCTAssertTrue(model.rawHIDService.diagnosticsText.contains("open成功 1"))
+
+        transport.simulateConnect(.cornixLP)
+        let fetched = await waitUntil(timeout: 2.0) {
+            model.rawHIDConnected && model.layerCount == 2 && model.vialSourceText.contains("Raw HID")
+        }
+        XCTAssertTrue(fetched)
+        XCTAssertTrue(model.rawHIDDiagnosticsText.contains("Vial 解除済み"))
+        XCTAssertTrue(model.rawHIDDiagnosticsText.contains("keymap成功 1回"))
+
+        // Menu retry forces a Vial re-check/refetch while connected.
+        model.retryRawHIDConnection()
+        let refetched = await waitUntil(timeout: 2.0) {
+            model.rawHIDService.keymapFetchSuccessCount >= 2
+        }
+        XCTAssertTrue(refetched)
+        XCTAssertTrue(model.rawHIDDiagnosticsText.contains("keymap成功 2回"))
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: false))
+    }
+
     private static let karabinerLayerFixture = """
     {
       "profiles": [

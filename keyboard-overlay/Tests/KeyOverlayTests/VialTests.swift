@@ -371,4 +371,69 @@ final class VialTests: XCTestCase {
         XCTAssertEqual(matrices[1][0][0], "KC_TRNS")
         XCTAssertNil(VialProtocol.decodeKeymap(layers: 2, rows: 2, cols: 2, data: Array(buffer.prefix(4))))
     }
+
+    func testVialUnlockStatusRequestDecodingAndResponseMatching() {
+        let request = VialProtocol.vialUnlockStatusRequest()
+        XCTAssertEqual(request.count, 32)
+        XCTAssertEqual(Array(request.prefix(2)), [0xFE, 0x05])
+
+        let unlockedBytes: [UInt8] = [0x01, 0x00, 0x01, 0x01, 0x01, 0x02]
+            + [UInt8](repeating: 0xFF, count: 26)
+        let unlocked = VialProtocol.decodeUnlockStatus(report: unlockedBytes)
+        XCTAssertEqual(unlocked?.unlocked, true)
+        XCTAssertEqual(unlocked?.inProgress, false)
+        XCTAssertEqual(unlocked?.combo, [
+            MatrixPosition(row: 1, col: 1),
+            MatrixPosition(row: 1, col: 2)
+        ])
+        XCTAssertEqual(unlocked?.comboText, "A + S")
+
+        let lockedBytes: [UInt8] = [0x00, 0x00, 0x01, 0x01, 0x01, 0x02]
+            + [UInt8](repeating: 0xFF, count: 26)
+        let locked = VialProtocol.decodeUnlockStatus(report: lockedBytes)
+        XCTAssertEqual(locked?.unlocked, false)
+        XCTAssertEqual(locked?.comboText, "A + S")
+
+        let customCombo = VialProtocol.decodeUnlockStatus(
+            report: [0x00, 0x01, 0x02, 0x03, 0x01, 0x04, 0xFF, 0xFF]
+        )
+        XCTAssertEqual(customCombo?.unlocked, false)
+        XCTAssertEqual(customCombo?.inProgress, true)
+        XCTAssertEqual(customCombo?.comboText, "row 2 col 3 + row 1 col 4")
+        XCTAssertNil(VialProtocol.decodeUnlockStatus(report: [0x02, 0x03]))
+        XCTAssertNil(VialProtocol.decodeUnlockStatus(report: [0x00]))
+
+        // Matching requires the expected header/value id/offset/length.
+        XCTAssertTrue(VialProtocol.matchesResponse(unlockedBytes, expectation: .unlockStatus))
+        XCTAssertFalse(VialProtocol.matchesResponse(unlockedBytes, expectation: .layerCount))
+        let layerCountResponse: [UInt8] = [0x11, 0x0A] + [UInt8](repeating: 0, count: 30)
+        XCTAssertTrue(VialProtocol.matchesResponse(layerCountResponse, expectation: .layerCount))
+        XCTAssertFalse(VialProtocol.matchesResponse(unlockedBytes, expectation: .layerCount))
+
+        let chunk: [UInt8] = [0x12, 0x01, 0x02, 0x04, 0x00, 0x04, 0x52, 0x21]
+            + [UInt8](repeating: 0, count: 24)
+        XCTAssertTrue(VialProtocol.matchesResponse(chunk, expectation: .keymapChunk(offset: 0x0102)))
+        XCTAssertFalse(VialProtocol.matchesResponse(chunk, expectation: .keymapChunk(offset: 0x0103)))
+        let truncatedChunk: [UInt8] = [0x12, 0x00, 0x00, 0x1C, 0x00, 0x04, 0x52, 0x21]
+        XCTAssertFalse(VialProtocol.matchesResponse(truncatedChunk, expectation: .keymapChunk(offset: 0)))
+
+        let matrixReport: [UInt8] = [0x02, 0x03] + [UInt8](repeating: 0, count: 8)
+        XCTAssertTrue(VialProtocol.matchesResponse(matrixReport, expectation: .matrix(rows: 8, cols: 7)))
+        XCTAssertFalse(VialProtocol.matchesResponse(matrixReport, expectation: .matrix(rows: 9, cols: 7)))
+        XCTAssertFalse(VialProtocol.matchesResponse(unlockedBytes, expectation: .matrix(rows: 8, cols: 7)))
+
+        XCTAssertEqual(
+            VialProtocol.decodeKeymapChunk(report: chunk, requestedSize: 4, expectedOffset: 0x0102),
+            [0x00, 0x04, 0x52, 0x21]
+        )
+        XCTAssertNil(
+            VialProtocol.decodeKeymapChunk(report: chunk, requestedSize: 4, expectedOffset: 0x0100)
+        )
+
+        // Non-matrix reports must never be interpreted as pressed cells, even if
+        // they are long enough to cover the matrix bitfields.
+        XCTAssertTrue(VialProtocol.decodeMatrixState(report: unlockedBytes, rows: 8, cols: 7).isEmpty)
+        XCTAssertTrue(VialProtocol.decodeMatrixState(report: layerCountResponse, rows: 8, cols: 7).isEmpty)
+        XCTAssertTrue(VialProtocol.decodeMatrixState(report: truncatedChunk, rows: 8, cols: 7).isEmpty)
+    }
 }

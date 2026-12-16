@@ -197,7 +197,7 @@ public final class AppModel: ObservableObject {
                 fallback[id] = KeyLayoutPreset(
                     schemaVersion: 1,
                     presetId: id,
-                    name: id == .magicKeyboardJIS ? "Magic Keyboard (JIS)" : "Cornix LP (42)",
+                    name: id == .magicKeyboardJIS ? "Magic Keyboard (JIS)" : "Cornix LP (48)",
                     description: "プリセットの読み込みに失敗しました: \(error.localizedDescription)",
                     keys: []
                 )
@@ -955,7 +955,14 @@ public final class AppModel: ObservableObject {
             }
 
             for key in preset.keys {
-                let rawCode = resolver.keycode(for: key, layer: status.index)
+                var rawCode = resolver.keycode(for: key, layer: status.index)
+                if let matrix = key.matrix,
+                   rawHoldSources.contains(matrix),
+                   let holdCode = resolver.holdSourceKeycode(at: matrix, activeLayer: status.index) {
+                    // Keep the held LT/MO key's tap label and layer badge visible
+                    // even when the active layer stores KC_NO at that cell.
+                    rawCode = holdCode
+                }
                 let qmk = QMKKeycodeInterpreter.presentation(for: rawCode, shifted: shiftHeld)
                 let isPressed = pressedIDs.contains(key.id)
                 let isRawHoldSource = key.matrix.map { rawHoldSources.contains($0) } ?? false
@@ -1210,9 +1217,9 @@ public final class AppModel: ObservableObject {
         } else {
             heldStandardUsages = [0xE1, 0x1F, 0x1E] // left_shift, 2, 1
             standardUsageCounts = [0xE1: 1, 0x1F: 1, 0x1E: 1]
-            let targetLayer = min(1, max(0, layerCount - 1))
+            let targetLayer = 0
             selectManualLayer(targetLayer)
-            previewPressedKeyIDs = ["L01", "L02", "LT0"]
+            previewPressedKeyIDs = ["L01", "L03", "L30", "LT1", "R70", "RT2"]
             cornixLayerState.setMonitoringEnabled(false)
         }
         fadeController.forcePreviewVisible(true)

@@ -213,43 +213,50 @@ final class VialTests: XCTestCase {
         let cornix = try LayoutPresetStore.loadBundled(.cornixLP42)
         let keymap = try XCTUnwrap(VialKeymap.fromPreset(cornix))
         let resolver = VialLayerResolver(keymap: keymap)
-        let mo1 = MatrixPosition(row: 3, col: 3) // LT0 MO(1)
-        let mo2 = MatrixPosition(row: 7, col: 5) // RT0 MO(2)
+        let lt1 = MatrixPosition(row: 7, col: 5) // RT0 LT(1, KC_SPC)
+        let lt2 = MatrixPosition(row: 7, col: 3) // RT2 LT(2, KC_ENT)
         XCTAssertEqual(resolver.activeLayer(heldPositions: []), 0)
-        XCTAssertEqual(resolver.activeLayer(heldPositions: [mo1]), 1)
-        XCTAssertEqual(resolver.activeLayer(heldPositions: [mo2]), 2)
-        XCTAssertEqual(resolver.activeLayer(heldPositions: [mo1, mo2]), 2)
-        let sources1 = resolver.layerHoldSourcePositions(heldPositions: [mo1], activeLayer: 1)
-        XCTAssertEqual(sources1, [mo1])
-        let sources2 = resolver.layerHoldSourcePositions(heldPositions: [mo1, mo2], activeLayer: 2)
-        XCTAssertEqual(sources2, [mo1, mo2])
-        // A regular key held alongside MO(1) is not a layer source.
+        XCTAssertEqual(resolver.activeLayer(heldPositions: [lt1]), 1)
+        XCTAssertEqual(resolver.activeLayer(heldPositions: [lt2]), 2)
+        XCTAssertEqual(resolver.activeLayer(heldPositions: [lt1, lt2]), 2)
+        // The real keymap stores KC_NO on the activated layer at the LT key cell,
+        // so the hold source is still recovered from the lower layer.
+        let sources1 = resolver.layerHoldSourcePositions(heldPositions: [lt1], activeLayer: 1)
+        XCTAssertEqual(sources1, [lt1])
+        let sources2 = resolver.layerHoldSourcePositions(heldPositions: [lt1, lt2], activeLayer: 2)
+        XCTAssertEqual(sources2, [lt1, lt2])
+        // A regular key held alongside LT(1) is not a layer source.
         let regular = MatrixPosition(row: 0, col: 1) // L01 Q
-        XCTAssertEqual(resolver.layerHoldSourcePositions(heldPositions: [mo1, regular], activeLayer: 1), [mo1])
+        XCTAssertEqual(resolver.layerHoldSourcePositions(heldPositions: [lt1, regular], activeLayer: 1), [lt1])
 
-        // Layer 1 values resolve through KC_TRNS to base; shifted chars follow JIS.
         func presentation(keyID: String, layer: Int, shifted: Bool = false) throws -> QMKKeyPresentation {
             let key = try XCTUnwrap(cornix.key(id: keyID))
             return resolver.qmkPresentation(for: key, activeLayer: layer, shifted: shifted)
         }
-        XCTAssertEqual(try presentation(keyID: "L00", layer: 1).mainLabel, "Tab") // TRNS -> KC_TAB
-        XCTAssertEqual(try presentation(keyID: "L01", layer: 1).mainLabel, "1")
-        XCTAssertEqual(try presentation(keyID: "L01", layer: 1, shifted: true).mainLabel, "!")
-        XCTAssertEqual(try presentation(keyID: "R00", layer: 1).mainLabel, "6")
-        XCTAssertEqual(try presentation(keyID: "R00", layer: 1, shifted: true).mainLabel, "&")
-        XCTAssertEqual(try presentation(keyID: "R12", layer: 1).mainLabel, "]")
-        XCTAssertEqual(try presentation(keyID: "R12", layer: 1, shifted: true).mainLabel, "}")
-        XCTAssertEqual(try presentation(keyID: "R13", layer: 1).mainLabel, "\\")
-        XCTAssertEqual(try presentation(keyID: "R13", layer: 1, shifted: true).mainLabel, "_")
-        XCTAssertEqual(try presentation(keyID: "LT0", layer: 1).mainLabel, "MO")
-        XCTAssertEqual(try presentation(keyID: "LT0", layer: 1).sublabel, "L1")
-        XCTAssertEqual(try presentation(keyID: "R10", layer: 1, shifted: true).mainLabel, "+")
-        XCTAssertEqual(try presentation(keyID: "R11", layer: 1, shifted: true).mainLabel, "*")
-        XCTAssertEqual(try presentation(keyID: "L13", layer: 1, shifted: true).mainLabel, "~")
-        XCTAssertEqual(try presentation(keyID: "L14", layer: 1, shifted: true).mainLabel, "`")
-        XCTAssertEqual(try presentation(keyID: "L15", layer: 1, shifted: true).mainLabel, "{")
-        XCTAssertEqual(try presentation(keyID: "L12", layer: 2).mainLabel, "Home")
-        XCTAssertEqual(try presentation(keyID: "R13", layer: 2).mainLabel, "→")
+        // Base layer.
+        XCTAssertEqual(try presentation(keyID: "L00", layer: 0).mainLabel, "Esc")
+        XCTAssertEqual(try presentation(keyID: "L01", layer: 0).mainLabel, "Q")
+        XCTAssertEqual(try presentation(keyID: "L30", layer: 0).mainLabel, "⌃")
+        XCTAssertEqual(try presentation(keyID: "L31", layer: 0).mainLabel, "⌘")
+        XCTAssertEqual(try presentation(keyID: "L32", layer: 0).mainLabel, "⌥")
+        XCTAssertEqual(try presentation(keyID: "R70", layer: 0).mainLabel, "→")
+        XCTAssertEqual(try presentation(keyID: "R71", layer: 0).mainLabel, "↓")
+        XCTAssertEqual(try presentation(keyID: "R72", layer: 0).mainLabel, "←")
+        XCTAssertEqual(try presentation(keyID: "RT0", layer: 0).mainLabel, "Space")
+        XCTAssertEqual(try presentation(keyID: "RT0", layer: 0).sublabel, "L1")
+        XCTAssertEqual(try presentation(keyID: "RT2", layer: 0).mainLabel, "Return")
+        XCTAssertEqual(try presentation(keyID: "RT2", layer: 0).sublabel, "L2")
+        // Layer 1 (arrows), reached by holding LT(1, KC_SPC).
+        XCTAssertEqual(try presentation(keyID: "R10", layer: 1).mainLabel, "←")
+        XCTAssertEqual(try presentation(keyID: "R11", layer: 1).mainLabel, "↓")
+        XCTAssertEqual(try presentation(keyID: "R12", layer: 1).mainLabel, "↑")
+        XCTAssertEqual(try presentation(keyID: "R13", layer: 1).mainLabel, "→")
+        XCTAssertTrue(try presentation(keyID: "L00", layer: 1).isDisabled) // KC_NO
+        // Layer 2 (symbols), reached by holding LT(2, KC_ENT).
+        XCTAssertEqual(try presentation(keyID: "L01", layer: 2).mainLabel, "!")
+        XCTAssertEqual(try presentation(keyID: "R02", layer: 2).mainLabel, "7")
+        XCTAssertEqual(try presentation(keyID: "R10", layer: 2).mainLabel, "@")
+        XCTAssertEqual(try presentation(keyID: "R10", layer: 2, shifted: true).mainLabel, "`")
     }
 
     func testActiveLayerIteratesThroughNestedLayerKeys() throws {

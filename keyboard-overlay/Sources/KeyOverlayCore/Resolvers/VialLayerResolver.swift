@@ -61,20 +61,40 @@ public struct VialLayerResolver: Sendable {
     ) -> Set<MatrixPosition> {
         var result = Set<MatrixPosition>()
         for position in heldPositions {
-            let code = keycode(at: position, layer: activeLayer)
-            let parsed = QMKKeycodeInterpreter.parse(code)
-            if parsed.isHoldLayer {
+            if isLayerHoldSource(position: position, activeLayer: activeLayer) {
                 result.insert(position)
             }
         }
         return result
     }
 
+    private func isLayerHoldSource(position: MatrixPosition, activeLayer: Int) -> Bool {
+        holdSourceKeycode(at: position, activeLayer: activeLayer) != nil
+    }
+
+    /// Returns the hold-layer (MO/LT) keycode for `position` when it is acting as
+    /// the source of the active layer. Real Vial keymaps (the Cornix LP's 10-layer
+    /// keymap) often store KC_NO instead of KC_TRNS at the held LT/MO key's cell on
+    /// the activated layer, so recover that definition from lower layers as well.
+    public func holdSourceKeycode(at position: MatrixPosition, activeLayer: Int) -> String? {
+        let code = keycode(at: position, layer: activeLayer)
+        let parsed = QMKKeycodeInterpreter.parse(code)
+        if parsed.isHoldLayer { return code }
+        guard parsed.kind == .none, activeLayer > 0 else { return nil }
+        for lowerLayer in stride(from: activeLayer - 1, through: 0, by: -1) {
+            guard let raw = keymap.rawKeycode(layer: lowerLayer, position: position) else { continue }
+            let lowerParsed = QMKKeycodeInterpreter.parse(raw)
+            if lowerParsed.isTransparent || lowerParsed.kind == .none { continue }
+            return lowerParsed.isHoldLayer ? raw : nil
+        }
+        return nil
+    }
+
     /// Layer-hold keys are highlighted based on the layer-0 definition too, so a
     /// transparent cell in the active layer that falls back to MO/LT still counts.
     public func isLayerHoldKey(for key: KeyDefinition, activeLayer: Int) -> Bool {
-        let code = keycode(for: key, layer: activeLayer)
-        return QMKKeycodeInterpreter.parse(code).isHoldLayer
+        guard let matrix = key.matrix else { return false }
+        return holdSourceKeycode(at: matrix, activeLayer: activeLayer) != nil
     }
 
     /// Full presentation of a key in the active Vial layer, before Karabiner remapping.

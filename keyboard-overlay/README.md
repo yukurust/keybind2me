@@ -7,7 +7,7 @@ macOS 26（Tahoe）以降向けの、メニューバー常駐型キーボード�
 - キー入力があるとフォーカスを奪わずにふわっと表示し、全キーが離されて一定時間（既定 1.4 秒）無入力なら自動で消えます。
 - パネル自体は完全に透明な `NSPanel`（枠線・背景・影なし）で、`GlassEffectContainer` 内の個々のキーキャップ `Shape` にだけ `.glassEffect(_:in:)` を適用します。押下中のキーと長押しレイヤーの起点キーは `.tint(...)` とわずかなスケール変化でハイライトされます。
 - 初期位置はメインディスプレイの画面下部中央。通常はクリックスルーで、メニューから「表示位置を調整」を ON にした間だけドラッグ移動できます。ロックを戻した時点で座標を `UserDefaults` に保存します。
-- 同梱プリセットは **MacBook 内蔵 Magic Keyboard（JIS・全81キー）** と **Cornix LP（左右分割・42キー）** の2種類です。HID デバイスの VendorID / ProductID / Product 名から自動判定して切り替え、メニューから手動固定もできます。
+- 同梱プリセットは **MacBook 内蔵 Magic Keyboard（JIS・全81キー）** と **Cornix LP（左右分割・48キー）** の2種類です。HID デバイスの VendorID / ProductID / Product 名から自動判定して切り替え、メニューから手動固定もできます。
 - Cornix LP は Vial の `.vil` JSON 読み込みと、専用 Raw HID（Usage Page `0xFF60` / Usage `0x61`）による実機キーマップ取得・マトリクスポーリングに対応します。標準キーボード監視用 `IOHIDManager`（Usage Page `0x01` / Usage `0x06`）とは完全に別インスタンスです。Raw HID は**非排他**（`kIOHIDOptionsTypeNone`）で開き、Headmouse / CornixShow 等と共有します。他クライアントの応答が混線しても、要求したコマンドのヘッダ・値 ID・オフセット・長さを照合して自分の応答だけを採用します。オープンが排他使用中（`kIOReturnExclusiveAccess` / `0xE00002C5`）で失敗しても、バックオフ・オーバーレイ表示時・メニュー操作で再試行し、相手が解放した後に自動接続します。
 - Karabiner-Elements が物理キーボードを排他使用し、さらに Headmouse が Cornix の Raw HID を排他使用している旧環境でも、Cornix LP の BLE キーボードが BTLEServer に渡した入力レポート数（IORegistry の集計カウンタ）から入力元を判定し、Cornix LP / Magic Keyboard を自動で切り替えます。キーの内容は読み取りません。Headmouse の非排他版と同時起動した環境では、共有 Raw HID から Vial の全レイヤー・キーマップと行列を取得し、`MO` / `LT` 長押し中のレイヤー表示も行います。Vial がロック中（`fe 05` の `unlocked=0`）の場合は行列・キーマップを取得できない旨を状態表示し、自動アンロックはしません（Headmouse の解除案内に従って解除後に再確認して再開します）。
 - `~/.config/karabiner/karabiner.json` を読み取り専用で監視し、選択中プロファイルの `simple_modifications` / デバイス別設定 / `complex_modifications` / `set_variable` と `variable_if` / `variable_unless` を反映します。
@@ -99,7 +99,7 @@ KEYOVERLAY_PREVIEW=cornix swift run KeyOverlay
 
 - **表示位置を調整（ドラッグで移動）**: ON の間だけ `panel.ignoresMouseEvents = false` になり、ドラッグで移動可能。OFF に戻した時点で座標を保存します。
 - **画面下部中央へリセット**: 位置の保存を消してメインディスプレイの下部中央へ戻します。
-- **レイアウト**: `自動判定` / `Magic Keyboard (JIS)` / `Cornix LP (42)` を切り替え。自動判定は打鍵元デバイスに追従します。
+- **レイアウト**: `自動判定` / `Magic Keyboard (JIS)` / `Cornix LP (48)` を切り替え。自動判定は打鍵元デバイスに追従します。
 - **手動レイヤー**: Cornix LP のレイヤーを手動選択（前/次/直接選択）。Raw HID 監視 OFF 時や BLE で Raw HID が開けない場合のフォールバックになります。
 - **Cornix HID 監視**: Raw HID 用 `IOHIDManager`（`0xFF60/0x61`）の ON/OFF。OFF にすると即座に `IOHIDDevice` / `IOHIDManager` を閉じて OS ハンドルを解放し、手動レイヤーモードへ移行します。
 - **Raw HID を再接続（Vial 再取得）**: 排他使用中などで開けなかった Raw HID を即時再試行します。接続中は Vial のロック状態を再確認し、解除済みなら実機キーマップを取得し直します。自動再試行は起動時・オーバーレイ表示時にも行われます（排他解除後は最大数秒のバックオフで接続）。
@@ -172,10 +172,10 @@ keyboard-overlay/
 │       │   └── Permissions.swift        # システム設定（入力監視）起動
 │       └── Resources/Presets/
 │           ├── magic_keyboard_jis.json  # 全81キー + 形状・座標
-│           └── cornix_lp_42.json        # 全42キー + 3 レイヤー + 8x7 マトリクス定義
+│           └── cornix_lp_48.json        # 全48キー（片手4行x6列） + 10 レイヤー + 8x7 マトリクス定義（列6はエンコーダ）
 └── Tests/KeyOverlayTests/
     ├── JISTests.swift                   # JIS 通常/Shift 表、HID Usage 対応
-    ├── PresetTests.swift                # 81/42 キー完全性、物理座標、逆L Return、スタッガード/回転、ガラス間隔
+    ├── PresetTests.swift                # 81/48 キー完全性、物理座標、逆L Return、スタッガード/回転、ガラス間隔
     ├── VialTests.swift                  # .vil パーサー、TRNS フォールバック、MO/LT、Raw プロトコル、unlock 状態・応答照合
     ├── KarabinerTests.swift             # パーサー、simple/complex、variable、バッジ有無、状態機械
     ├── DeviceLayerTests.swift           # デバイス判定、自動/手動レイヤーモード、F13-F19
@@ -194,22 +194,22 @@ keyboard-overlay/
 ```json
 {
   "schemaVersion": 1,
-  "presetId": "cornix_lp_42",
-  "name": "Cornix LP (42 keys)",
+  "presetId": "cornix_lp_48",
+  "name": "Cornix LP (48 keys)",
   "description": "...",
   "matrix": { "rows": 8, "cols": 7 },
   "keys": [
     {
       "id": "L00",
       "matrix": [0, 0],
-      "x": 0.0, "y": 0.45, "w": 1.0, "h": 1.0,
+      "x": 0.5, "y": 0.375, "w": 1.0, "h": 1.0,
       "r": 0.0, "rx": 0.0, "ry": 0.0,
       "shape": "rect",
-      "defaultCode": "KC_TAB"
+      "defaultCode": "KC_ESC"
     }
   ],
   "layers": [
-    { "name": "Base", "keys": { "L00": "KC_TAB", "...": "..." } }
+    { "name": "Base", "keys": { "L00": "KC_ESC", "...": "..." } }
   ]
 }
 ```
@@ -218,13 +218,13 @@ keyboard-overlay/
 - `x/y/w/h`: 1u を 1 とするキーセル座標とサイズ。
 - `r`: 回転角（度）。`rx/ry`: セル左上からの回転ピボット（u）。0,0 の場合はキー中心。
 - `shape`: `rect` または `jis_enter`。`jis_enter` は JIS 逆L字 Return を単一の閉じた `Shape` として描画します。
-- `defaultCode`: Magic Keyboard では Karabiner key_code（例 `international3`）、Cornix LP では QMK/Vial キーコード（例 `LT(1, KC_SPACE)`）。
-- `layers`: Cornix LP 用の同梱 Vial キーマップ（全キー必須、`KC_TRNS` は下位レイヤーへフォールバック）。
+- `defaultCode`: Magic Keyboard では Karabiner key_code（例 `international3`）、Cornix LP では QMK/Vial キーコード（例 `LT(1, KC_SPC)`）。
+- `layers`: Cornix LP 用の同梱 Vial キーマップ（全48キー必須、`KC_TRNS` は下位レイヤーへフォールバック）。実機から Vial キーマップを取得できない間のフォールバックとして、実機の 10 層・8x7 キーマップ（列6のエンコーダセルは除外）を収録しています。
 
 ### 同梱プリセット
 
 1. **`magic_keyboard_jis.json`** — 14.5u × 6.0u、全81キー。Esc + F1〜F12 + Touch ID、`1`〜`0` / `-` / `^` / `¥`(`international3`) / `⌫`、`@` / `[` / `]`、逆L字 Return、`Z`〜`/` と右 Shift 左隣のろ(`international1`)、左 Shift、`fn` / `⌃` / `⌥` / `⌘` / `英数` / 3u スペース / `かな` / 右 `⌘` / 右 `⌥`、逆T字矢印（`↑` `↓` は高さ 0.5u）。省略なし。
-2. **`cornix_lp_42.json`** — 左右分割・全42キー（片手 3行×6列 + 親指 3 キー）。左列ずれ `0.45, 0.20, 0.00, 0.10, 0.25, 0.40`、右列ずれ `0.40, 0.25, 0.10, 0.00, 0.20, 0.45`、親指キーの回転角 `-18, -5, 8` / `-8, 5, 18` 度を再現。8x7 の Vial マトリクス座標と 3 レイヤー（Base / Symbols / Nav）を全42キー分同梱。
+2. **`cornix_lp_48.json`** — 左右分割・全48キー（片側 4行×6列 = 24キー、左右計 48キー）。最下段は片手 6 キー（外側 3 キー + 親指 3 キー）で、左 `[3,0..2]` / 右 `[7,0..2]` の 6 キーを追加。コミュニティ公開の Cornix LP KLE 座標（列スタッガード `0.375, 0.375, 0.125, 0.00, 0.125, 0.25`、下段外側の y `3.375/3.375/3.125`、親指の回転 `LT0/RT2 = 0°`・`LT1 = +8°`・`LT2 = +16°`・`RT1 = -8°`・`RT0 = -16°` と回転中心）を展開し、左右ミラー対称を厳密に再現。キャンバスは 18.5u × 4.688u（48pt 単位で 900 × 237pt）を自動計算します。8x7 の Vial マトリクス（列6はエンコーダでキーに含めない）と 10 レイヤー（Base / Layer 1〜9、実機 Vial キーマップのフォールバック）を全48キー分同梱。
 
 ## キー解決パイプライン
 
@@ -299,7 +299,7 @@ Karabiner-Elements が起動していると、内蔵 Magic Keyboard や Cornix L
 
 - 旧実装はこの戻り値で `IOHIDManager` を即座に閉じて監視を諦めていたため、入力監視が許可済みでもイベントが 1 件も届きませんでした。
 - 現実装は `kIOReturnExclusiveAccess` を致命扱いせず、**アクセス可能なデバイス（Karabiner の仮想キーボード等）を個別に `IOHIDDeviceOpen` して `IOHIDDeviceRegisterInputValueCallback` で監視**し、排他デバイスは診断に記録してスキップします。
-- Karabiner の仮想キーボードは元の物理キーボード（Magic / Cornix LP）を識別できないため、`DeviceLayoutMatcher` は仮想キーボードをどちらのレイアウトとも判定しません。自動判定では仮想キーボードの各イベント時に Cornix BLE キーボードの `HandleReportCount` を読み、増加していれば Cornix LP、変化がなければ Magic Keyboard として切り替えます。Cornix BLE のカウンタが読めない環境では、従来どおり Raw HID マトリクスでの検出を試み、それも不可ならメニューで「Cornix LP (42)」を手動固定してください。
+- Karabiner の仮想キーボードは元の物理キーボード（Magic / Cornix LP）を識別できないため、`DeviceLayoutMatcher` は仮想キーボードをどちらのレイアウトとも判定しません。自動判定では仮想キーボードの各イベント時に Cornix BLE キーボードの `HandleReportCount` を読み、増加していれば Cornix LP、変化がなければ Magic Keyboard として切り替えます。Cornix BLE のカウンタが読めない環境では、従来どおり Raw HID マトリクスでの検出を試み、それも不可ならメニューで「Cornix LP (48)」を手動固定してください。
 - メニューの診断行: `Raw HID ...`（IOReturn と排他クライアント名）、`Cornix BLE レポート: 475 件（service ..., 差分 +2）`、`入力元判定: Cornix LP（BLE レポート数差分）/ Magic Keyboard（Cornix レポート差分なし）/ 未判定`、`最終入力: ... / 押下 / Q (usage 0x14)` を表示します。打鍵しても何も出ない場合は、これらと `HID:` 行の `open 0x...`・デバイス数・値/キー件数を確認してください。
 - メニューの `HID:` 行が次のようになっていれば正常です。
   `入力監視中 / デバイス 1/3 台 / 排他 2 台 / open 0xE00002C5（他プロセスが排他使用中） / 経路 個別デバイス / 値 36 / キー 20 ... / 監視: Karabiner DriverKit VirtualHIDKeyboard 1.8.0`
@@ -353,7 +353,7 @@ ad-hoc 署名はビルドごとに CDHash が変わるため、`.app` を差し�
 - **署名**: ad-hoc 署名のみで、Developer ID 署名・公証（notarization）は行っていません。別マシンへ配布すると Gatekeeper の警告が出ます。再ビルドのたびに署名が変わるため、入力監視の許可を付け直す必要がある場合があります。
 - **非 App Sandbox 前提**: `karabiner.json` 監視・グローバル HID 監視・Raw HID のためサンドボックス化していません。
 - **Raw HID が開けない環境**: macOS の BLE 接続制約やファームウェアの違いで Usage Page `0xFF60` / Usage `0x61` が開けないことがあります。その場合は F13〜F19 フォールバック（監視 ON かつ Raw HID 未接続時）または手動レイヤー切替（監視 OFF 時も有効）を使ってください。Cornix LP のマトリクスは 8x7 固定、Vial プロトコルは 32 バイトレポート前提です。
-- **Karabiner が物理デバイスを排他使用中のデバイス判定**: 内蔵 Magic Keyboard / Cornix LP の物理イベントは Karabiner の仮想キーボード経由になるため、HID デバイス名からは元の物理キーボードを区別できません。自動判定は Cornix BLE キーボードの `HandleReportCount` 差分で行います（BLE 接続された Cornix LP が必要）。カウンタが読めない場合は Raw HID マトリクス検出にフォールバックし、それも不可ならメニューで「Cornix LP (42)」を手動固定してください。`vial.rocks` 使用中は Cornix HID 監視を OFF にする運用のため、自動判定は BLE レポートカウンタで継続し、Raw HID レイヤー連動は手動レイヤーに切り替わります。
+- **Karabiner が物理デバイスを排他使用中のデバイス判定**: 内蔵 Magic Keyboard / Cornix LP の物理イベントは Karabiner の仮想キーボード経由になるため、HID デバイス名からは元の物理キーボードを区別できません。自動判定は Cornix BLE キーボードの `HandleReportCount` 差分で行います（BLE 接続された Cornix LP が必要）。カウンタが読めない場合は Raw HID マトリクス検出にフォールバックし、それも不可ならメニューで「Cornix LP (48)」を手動固定してください。`vial.rocks` 使用中は Cornix HID 監視を OFF にする運用のため、自動判定は BLE レポートカウンタで継続し、Raw HID レイヤー連動は手動レイヤーに切り替わります。
 - **Headmouse が Raw HID を排他使用中（旧版）**: 旧 Headmouse は Raw HID を seize して開くため、KeyOverlay の Raw HID オープンは `0xE00002C5` になり、実機からのキーマップ取得・Raw マトリクスレイヤー解決はできません。その間、KeyOverlay は自動再試行を続けつつ、入力元判定は BLE キーボードレポート数で継続し、レイヤーは同梱 Vial 定義 / 読み込んだ `.vil` / F13〜F19 / 手動選択を使用します。旧 Headmouse の終了または非排他版への差し替え後は自動で接続します。
 - **Vial ロック中**: Vial ファームウェアのロック中は VIA コマンドが無効なため、行列・キーマップは取得できません。KeyOverlay は自動アンロックせず、ロック中と解除コンボを表示して約 1 秒ごとに再確認します。Headmouse の解除案内に従って解除すると自動再開します。
 - **Karabiner による排他デバイス**: 物理キーボードは `0xE00002C5` で開けないためスキップされます。これは異常ではなく Karabiner 運用時の想定動作です。仮想キーボードが存在しない環境で排他デバイスしかない場合は、メニューの `HID:` 診断に「排他 N 台」と表示されます。
@@ -361,7 +361,7 @@ ad-hoc 署名はビルドごとに CDHash が変わるため、`.app` を差し�
 - **Karabiner の未対応範囲**: `from.simultaneous`、`frontmost_application_if` / `frontmost_application_unless` などの未対応条件を含むマニピュレータは誤適用を避けるため一致しません。`type` が `basic` 以外のもの、`to_delayed_action`、`to_if_alone` / `to_if_held_down` の遅延タイミング評価、`fn_function_keys` のラベル反映は未対応です（`fn_function_keys` はパース・保持のみ）。`devices` の全デバイス向け（identifiers 空）エントリは無視されます。
 - **Vial `.vil` の表現差**: `layout` / `layers` / `keymap` の 2D/3D・フラット配列と数値キーコードに対応しますが、一般的な基本キーコード・`MO` / `LT` / `MT` / モディファイアラッパー以外の特殊な QMK キーコードは生の値や文字列のまま表示されます。
 - **Apple 内蔵キーボードの Fn**: `fn` キーは表示用に同梱していますが、Apple の標準 HID ドライバ環境では Fn 単独が Page `0x07` の usage として通知されない場合があり、その場合は押下ハイライトされません。Touch ID キーも表示専用です。
-- **レイアウト JSON の追加**: スキーマとローダーはデータ駆動ですが、同梱読み込みは `LayoutPresetID`（`magic_keyboard_jis` / `cornix_lp_42`）に対応します。キーを変更する場合は `Sources/KeyOverlayCore/Resources/Presets/` の JSON を編集して再ビルドしてください（任意の外部 JSON をメニューからインポートする UI はありません）。
+- **レイアウト JSON の追加**: スキーマとローダーはデータ駆動ですが、同梱読み込みは `LayoutPresetID`（`magic_keyboard_jis` / `cornix_lp_48`）に対応します。`LayoutPresetID.cornixLP42` の case 名と `LayoutSelection.cornixLP42` の保存 raw 値 `cornix_lp_42` は既存設定との互換のため残しています。キーを変更する場合は `Sources/KeyOverlayCore/Resources/Presets/` の JSON を編集して再ビルドしてください（任意の外部 JSON をメニューからインポートする UI はありません）。
 - **フェードアウトメニュー**: メニューは 4 つの既定値を提供します。`AppModel.setFadeOutDelay` 自体は 0.1 秒以上の任意値を受け付けます。
 - **画面表示の実機確認**: Karabiner 排他環境（macOS 27 / Karabiner DriverKit VirtualHIDKeyboard）で、`IOHIDManagerOpen=0xE00002C5` の下で個別デバイス監視・打鍵表示・1.4 秒フェードアウトを確認しました。Liquid Glass の見た目・複数ディスプレイ間のドラッグは環境により目視確認が必要です。
 
@@ -372,4 +372,4 @@ cd keyboard-overlay
 swift test
 ```
 
-`Tests/KeyOverlayTests/` の 10 テストクラス・92 テスト（`TestSupport.swift` を含む 11 ファイル）で、JIS 変換表、両プリセットの全キー網羅と物理座標、`.vil` パーサー、Vial の TRNS フォールバック / MO / LT、Raw HID プロトコル、unlock 状態デコードと応答ヘッダ・値 ID・オフセット・長さの照合、Karabiner パーサーと変数状態機械、デバイス判定とレイヤーモード、フェードと位置永続化、Raw HID サービスの表示中のみポーリング / OFF 時即時クローズ / 排他失敗のバックオフ再試行 / Vial ロック中の取得停止と解除後再開 / 他クライアント応答混線の無視とタイムアウト非誤確定、HID 診断サマリー、BLE レポート差分による仮想キーボード背後の入力元判定（Headmouse 排他時を含む）、取得した Vial キーマップと Raw 行列によるレイヤー表示切替を含む AppModel 全体の統合動作を検証します。
+`Tests/KeyOverlayTests/` の 10 テストクラス・93 テスト（`TestSupport.swift` を含む 11 ファイル）で、JIS 変換表、両プリセットの全キー網羅と物理座標、`.vil` パーサー、Vial の TRNS フォールバック / MO / LT、Raw HID プロトコル、unlock 状態デコードと応答ヘッダ・値 ID・オフセット・長さの照合、Karabiner パーサーと変数状態機械、デバイス判定とレイヤーモード、フェードと位置永続化、Raw HID サービスの表示中のみポーリング / OFF 時即時クローズ / 排他失敗のバックオフ再試行 / Vial ロック中の取得停止と解除後再開 / 他クライアント応答混線の無視とタイムアウト非誤確定、HID 診断サマリー、BLE レポート差分による仮想キーボード背後の入力元判定（Headmouse 排他時を含む）、取得した Vial キーマップと Raw 行列によるレイヤー表示切替を含む AppModel 全体の統合動作を検証します。

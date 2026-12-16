@@ -149,138 +149,258 @@ final class PresetTests: XCTestCase {
         }
     }
 
-    func testCornixLP42Has42KeysAndSplitStructure() throws {
+    func testCornixLP48Has48KeysAndSplitStructure() throws {
         let cornix = try XCTUnwrap(presets[.cornixLP42])
-        XCTAssertEqual(cornix.keys.count, 42)
-        XCTAssertEqual(Set(cornix.keys.map(\.id)).count, 42)
-        XCTAssertEqual(Set(cornix.keys.compactMap(\.matrix)).count, 42)
+        XCTAssertEqual(cornix.presetId, .cornixLP42)
+        XCTAssertEqual(cornix.presetId.rawValue, "cornix_lp_48")
+        XCTAssertTrue(cornix.name.contains("48"))
+        XCTAssertEqual(cornix.keys.count, 48)
+        XCTAssertEqual(Set(cornix.keys.map(\.id)).count, 48)
+        XCTAssertEqual(Set(cornix.keys.compactMap(\.matrix)).count, 48)
 
-        let leftIDs = cornix.keys.filter { $0.id.hasPrefix("L") && $0.id != "LT0" && $0.id != "LT1" && $0.id != "LT2" }
-        let rightIDs = cornix.keys.filter { $0.id.hasPrefix("R") && !$0.id.hasPrefix("RT") }
-        let leftThumbs = cornix.keys.filter { ["LT0", "LT1", "LT2"].contains($0.id) }
-        let rightThumbs = cornix.keys.filter { ["RT0", "RT1", "RT2"].contains($0.id) }
-        XCTAssertEqual(leftIDs.count, 18)
-        XCTAssertEqual(rightIDs.count, 18)
-        XCTAssertEqual(leftThumbs.count, 3)
-        XCTAssertEqual(rightThumbs.count, 3)
-        XCTAssertEqual(leftIDs.count + leftThumbs.count, 21)
-        XCTAssertEqual(rightIDs.count + rightThumbs.count, 21)
+        // 4 rows x 6 columns per hand: matrix rows 0...3 and 4...7, cols 0...5.
+        let expectedMatrices = Set(
+            (0..<8).flatMap { row in (0..<6).map { MatrixPosition(row: row, col: $0) } }
+        )
+        XCTAssertEqual(Set(cornix.keys.compactMap(\.matrix)), expectedMatrices)
+        XCTAssertEqual(cornix.matrixDimensions?.rows, 8)
+        XCTAssertEqual(cornix.matrixDimensions?.cols, 7)
+        XCTAssertTrue(
+            cornix.keys.allSatisfy { $0.matrix?.col != 6 },
+            "matrix column 6 is reserved for the rotary encoders, not physical keys"
+        )
 
-        // Each hand: 3 rows x 6 columns in matrix coordinates.
-        for row in 0..<3 {
-            for col in 0..<6 {
-                XCTAssertNotNil(cornix.key(id: "L\(row)\(col)"))
-                // Right hand matrix columns are mirrored (inner col 5 ... outer col 0).
-                let rightID = "R\(row)\(col)"
-                let rightKey = try XCTUnwrap(cornix.key(id: rightID))
-                XCTAssertEqual(rightKey.matrix, MatrixPosition(row: 4 + row, col: 5 - col), "matrix for \(rightID)")
-            }
+        // Every hand has 4 x 6 = 24 keys, including the three extra bottom-row keys.
+        let leftKeys = cornix.keys.filter { ($0.matrix?.row ?? -1) < 4 }
+        let rightKeys = cornix.keys.filter { ($0.matrix?.row ?? -1) >= 4 }
+        XCTAssertEqual(leftKeys.count, 24)
+        XCTAssertEqual(rightKeys.count, 24)
+
+        let bottomLeft = [MatrixPosition(row: 3, col: 0), MatrixPosition(row: 3, col: 1), MatrixPosition(row: 3, col: 2)]
+        let bottomRight = [MatrixPosition(row: 7, col: 0), MatrixPosition(row: 7, col: 1), MatrixPosition(row: 7, col: 2)]
+        for matrix in bottomLeft + bottomRight {
+            XCTAssertTrue(cornix.keys.contains { $0.matrix == matrix }, "missing key at \(matrix)")
         }
+        XCTAssertEqual(cornix.key(id: "L30")?.matrix, MatrixPosition(row: 3, col: 0))
+        XCTAssertEqual(cornix.key(id: "L31")?.matrix, MatrixPosition(row: 3, col: 1))
+        XCTAssertEqual(cornix.key(id: "L32")?.matrix, MatrixPosition(row: 3, col: 2))
+        XCTAssertEqual(cornix.key(id: "R70")?.matrix, MatrixPosition(row: 7, col: 0))
+        XCTAssertEqual(cornix.key(id: "R71")?.matrix, MatrixPosition(row: 7, col: 1))
+        XCTAssertEqual(cornix.key(id: "R72")?.matrix, MatrixPosition(row: 7, col: 2))
+
         XCTAssertEqual(cornix.key(id: "LT0")?.matrix, MatrixPosition(row: 3, col: 3))
         XCTAssertEqual(cornix.key(id: "LT1")?.matrix, MatrixPosition(row: 3, col: 4))
         XCTAssertEqual(cornix.key(id: "LT2")?.matrix, MatrixPosition(row: 3, col: 5))
         XCTAssertEqual(cornix.key(id: "RT0")?.matrix, MatrixPosition(row: 7, col: 5))
         XCTAssertEqual(cornix.key(id: "RT1")?.matrix, MatrixPosition(row: 7, col: 4))
         XCTAssertEqual(cornix.key(id: "RT2")?.matrix, MatrixPosition(row: 7, col: 3))
-        XCTAssertEqual(cornix.matrixDimensions?.rows, 8)
-        XCTAssertEqual(cornix.matrixDimensions?.cols, 7)
     }
 
-    func testCornixColumnStaggerAndThumbRotations() throws {
+    func testCornixLP48ColumnStaggerBottomRowAndThumbGeometry() throws {
         let cornix = try XCTUnwrap(presets[.cornixLP42])
-        let leftStagger = [0.45, 0.20, 0.00, 0.10, 0.25, 0.40]
-        let rightStagger = [0.40, 0.25, 0.10, 0.00, 0.20, 0.45]
-        for col in 0..<6 {
-            for row in 0..<3 {
+        let stagger = [0.375, 0.375, 0.125, 0.0, 0.125, 0.25]
+        for row in 0..<3 {
+            for col in 0..<6 {
                 let leftKey = try XCTUnwrap(cornix.key(id: "L\(row)\(col)"))
-                XCTAssertEqual(leftKey.x, Double(col), accuracy: 0.0001)
-                XCTAssertEqual(leftKey.y, leftStagger[col] + Double(row), accuracy: 0.0001)
+                XCTAssertEqual(leftKey.x, 0.5 + Double(col), accuracy: 0.0001)
+                XCTAssertEqual(leftKey.y, stagger[col] + Double(row), accuracy: 0.0001)
                 XCTAssertEqual(leftKey.w, 1.0, accuracy: 0.0001)
                 XCTAssertEqual(leftKey.h, 1.0, accuracy: 0.0001)
                 XCTAssertEqual(leftKey.r, 0)
 
-                let rightKey = try XCTUnwrap(cornix.key(id: "R\(row)\(col)"))
-                XCTAssertEqual(rightKey.x, 10.0 + Double(col), accuracy: 0.0001)
-                XCTAssertEqual(rightKey.y, rightStagger[col] + Double(row), accuracy: 0.0001)
+                let rightKey = try XCTUnwrap(
+                    cornix.keys.first { $0.matrix == MatrixPosition(row: 4 + row, col: col) }
+                )
+                XCTAssertEqual(rightKey.x, 18.0 - Double(col), accuracy: 0.0001)
+                XCTAssertEqual(rightKey.y, stagger[col] + Double(row), accuracy: 0.0001)
+                XCTAssertEqual(rightKey.w, 1.0, accuracy: 0.0001)
+                XCTAssertEqual(rightKey.h, 1.0, accuracy: 0.0001)
+                XCTAssertEqual(rightKey.r, 0)
             }
         }
         // Distinct column offsets prove the columns are staggered, not a uniform grid.
         let leftColumnTops = Set((0..<6).map { col in cornix.key(id: "L0\(col)")!.y })
-        XCTAssertEqual(leftColumnTops.count, 6)
-        XCTAssertGreaterThan(leftColumnTops.max()! - leftColumnTops.min()!, 0.2)
+        XCTAssertEqual(leftColumnTops.count, 4)
+        XCTAssertGreaterThan(leftColumnTops.max()! - leftColumnTops.min()!, 0.36)
 
-        // All six thumb keys have physical rotations and center pivots.
-        let thumbs = ["LT0", "LT1", "LT2", "RT0", "RT1", "RT2"]
-        var angles = Set<Double>()
-        for id in thumbs {
-            let key = try XCTUnwrap(cornix.key(id: id))
-            XCTAssertNotEqual(key.r, 0, "\(id) must be rotated")
+        // Bottom row has six keys per hand: three staggered outer keys and three
+        // thumb-cluster keys. The first thumb key is axis-aligned; the next two
+        // fan at +8/+16 degrees on the left and mirror at -8/-16 on the right.
+        XCTAssertEqual(cornix.key(id: "L30")?.x ?? 0, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "L30")?.y ?? 0, 3.375, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "L31")?.x ?? 0, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "L31")?.y ?? 0, 3.375, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "L32")?.x ?? 0, 2.5, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "L32")?.y ?? 0, 3.125, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "R70")?.x ?? 0, 18.0, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "R70")?.y ?? 0, 3.375, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "R71")?.x ?? 0, 17.0, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "R71")?.y ?? 0, 3.375, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "R72")?.x ?? 0, 16.0, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "R72")?.y ?? 0, 3.125, accuracy: 0.0001)
+
+        let lt0 = try XCTUnwrap(cornix.key(id: "LT0"))
+        let lt1 = try XCTUnwrap(cornix.key(id: "LT1"))
+        let lt2 = try XCTUnwrap(cornix.key(id: "LT2"))
+        let rt0 = try XCTUnwrap(cornix.key(id: "RT0"))
+        let rt1 = try XCTUnwrap(cornix.key(id: "RT1"))
+        let rt2 = try XCTUnwrap(cornix.key(id: "RT2"))
+        XCTAssertEqual(lt0.x, 4.1667, accuracy: 0.0001)
+        XCTAssertEqual(lt0.y, 3.425, accuracy: 0.0001)
+        XCTAssertEqual(lt0.r, 0, accuracy: 0.0001)
+        XCTAssertEqual(rt2.x, 14.3333, accuracy: 0.0001)
+        XCTAssertEqual(rt2.y, 3.425, accuracy: 0.0001)
+        XCTAssertEqual(rt2.r, 0, accuracy: 0.0001)
+        XCTAssertEqual(lt1.r, 8, accuracy: 0.0001)
+        XCTAssertEqual(lt2.r, 16, accuracy: 0.0001)
+        XCTAssertEqual(rt1.r, -8, accuracy: 0.0001)
+        XCTAssertEqual(rt0.r, -16, accuracy: 0.0001)
+        for key in [lt1, lt2, rt0, rt1] {
             XCTAssertEqual(key.rx, 0.5, accuracy: 0.0001)
             XCTAssertEqual(key.ry, 0.5, accuracy: 0.0001)
-            angles.insert(key.r)
         }
-        XCTAssertEqual(angles.count, 6, "each thumb key has its own fan angle")
-        XCTAssertEqual(cornix.key(id: "LT0")?.r ?? 0, -18, accuracy: 0.0001)
-        XCTAssertEqual(cornix.key(id: "LT2")?.r ?? 0, 8, accuracy: 0.0001)
-        XCTAssertEqual(cornix.key(id: "RT0")?.r ?? 0, -8, accuracy: 0.0001)
-        XCTAssertEqual(cornix.key(id: "RT2")?.r ?? 0, 18, accuracy: 0.0001)
 
-        // Rotated thumb keys stay inside the computed bounds and canvas includes them.
+        // Final rotated centers expand the KLE r/rx/ry pivots exactly.
+        let lt1Center = finalCenter(of: lt1)
+        let lt2Center = finalCenter(of: lt2)
+        let rt1Center = finalCenter(of: rt1)
+        let rt0Center = finalCenter(of: rt0)
+        XCTAssertEqual(lt1Center.x, 5.785416, accuracy: 0.0001)
+        XCTAssertEqual(lt1Center.y, 3.999501, accuracy: 0.0001)
+        XCTAssertEqual(lt2Center.x, 6.942199, accuracy: 0.0001)
+        XCTAssertEqual(lt2Center.y, 4.069742, accuracy: 0.0001)
+        XCTAssertEqual(rt1Center.x, 13.714584, accuracy: 0.0001)
+        XCTAssertEqual(rt1Center.y, 3.999501, accuracy: 0.0001)
+        XCTAssertEqual(rt0Center.x, 12.557801, accuracy: 0.0001)
+        XCTAssertEqual(rt0Center.y, 4.069742, accuracy: 0.0001)
+
+        // The two hands are exact mirror images across x = 9.75.
+        for row in 0..<4 {
+            for col in 0..<6 {
+                let left = try XCTUnwrap(cornix.keys.first { $0.matrix == MatrixPosition(row: row, col: col) })
+                let right = try XCTUnwrap(cornix.keys.first { $0.matrix == MatrixPosition(row: row + 4, col: col) })
+                let lc = finalCenter(of: left)
+                let rc = finalCenter(of: right)
+                XCTAssertEqual(lc.x + rc.x, 19.5, accuracy: 0.0001, "mirror x for \(left.id)/\(right.id)")
+                XCTAssertEqual(lc.y, rc.y, accuracy: 0.0001, "mirror y for \(left.id)/\(right.id)")
+                XCTAssertEqual(right.r, -left.r, accuracy: 0.0001, "mirror rotation for \(left.id)/\(right.id)")
+            }
+        }
+
+        // Bounds/canvas are derived from the 18.5u-wide, rotated-thumb layout.
         let geometry = LayoutGeometry(keys: cornix.keys)
         let bounds = geometry.contentBoundsUnits()
-        XCTAssertEqual(bounds.width, 16.0, accuracy: 0.2)
-        XCTAssertGreaterThan(bounds.height, 5.0)
-        XCTAssertGreaterThanOrEqual(bounds.minX, 0)
-        XCTAssertGreaterThanOrEqual(bounds.minY, 0)
+        XCTAssertEqual(bounds.minX, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(bounds.minY, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(bounds.maxX, 19.0, accuracy: 0.0001)
+        XCTAssertEqual(bounds.width, 18.5, accuracy: 0.0001)
+        XCTAssertEqual(bounds.height, 4.688191, accuracy: 0.0001)
         let canvas = geometry.canvasSizePoints()
-        XCTAssertGreaterThan(canvas.width, bounds.width * geometry.unitSize - 0.001)
-        XCTAssertGreaterThan(canvas.height, bounds.height * geometry.unitSize - 0.001)
+        XCTAssertEqual(canvas.width, 900, accuracy: 0.001)
+        XCTAssertEqual(canvas.height, 237, accuracy: 0.001)
+        let originOffset = geometry.keyOriginOffsetUnits()
+        XCTAssertEqual(originOffset.x, LayoutGeometry.canvasPaddingUnits - bounds.minX, accuracy: 0.0001)
+        XCTAssertEqual(originOffset.y, LayoutGeometry.canvasPaddingUnits - bounds.minY, accuracy: 0.0001)
     }
 
-    func testCornixPresetIncludesCompleteVialLayers() throws {
+    func testCornixPresetIncludesComplete10LayerVialKeymapAndResolution() throws {
         let cornix = try XCTUnwrap(presets[.cornixLP42])
         let layers = try XCTUnwrap(cornix.layers)
-        XCTAssertEqual(layers.map(\.name), ["Base", "Symbols", "Nav"])
-        XCTAssertEqual(layers.count, 3)
+        XCTAssertEqual(layers.count, 10)
+        XCTAssertEqual(layers.map(\.name), ["Base", "Layer 1", "Layer 2", "Layer 3", "Layer 4", "Layer 5", "Layer 6", "Layer 7", "Layer 8", "Layer 9"])
         for layer in layers {
-            XCTAssertEqual(Set(layer.keys.keys), Set(cornix.keys.map(\.id)), "layer \(layer.name) must define all 42 keys")
+            XCTAssertEqual(Set(layer.keys.keys), Set(cornix.keys.map(\.id)), "layer \(layer.name) must define all 48 keys")
         }
         for key in cornix.keys {
             XCTAssertEqual(layers[0].keys[key.id], key.defaultCode, "base layer/defaultCode mismatch for \(key.id)")
         }
-        XCTAssertEqual(layers[0].keys["LT0"], "MO(1)")
-        XCTAssertEqual(layers[0].keys["RT0"], "MO(2)")
-        XCTAssertEqual(layers[1].keys["L01"], "KC_1")
-        XCTAssertEqual(layers[1].keys["L00"], "KC_TRNS")
-        XCTAssertEqual(layers[2].keys["R10"], "KC_LEFT")
+        // The six added bottom-row keys carry the real device fallback codes.
+        XCTAssertEqual(cornix.key(id: "L30")?.defaultCode, "KC_LCTL")
+        XCTAssertEqual(cornix.key(id: "L31")?.defaultCode, "KC_LGUI")
+        XCTAssertEqual(cornix.key(id: "L32")?.defaultCode, "KC_LALT")
+        XCTAssertEqual(cornix.key(id: "R70")?.defaultCode, "KC_RGHT")
+        XCTAssertEqual(cornix.key(id: "R71")?.defaultCode, "KC_DOWN")
+        XCTAssertEqual(cornix.key(id: "R72")?.defaultCode, "KC_LEFT")
+        XCTAssertEqual(cornix.key(id: "LT0")?.defaultCode, "KC_LSFT")
+        XCTAssertEqual(cornix.key(id: "LT1")?.defaultCode, "KC_LALT")
+        XCTAssertEqual(cornix.key(id: "RT0")?.defaultCode, "LT(1, KC_SPC)")
+        XCTAssertEqual(cornix.key(id: "RT2")?.defaultCode, "LT(2, KC_ENT)")
 
         let keymap = try XCTUnwrap(VialKeymap.fromPreset(cornix))
-        XCTAssertEqual(keymap.layerCount, 3)
+        XCTAssertEqual(keymap.layerCount, 10)
         XCTAssertEqual(keymap.rows, 8)
         XCTAssertEqual(keymap.cols, 7)
-        XCTAssertEqual(keymap.layerNames, ["Base", "Symbols", "Nav"])
-        XCTAssertEqual(keymap.rawKeycode(layer: 0, position: MatrixPosition(row: 3, col: 3)), "MO(1)")
-        XCTAssertEqual(keymap.rawKeycode(layer: 1, position: MatrixPosition(row: 0, col: 1)), "KC_1")
-        XCTAssertEqual(keymap.rawKeycode(layer: 0, position: MatrixPosition(row: 7, col: 5)), "MO(2)")
+        XCTAssertEqual(keymap.layerNames, layers.map(\.name))
+        XCTAssertEqual(keymap.rawKeycode(layer: 0, position: MatrixPosition(row: 3, col: 0)), "KC_LCTL")
+        XCTAssertEqual(keymap.rawKeycode(layer: 0, position: MatrixPosition(row: 7, col: 2)), "KC_LEFT")
+        XCTAssertEqual(keymap.rawKeycode(layer: 0, position: MatrixPosition(row: 7, col: 5)), "LT(1, KC_SPC)")
+        XCTAssertEqual(keymap.rawKeycode(layer: 1, position: MatrixPosition(row: 5, col: 5)), "KC_LEFT")
+        XCTAssertEqual(keymap.rawKeycode(layer: 2, position: MatrixPosition(row: 0, col: 1)), "LSFT(KC_1)")
+        // Encoder cells in matrix column 6 are never counted as physical keys.
+        XCTAssertEqual(keymap.rawKeycode(layer: 0, position: MatrixPosition(row: 2, col: 6)), "KC_NO")
+        XCTAssertEqual(keymap.rawKeycode(layer: 0, position: MatrixPosition(row: 5, col: 6)), "KC_NO")
+
+        // LT(|) layer resolution and hold-source highlighting with the real keymap.
+        let resolver = VialLayerResolver(keymap: keymap)
+        let spaceLayer = MatrixPosition(row: 7, col: 5) // RT0 LT(1, KC_SPC)
+        let symbolLayer = MatrixPosition(row: 7, col: 3) // RT2 LT(2, KC_ENT)
+        XCTAssertEqual(resolver.activeLayer(heldPositions: []), 0)
+        XCTAssertEqual(resolver.activeLayer(heldPositions: [spaceLayer]), 1)
+        XCTAssertEqual(resolver.activeLayer(heldPositions: [symbolLayer]), 2)
+        XCTAssertEqual(resolver.activeLayer(heldPositions: [spaceLayer, symbolLayer]), 2)
+        XCTAssertEqual(resolver.layerHoldSourcePositions(heldPositions: [spaceLayer], activeLayer: 1), [spaceLayer])
+        XCTAssertEqual(
+            resolver.layerHoldSourcePositions(heldPositions: [spaceLayer, symbolLayer], activeLayer: 2),
+            [spaceLayer, symbolLayer]
+        )
+
+        func presentation(keyID: String, layer: Int, shifted: Bool = false) throws -> QMKKeyPresentation {
+            let key = try XCTUnwrap(cornix.key(id: keyID))
+            return resolver.qmkPresentation(for: key, activeLayer: layer, shifted: shifted)
+        }
+        XCTAssertEqual(try presentation(keyID: "R10", layer: 1).mainLabel, "←")
+        XCTAssertEqual(try presentation(keyID: "R11", layer: 1).mainLabel, "↓")
+        XCTAssertEqual(try presentation(keyID: "R12", layer: 1).mainLabel, "↑")
+        XCTAssertEqual(try presentation(keyID: "R13", layer: 1).mainLabel, "→")
+        XCTAssertEqual(try presentation(keyID: "L01", layer: 2).mainLabel, "!")
+        XCTAssertEqual(try presentation(keyID: "R02", layer: 2).mainLabel, "7")
+        XCTAssertEqual(try presentation(keyID: "R10", layer: 2).mainLabel, "@")
+        XCTAssertEqual(try presentation(keyID: "L00", layer: 0).mainLabel, "Esc")
     }
 
     func testCornixJSONHasCompleteSchemaFields() throws {
-        let url = try XCTUnwrap(presetURL(id: "cornix_lp_42"))
+        let url = try XCTUnwrap(presetURL(id: "cornix_lp_48"))
         let raw = try Data(contentsOf: url)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+        XCTAssertEqual(object["presetId"] as? String, "cornix_lp_48")
+        XCTAssertEqual(object["name"] as? String, "Cornix LP (48 keys)")
         let rawKeys = try XCTUnwrap(object["keys"] as? [[String: Any]])
-        XCTAssertEqual(rawKeys.count, 42)
+        XCTAssertEqual(rawKeys.count, 48)
         for rawKey in rawKeys {
             for field in ["id", "matrix", "x", "y", "w", "h", "r", "rx", "ry", "shape", "defaultCode"] {
                 XCTAssertNotNil(rawKey[field], "missing field \(field) in \(rawKey["id"] ?? "?")")
             }
+            let matrix = try XCTUnwrap(rawKey["matrix"] as? [Int])
+            XCTAssertEqual(matrix.count, 2)
+            XCTAssertTrue((0..<8).contains(matrix[0]))
+            XCTAssertTrue((0..<6).contains(matrix[1]), "column 6 is encoder-only")
         }
         let rawLayers = try XCTUnwrap(object["layers"] as? [[String: Any]])
-        XCTAssertEqual(rawLayers.count, 3)
+        XCTAssertEqual(rawLayers.count, 10)
         for layer in rawLayers {
             let keys = try XCTUnwrap(layer["keys"] as? [String: String])
-            XCTAssertEqual(keys.count, 42)
+            XCTAssertEqual(keys.count, 48)
         }
+    }
+
+    private func finalCenter(of key: KeyDefinition) -> CGPoint {
+        let cell = CGRect(x: key.x, y: key.y, width: key.w, height: key.h)
+        let bounds = LayoutGeometry.rotatedBounds(
+            of: cell,
+            degrees: key.r,
+            pivot: CGPoint(x: key.x + key.rx, y: key.y + key.ry)
+        )
+        return CGPoint(x: bounds.midX, y: bounds.midY)
     }
 
     func testGlassContainerSpacingIsSmallerThanPhysicalKeyGap() {

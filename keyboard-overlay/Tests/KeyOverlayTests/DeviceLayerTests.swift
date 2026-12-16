@@ -89,12 +89,12 @@ final class DeviceLayerTests: XCTestCase {
             rawHIDConnected: false,
             fallbackFnLayerEnabled: true,
             manualLayerIndex: 2,
-            layerCount: 3
+            layerCount: 10
         )
         var status = state.effectiveLayer(resolver: resolver)
         XCTAssertEqual(status.index, 2)
         XCTAssertEqual(status.source, .manual)
-        XCTAssertEqual(status.name, "Nav")
+        XCTAssertEqual(status.name, "Layer 2")
 
         // Monitoring ON but Raw HID not connected: manual layer is still the fallback.
         state.setMonitoringEnabled(true)
@@ -106,11 +106,11 @@ final class DeviceLayerTests: XCTestCase {
         state.selectManualLayer(0)
         XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 0)
         state.previousManualLayer()
-        XCTAssertEqual(state.manualLayerIndex, 2)
+        XCTAssertEqual(state.manualLayerIndex, 9)
         state.nextManualLayer()
         XCTAssertEqual(state.manualLayerIndex, 0)
         state.selectManualLayer(99)
-        XCTAssertEqual(state.manualLayerIndex, 2)
+        XCTAssertEqual(state.manualLayerIndex, 9)
         state.selectManualLayer(-5)
         XCTAssertEqual(state.manualLayerIndex, 0)
         state.setLayerCount(2)
@@ -126,25 +126,25 @@ final class DeviceLayerTests: XCTestCase {
             rawHIDConnected: false,
             fallbackFnLayerEnabled: true,
             manualLayerIndex: 0,
-            layerCount: 3
+            layerCount: 10
         )
         XCTAssertTrue(state.handleFallbackHIDEvent(usage: 0x68, isDown: true)) // F13 → layer 1
         XCTAssertFalse(state.handleFallbackHIDEvent(usage: 0x14, isDown: true)) // Q is not a fallback key
         var status = state.effectiveLayer(resolver: resolver)
         XCTAssertEqual(status.index, 1)
         XCTAssertEqual(status.source, .fnKeyFallback)
-        XCTAssertEqual(status.name, "Symbols")
+        XCTAssertEqual(status.name, "Layer 1")
 
         _ = state.handleFallbackHIDEvent(usage: 0x69, isDown: true) // F14 → layer 2
         status = state.effectiveLayer(resolver: resolver)
         XCTAssertEqual(status.index, 2)
-        XCTAssertEqual(status.name, "Nav")
+        XCTAssertEqual(status.name, "Layer 2")
 
-        // F19 maps to layer 7 but is clamped to available layers (3 layers → index 2).
+        // F19 maps to layer 7 (all 10 layers are present).
         state.handleFallbackHIDEvent(usage: 0x69, isDown: false)
         state.handleFallbackHIDEvent(usage: 0x68, isDown: false)
         _ = state.handleFallbackHIDEvent(usage: 0x6E, isDown: true) // F19
-        XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 2)
+        XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 7)
 
         // Release returns to manual layer.
         state.selectManualLayer(1)
@@ -169,7 +169,7 @@ final class DeviceLayerTests: XCTestCase {
             rawHIDConnected: false,
             fallbackFnLayerEnabled: true,
             manualLayerIndex: 1,
-            layerCount: 3
+            layerCount: 10
         )
         _ = state.handleFallbackHIDEvent(usage: 0x68, isDown: true)
         let status = state.effectiveLayer(resolver: resolver)
@@ -184,32 +184,32 @@ final class DeviceLayerTests: XCTestCase {
             rawHIDConnected: true,
             fallbackFnLayerEnabled: true,
             manualLayerIndex: 0,
-            layerCount: 3
+            layerCount: 10
         )
-        let mo1 = MatrixPosition(row: 3, col: 3)
-        let mo2 = MatrixPosition(row: 7, col: 5)
+        let lt1 = MatrixPosition(row: 7, col: 5)
+        let lt2 = MatrixPosition(row: 7, col: 3)
         var status = state.effectiveLayer(resolver: resolver)
         XCTAssertEqual(status.index, 0)
         XCTAssertEqual(status.source, .base)
 
-        state.updateRawMatrix([mo1])
+        state.updateRawMatrix([lt1])
         status = state.effectiveLayer(resolver: resolver)
         XCTAssertEqual(status.index, 1)
         XCTAssertEqual(status.source, .rawHID)
-        XCTAssertEqual(status.name, "Symbols")
+        XCTAssertEqual(status.name, "Layer 1")
         XCTAssertEqual(
             state.layerHoldSourcePositions(resolver: resolver, activeLayer: 1),
-            [mo1]
+            [lt1]
         )
 
-        state.updateRawMatrix([mo1, mo2])
+        state.updateRawMatrix([lt1, lt2])
         status = state.effectiveLayer(resolver: resolver)
         XCTAssertEqual(status.index, 2)
         XCTAssertEqual(status.source, .rawHID)
-        XCTAssertEqual(status.name, "Nav")
+        XCTAssertEqual(status.name, "Layer 2")
         XCTAssertEqual(
             state.layerHoldSourcePositions(resolver: resolver, activeLayer: 2),
-            [mo1, mo2]
+            [lt1, lt2]
         )
 
         state.updateRawMatrix([])
@@ -222,10 +222,10 @@ final class DeviceLayerTests: XCTestCase {
         var state = CornixLayerState(
             monitoringEnabled: true,
             rawHIDConnected: true,
-            rawHeldPositions: [MatrixPosition(row: 3, col: 3)],
+            rawHeldPositions: [MatrixPosition(row: 7, col: 5)],
             fallbackFnLayerEnabled: true,
             manualLayerIndex: 2,
-            layerCount: 3
+            layerCount: 10
         )
         XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 1)
         state.setRawHIDConnected(false)
@@ -234,7 +234,7 @@ final class DeviceLayerTests: XCTestCase {
         XCTAssertEqual(state.effectiveLayer(resolver: resolver).source, .manual)
 
         state.setRawHIDConnected(true)
-        state.updateRawMatrix([MatrixPosition(row: 3, col: 3)])
+        state.updateRawMatrix([MatrixPosition(row: 7, col: 5)])
         XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 1)
         state.setMonitoringEnabled(false)
         XCTAssertFalse(state.rawHIDConnected)
@@ -242,7 +242,7 @@ final class DeviceLayerTests: XCTestCase {
         XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 2)
         XCTAssertEqual(state.effectiveLayer(resolver: resolver).source, .manual)
         // updateRawMatrix is ignored while monitoring is off.
-        state.updateRawMatrix([MatrixPosition(row: 3, col: 3)])
+        state.updateRawMatrix([MatrixPosition(row: 7, col: 5)])
         XCTAssertTrue(state.rawHeldPositions.isEmpty)
     }
 }

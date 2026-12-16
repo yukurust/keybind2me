@@ -172,7 +172,8 @@ final class AppModelTests: XCTestCase {
         monitor.onEvent?(keyEvent(usage: 0x68, isDown: true)) // F13 -> layer 1
         XCTAssertEqual(model.layerStatus.index, 1)
         XCTAssertEqual(model.layerStatus.source, .fnKeyFallback)
-        XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "1")
+        XCTAssertEqual(model.layerCount, 10)
+        XCTAssertEqual(model.keyPresentation(for: "R10")?.mainLabel, "←")
         monitor.onEvent?(keyEvent(usage: 0x68, isDown: false))
         XCTAssertEqual(model.layerStatus.index, 0)
         XCTAssertEqual(model.layerStatus.source, .manual)
@@ -180,7 +181,7 @@ final class AppModelTests: XCTestCase {
         // Manual layer selection works independently of Raw HID.
         model.selectManualLayer(2)
         XCTAssertEqual(model.layerStatus.index, 2)
-        XCTAssertEqual(model.keyPresentation(for: "R10")?.mainLabel, "←")
+        XCTAssertEqual(model.keyPresentation(for: "R02")?.mainLabel, "7")
 
         // Turning Cornix HID monitoring OFF releases Raw HID handles immediately.
         model.cornixHIDMonitoringEnabled = false
@@ -201,6 +202,60 @@ final class AppModelTests: XCTestCase {
         model.cornixHIDMonitoringEnabled = true
         XCTAssertEqual(transport.startCount, 2)
         XCTAssertTrue(transport.isMonitoring)
+    }
+
+    func testCornixFallbackKeymapHighlightsAll48KeysAndResolvesRealLayers() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        let model = makeModel(
+            defaults: defaults,
+            monitor: monitor,
+            scheduler: ManualFadeScheduler(),
+            transport: transport
+        )
+        defer { model.stop() }
+        model.layoutSelection = .cornixLP42
+        model.start()
+        transport.handler = { _ in .failure(.malformedResponse) }
+        transport.simulateConnect(.cornixLP)
+        XCTAssertTrue(model.rawHIDConnected)
+
+        let preset = model.currentPreset
+        XCTAssertEqual(preset.keys.count, 48)
+        let allMatrices = Set(preset.keys.compactMap(\.matrix))
+        XCTAssertEqual(allMatrices.count, 48)
+
+        // Every one of the 48 matrix positions highlights its physical key,
+        // including the six added bottom-row keys on both halves.
+        model.handleRawMatrixUpdate(allMatrices)
+        for key in preset.keys {
+            XCTAssertEqual(model.keyPresentation(for: key.id)?.isPressed, true, "\(key.id) should highlight")
+        }
+        for keyID in ["L30", "L31", "L32", "R70", "R71", "R72"] {
+            XCTAssertEqual(model.keyPresentation(for: keyID)?.isPressed, true)
+        }
+        model.handleRawMatrixUpdate([])
+        for key in preset.keys {
+            XCTAssertNotEqual(model.keyPresentation(for: key.id)?.isPressed, true, "\(key.id) should clear")
+        }
+
+        // Holding LT(1, KC_SPC) at [7,5] switches the whole overlay to layer 1.
+        model.handleRawMatrixUpdate([MatrixPosition(row: 7, col: 5)])
+        XCTAssertEqual(model.layerStatus.index, 1)
+        XCTAssertEqual(model.layerStatus.source, .rawHID)
+        XCTAssertEqual(model.keyPresentation(for: "R10")?.mainLabel, "←")
+        XCTAssertEqual(model.keyPresentation(for: "R13")?.mainLabel, "→")
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.isPressed, true)
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.isLayerActiveSource, true)
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.layerTarget, 1)
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.mainLabel, "Space")
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.sublabel, "L1")
+
+        model.handleRawMatrixUpdate([])
+        XCTAssertEqual(model.layerStatus.index, 0)
+        XCTAssertEqual(model.keyPresentation(for: "R10")?.mainLabel, "K")
     }
 
     // MARK: - Vial keymap loading
@@ -242,8 +297,10 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "W")
 
         model.restoreBundledVialKeymap()
-        XCTAssertEqual(model.layerCount, 3)
+        XCTAssertEqual(model.layerCount, 10)
         XCTAssertEqual(model.vialSourceText, "内蔵プリセット")
+        model.selectManualLayer(0)
+        XCTAssertEqual(model.keyPresentation(for: "R70")?.mainLabel, "→")
         XCTAssertNil(defaults.string(forKey: SettingsKey.vialKeymapPath))
     }
 

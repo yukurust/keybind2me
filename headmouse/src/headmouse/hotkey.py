@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 log = logging.getLogger(__name__)
@@ -273,6 +273,55 @@ def parse_hotkey(spec: str | None) -> HotkeyBinding | None:
     )
 
 
+# Canonical key names for recording physical key events (first alias in the table wins).
+_KEYCODE_TO_NAME: dict[int, str] = {}
+_KEYCODE_TO_LABEL: dict[int, str] = {}
+for _name, (_code, _label) in _KEY_TABLE.items():
+    _KEYCODE_TO_NAME.setdefault(_code, _name)
+    _KEYCODE_TO_LABEL.setdefault(_code, _label)
+
+
+def relevant_modifiers(modifier_flags: int) -> int:
+    """Only the Ctrl/Option/Shift/Cmd bits (ignores Caps Lock, Fn and device bits)."""
+    return int(modifier_flags) & _RELEVANT
+
+
+def modifier_glyphs(modifier_flags: int) -> str:
+    """The macOS order glyphs for the held modifiers, e.g. ``"⌃⌥⌘"``."""
+    return format_hotkey_label(relevant_modifiers(modifier_flags), "")
+
+
+def key_label_for_event(keycode: int) -> str | None:
+    """Display name of a physical key code, or ``None`` when it is not bindable."""
+    return _KEYCODE_TO_LABEL.get(int(keycode))
+
+
+def key_name_for_event(keycode: int) -> str | None:
+    """Parser key token for a physical key code, or ``None`` when it is not bindable."""
+    return _KEYCODE_TO_NAME.get(int(keycode))
+
+
+def format_key_event_label(keycode: int, modifier_flags: int) -> str:
+    """Live preview label for a key event (even when the combination is invalid)."""
+    label = key_label_for_event(keycode)
+    if label is None:
+        return modifier_glyphs(modifier_flags)
+    return format_hotkey_label(relevant_modifiers(modifier_flags), label)
+
+
+def parse_key_event(keycode: int, modifier_flags: int) -> HotkeyBinding:
+    """Turn a physical NSEvent key press into a binding using the same rules as config."""
+    name = key_name_for_event(keycode)
+    if name is None:
+        raise HotkeyError(f"keycode {keycode} cannot be used as a shortcut")
+    prefix = modifier_glyphs(modifier_flags)
+    spec = f"{prefix}{name}"
+    binding = parse_hotkey(spec)
+    if binding is None:  # pragma: no cover - parse_key_event never passes a disabled value
+        raise HotkeyError(f"keycode {keycode} cannot be disabled")
+    return binding
+
+
 DEFAULT_PAUSE_BINDING = HotkeyBinding(HOTKEY_KEYCODE, HOTKEY_FLAGS, PAUSE_HOTKEY_LABEL)
 DEFAULT_RECENTER_BINDING = HotkeyBinding(
     RECENTER_HOTKEY_KEYCODE, HOTKEY_FLAGS, RECENTER_HOTKEY_LABEL
@@ -289,12 +338,213 @@ DEFAULT_FINE_MODE_BINDING = HotkeyBinding(
 
 
 @dataclass(frozen=True)
+class HotkeyAction:
+    """One assignable command. ``action_id`` matches the ``headmouse trigger`` name."""
+
+    action_id: str
+    default: HotkeyBinding | None = None
+    hold: bool = False
+    # Legacy names returned by GlobalHotkey.dispatch for backwards compatibility.
+    result_alias: str | None = None
+    release_alias: str | None = None
+
+
+# Every action that can be bound to a key from the GUI / config. Derived from the
+# ``headmouse trigger`` actions (except status/activate which are not commands) plus the
+# hold-to-slow ``fine-mode`` action.
+HOTKEY_ACTIONS: tuple[HotkeyAction, ...] = (
+    HotkeyAction("toggle-pause", DEFAULT_PAUSE_BINDING, result_alias="pause"),
+    HotkeyAction(
+        "simple-calibrate",
+        DEFAULT_SIMPLE_CALIBRATE_BINDING,
+        result_alias="simple_calibrate",
+    ),
+    HotkeyAction("recenter", DEFAULT_RECENTER_BINDING, result_alias="recenter"),
+    HotkeyAction("calibrate"),
+    HotkeyAction("toggle-magnet", DEFAULT_MAGNET_TOGGLE_BINDING, result_alias="magnet_toggle"),
+    HotkeyAction("toggle-guard"),
+    HotkeyAction(
+        "fine-mode",
+        DEFAULT_FINE_MODE_BINDING,
+        hold=True,
+        result_alias="fine_mode",
+        release_alias="fine_mode_off",
+    ),
+    HotkeyAction("pause"),
+    HotkeyAction("resume"),
+    HotkeyAction("magnet-on"),
+    HotkeyAction("magnet-off"),
+    HotkeyAction("guard-on"),
+    HotkeyAction("guard-off"),
+    HotkeyAction("fine-on"),
+    HotkeyAction("fine-off"),
+    HotkeyAction("toggle-fine"),
+)
+
+HOTKEY_ACTION_IDS: tuple[str, ...] = tuple(action.action_id for action in HOTKEY_ACTIONS)
+HOTKEY_ACTION_BY_ID: dict[str, HotkeyAction] = {
+    action.action_id: action for action in HOTKEY_ACTIONS
+}
+DEFAULT_HOTKEY_SPECS: dict[str, str] = {
+    action.action_id: (action.default.label if action.default is not None else "")
+    for action in HOTKEY_ACTIONS
+}
+
+# Old config keys (underscore names) mapped to their canonical action IDs.
+LEGACY_HOTKEY_KEYS: dict[str, str] = {
+    "pause": "toggle-pause",
+    "recenter": "recenter",
+    "simple_calibrate": "simple-calibrate",
+    "magnet_toggle": "toggle-magnet",
+    "fine_mode": "fine-mode",
+}
+
+
+_UNSET = object()
+
+
 class HotkeyBindings:
-    pause: HotkeyBinding | None = DEFAULT_PAUSE_BINDING
-    recenter: HotkeyBinding | None = DEFAULT_RECENTER_BINDING
-    simple_calibrate: HotkeyBinding | None = DEFAULT_SIMPLE_CALIBRATE_BINDING
-    magnet_toggle: HotkeyBinding | None = DEFAULT_MAGNET_TOGGLE_BINDING
-    fine_mode: HotkeyBinding | None = DEFAULT_FINE_MODE_BINDING
+    """All action bindings. Keeps the old ``pause``/``recenter``/... keywords for callers."""
+
+    __slots__ = ("_values",)
+
+    def __init__(
+        self,
+        pause: HotkeyBinding | None | object = _UNSET,
+        recenter: HotkeyBinding | None | object = _UNSET,
+        simple_calibrate: HotkeyBinding | None | object = _UNSET,
+        magnet_toggle: HotkeyBinding | None | object = _UNSET,
+        fine_mode: HotkeyBinding | None | object = _UNSET,
+        *,
+        bindings: Mapping[str, HotkeyBinding | None] | None = None,
+    ):
+        values: dict[str, HotkeyBinding | None] = {
+            action.action_id: action.default for action in HOTKEY_ACTIONS
+        }
+        if bindings is not None:
+            for action_id, binding in bindings.items():
+                if action_id not in HOTKEY_ACTION_BY_ID:
+                    raise ValueError(f"unknown hotkey action {action_id!r}")
+                values[action_id] = binding
+        for legacy_name, value in (
+            ("pause", pause),
+            ("recenter", recenter),
+            ("simple_calibrate", simple_calibrate),
+            ("magnet_toggle", magnet_toggle),
+            ("fine_mode", fine_mode),
+        ):
+            if value is not _UNSET:
+                values[LEGACY_HOTKEY_KEYS[legacy_name]] = value  # type: ignore[assignment]
+        self._values = values
+
+    def get(self, action_id: str) -> HotkeyBinding | None:
+        return self._values.get(action_id)
+
+    def __getitem__(self, action_id: str) -> HotkeyBinding | None:
+        return self.get(action_id)
+
+    def items(self) -> tuple[tuple[str, HotkeyBinding | None], ...]:
+        return tuple(
+            (action.action_id, self._values[action.action_id]) for action in HOTKEY_ACTIONS
+        )
+
+    def labels(self) -> dict[str, str]:
+        return {
+            action_id: (binding.label if binding is not None else "")
+            for action_id, binding in self.items()
+        }
+
+    def with_binding(self, action_id: str, binding: HotkeyBinding | None) -> HotkeyBindings:
+        if action_id not in HOTKEY_ACTION_BY_ID:
+            raise ValueError(f"unknown hotkey action {action_id!r}")
+        values = dict(self._values)
+        values[action_id] = binding
+        return HotkeyBindings(bindings=values)
+
+    @property
+    def pause(self) -> HotkeyBinding | None:
+        """Legacy name for the pause/resume toggle action."""
+        return self.get("toggle-pause")
+
+    @property
+    def recenter(self) -> HotkeyBinding | None:
+        return self.get("recenter")
+
+    @property
+    def simple_calibrate(self) -> HotkeyBinding | None:
+        return self.get("simple-calibrate")
+
+    @property
+    def magnet_toggle(self) -> HotkeyBinding | None:
+        return self.get("toggle-magnet")
+
+    @property
+    def fine_mode(self) -> HotkeyBinding | None:
+        return self.get("fine-mode")
+
+    @property
+    def toggle_pause(self) -> HotkeyBinding | None:
+        return self.get("toggle-pause")
+
+    @property
+    def toggle_magnet(self) -> HotkeyBinding | None:
+        return self.get("toggle-magnet")
+
+    @property
+    def toggle_guard(self) -> HotkeyBinding | None:
+        return self.get("toggle-guard")
+
+    @property
+    def toggle_fine(self) -> HotkeyBinding | None:
+        return self.get("toggle-fine")
+
+    @property
+    def calibrate(self) -> HotkeyBinding | None:
+        return self.get("calibrate")
+
+    @property
+    def resume(self) -> HotkeyBinding | None:
+        return self.get("resume")
+
+    @property
+    def magnet_on(self) -> HotkeyBinding | None:
+        return self.get("magnet-on")
+
+    @property
+    def magnet_off(self) -> HotkeyBinding | None:
+        return self.get("magnet-off")
+
+    @property
+    def guard_on(self) -> HotkeyBinding | None:
+        return self.get("guard-on")
+
+    @property
+    def guard_off(self) -> HotkeyBinding | None:
+        return self.get("guard-off")
+
+    @property
+    def fine_on(self) -> HotkeyBinding | None:
+        return self.get("fine-on")
+
+    @property
+    def fine_off(self) -> HotkeyBinding | None:
+        return self.get("fine-off")
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, HotkeyBindings):
+            return NotImplemented
+        return self._values == other._values
+
+    def __hash__(self) -> int:
+        return hash(tuple((action_id, binding) for action_id, binding in self.items()))
+
+    def __repr__(self) -> str:
+        assigned = {
+            action_id: binding.label
+            for action_id, binding in self.items()
+            if binding is not None
+        }
+        return f"HotkeyBindings({assigned!r})"
 
 
 def is_hotkey(keycode: int, modifier_flags: int, is_repeat: bool = False) -> bool:
@@ -326,24 +576,36 @@ class GlobalHotkey:
 
     def __init__(
         self,
-        on_pause: Callable[[], None],
+        on_pause: Callable[[], None] | None = None,
         on_recenter: Callable[[], None] | None = None,
         on_simple_calibrate: Callable[[], None] | None = None,
         on_magnet_toggle: Callable[[], None] | None = None,
         on_fine_mode: Callable[[bool], None] | None = None,
         *,
         bindings: HotkeyBindings | None = None,
+        on_action: Callable[[str], None] | None = None,
+        hold_handlers: dict[str, Callable[[bool], None]] | None = None,
     ):
-        self._on_pause = on_pause
-        self._on_recenter = on_recenter
-        self._on_simple_calibrate = on_simple_calibrate
-        self._on_magnet_toggle = on_magnet_toggle
-        self._on_fine_mode = on_fine_mode
+        self._on_action = on_action
+        self._callbacks: dict[str, Callable[[], None]] = {}
+        for action_id, callback in (
+            ("toggle-pause", on_pause),
+            ("recenter", on_recenter),
+            ("simple-calibrate", on_simple_calibrate),
+            ("toggle-magnet", on_magnet_toggle),
+        ):
+            if callback is not None:
+                self._callbacks[action_id] = callback
+        self._hold_handlers: dict[str, Callable[[bool], None]] = dict(hold_handlers or {})
+        if on_fine_mode is not None:
+            self._hold_handlers.setdefault("fine-mode", on_fine_mode)
         self._lock = threading.Lock()
         self._bindings = bindings or HotkeyBindings()
         self._monitor = None
         self._key_up_monitor = None
-        self._fine_held_keycode: int | None = None
+        self._held_action: str | None = None
+        self._held_keycode: int | None = None
+        self._held_binding: HotkeyBinding | None = None
 
     @property
     def bindings(self) -> HotkeyBindings:
@@ -353,69 +615,67 @@ class GlobalHotkey:
     def set_bindings(self, bindings: HotkeyBindings) -> None:
         with self._lock:
             self._bindings = bindings
-            held = self._fine_held_keycode
-        if held is not None:
-            binding = bindings.fine_mode
-            if binding is None or binding.keycode != held:
-                self._release_fine_mode()
+            held_action = self._held_action
+            held_binding = self._held_binding
+        if held_action is not None:
+            new_binding = bindings.get(held_action)
+            if new_binding != held_binding:
+                self._release_hold()
 
     def dispatch(self, keycode: int, modifier_flags: int, is_repeat: bool = False) -> str | None:
         """Match a key event against current bindings and invoke its callback; returns action."""
         with self._lock:
-            b = self._bindings
-        if b.pause is not None and b.pause.matches(keycode, modifier_flags, is_repeat):
-            self._on_pause()
-            return "pause"
-        if (
-            b.recenter is not None
-            and self._on_recenter is not None
-            and b.recenter.matches(keycode, modifier_flags, is_repeat)
-        ):
-            self._on_recenter()
-            return "recenter"
-        if (
-            b.simple_calibrate is not None
-            and self._on_simple_calibrate is not None
-            and b.simple_calibrate.matches(keycode, modifier_flags, is_repeat)
-        ):
-            self._on_simple_calibrate()
-            return "simple_calibrate"
-        if (
-            b.magnet_toggle is not None
-            and self._on_magnet_toggle is not None
-            and b.magnet_toggle.matches(keycode, modifier_flags, is_repeat)
-        ):
-            self._on_magnet_toggle()
-            return "magnet_toggle"
-        if (
-            b.fine_mode is not None
-            and self._on_fine_mode is not None
-            and b.fine_mode.matches(keycode, modifier_flags, is_repeat)
-        ):
-            with self._lock:
-                already_held = self._fine_held_keycode == keycode
+            bindings = self._bindings
+        for action in HOTKEY_ACTIONS:
+            binding = bindings.get(action.action_id)
+            if binding is None or not binding.matches(keycode, modifier_flags, is_repeat):
+                continue
+            if action.hold:
+                handler = self._hold_handlers.get(action.action_id)
+                if handler is None:
+                    return None
+                with self._lock:
+                    already_held = (
+                        self._held_action == action.action_id
+                        and self._held_keycode == keycode
+                    )
+                    if not already_held:
+                        self._held_action = action.action_id
+                        self._held_keycode = keycode
+                        self._held_binding = binding
                 if not already_held:
-                    self._fine_held_keycode = keycode
-            if not already_held:
-                self._on_fine_mode(True)
-            return "fine_mode"
+                    handler(True)
+                return action.result_alias or action.action_id
+            callback = self._callbacks.get(action.action_id)
+            if self._on_action is not None:
+                self._on_action(action.action_id)
+            elif callback is not None:
+                callback()
+            else:
+                return None
+            return action.result_alias or action.action_id
         return None
 
     def dispatch_key_up(self, keycode: int, modifier_flags: int = 0) -> str | None:
-        """Release the hold-to-slow fine mode when its bound key goes up."""
+        """Release a hold action (fine mode) when its bound key goes up."""
         with self._lock:
-            held = self._fine_held_keycode
-        if held is None or keycode != held:
+            held_keycode = self._held_keycode
+            held_action = self._held_action
+        if held_keycode is None or keycode != held_keycode or held_action is None:
             return None
-        self._release_fine_mode()
-        return "fine_mode_off"
+        self._release_hold()
+        action = HOTKEY_ACTION_BY_ID[held_action]
+        return action.release_alias or f"{held_action}_off"
 
-    def _release_fine_mode(self) -> None:
+    def _release_hold(self) -> None:
         with self._lock:
-            if self._fine_held_keycode is None:
+            held_action = self._held_action
+            if held_action is None:
                 return
-            self._fine_held_keycode = None
-            callback = self._on_fine_mode
+            self._held_action = None
+            self._held_keycode = None
+            self._held_binding = None
+            callback = self._hold_handlers.get(held_action)
         if callback is not None:
             callback(False)
 

@@ -19,7 +19,17 @@ import Foundation
 import objc
 
 from . import __version__, resources
+from .hotkey import relevant_modifiers
 from .ui_model import (
+    RECORDER_ASSIGNED,
+    RECORDER_CANCELLED,
+    RECORDER_CLEARED,
+    RECORDER_CONFLICT,
+    RECORDER_ERROR,
+    RECORDER_IGNORED,
+    RECORDER_PREVIEW,
+    SHORTCUT_ACTION_BY_ID,
+    SHORTCUT_ACTION_INFOS,
     SIDEBAR_CATEGORIES,
     STATUS_DESCRIPTIONS,
     TONE_ACTIVE,
@@ -27,9 +37,14 @@ from .ui_model import (
     TONE_MUTED,
     TONE_NORMAL,
     TONE_WARNING,
+    ShortcutRecorder,
+    ShortcutRecorderResult,
     WindowActions,
     WindowSnapshot,
+    default_shortcut_specs,
     filter_sidebar_categories,
+    normalize_shortcut_specs,
+    shortcut_conflict,
 )
 
 log = logging.getLogger(__name__)
@@ -469,6 +484,706 @@ class _BadgeView(AppKit.NSView):
             ).fill()
         except Exception:
             log.debug("could not draw badge", exc_info=True)
+
+
+def _view_is_dark(view: Any) -> bool:
+    try:
+        match = view.effectiveAppearance().bestMatchFromAppearancesWithNames_(
+            [AppKit.NSAppearanceNameDarkAqua, AppKit.NSAppearanceNameAqua]
+        )
+        return str(match) == "NSAppearanceNameDarkAqua"
+    except Exception:
+        return False
+
+
+class KeycapView(AppKit.NSView):
+    """A keycap-style badge showing the shortcut for one action (or 未設定)."""
+
+    @objc.python_method
+    def configure(self, text: str = "未設定", unassigned: bool = True) -> None:
+        self._text = str(text)
+        self._unassigned = bool(unassigned)
+        self.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        self._label = _make_label(
+            self._text,
+            size=13.0,
+            weight=AppKit.NSFontWeightSemibold,
+            color=(
+                AppKit.NSColor.tertiaryLabelColor()
+                if self._unassigned
+                else AppKit.NSColor.labelColor()
+            ),
+            alignment=AppKit.NSTextAlignmentCenter,
+        )
+        self.addSubview_(self._label)
+        AppKit.NSLayoutConstraint.activateConstraints_(
+            [
+                self._label.leadingAnchor().constraintEqualToAnchor_constant_(
+                    self.leadingAnchor(), 12.0
+                ),
+                self._label.trailingAnchor().constraintEqualToAnchor_constant_(
+                    self.trailingAnchor(), -12.0
+                ),
+                self._label.centerYAnchor().constraintEqualToAnchor_(self.centerYAnchor()),
+                self.heightAnchor().constraintEqualToConstant_(28.0),
+                self.widthAnchor().constraintGreaterThanOrEqualToConstant_(68.0),
+            ]
+        )
+        try:
+            self.setContentHuggingPriority_forOrientation_(
+                760.0, AppKit.NSLayoutConstraintOrientationHorizontal
+            )
+            self.setContentCompressionResistancePriority_forOrientation_(
+                760.0, AppKit.NSLayoutConstraintOrientationHorizontal
+            )
+        except Exception:
+            pass
+        self.setToolTip_(self._text)
+        self.setNeedsDisplay_(True)
+
+    @objc.python_method
+    def set_key(self, text: str, unassigned: bool = False) -> None:
+        self._text = str(text)
+        self._unassigned = bool(unassigned)
+        label = getattr(self, "_label", None)
+        if label is not None:
+            label.setStringValue_(self._text)
+            label.setTextColor_(
+                AppKit.NSColor.tertiaryLabelColor()
+                if self._unassigned
+                else AppKit.NSColor.labelColor()
+            )
+        self.setNeedsDisplay_(True)
+
+    @objc.python_method
+    def text(self) -> str:
+        return str(getattr(self, "_text", ""))
+
+    def drawRect_(self, _dirty_rect: Any) -> None:  # pragma: no cover - AppKit callback
+        try:
+            bounds = self.bounds()
+            if bounds.size.width <= 0 or bounds.size.height <= 0:
+                return
+            dark = _view_is_dark(self)
+            rect = AppKit.NSInsetRect(bounds, 0.5, 0.5)
+            radius = 7.0
+            if getattr(self, "_unassigned", False):
+                fill = AppKit.NSColor.labelColor().colorWithAlphaComponent_(
+                    0.04 if dark else 0.03
+                )
+                border = AppKit.NSColor.separatorColor().colorWithAlphaComponent_(0.85)
+            else:
+                fill = AppKit.NSColor.labelColor().colorWithAlphaComponent_(
+                    0.15 if dark else 0.07
+                )
+                border = AppKit.NSColor.separatorColor()
+            fill.setFill()
+            AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+                rect, radius, radius
+            ).fill()
+            border.setStroke()
+            path = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+                AppKit.NSInsetRect(rect, 0.5, 0.5), radius - 0.5, radius - 0.5
+            )
+            path.setLineWidth_(1.0)
+            path.stroke()
+        except Exception:
+            log.debug("could not draw keycap", exc_info=True)
+
+
+class _RecorderKeyCardView(AppKit.NSView):
+    """Large rounded key display used inside the shortcut recording sheet."""
+
+    TONES = ("muted", "normal", "active", "warning", "error")
+
+    @objc.python_method
+    def configure(self) -> None:
+        self._text = "—"
+        self._tone = "muted"
+        self.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        self._label = _make_label(
+            "—",
+            size=25.0,
+            weight=AppKit.NSFontWeightBold,
+            color=AppKit.NSColor.tertiaryLabelColor(),
+            alignment=AppKit.NSTextAlignmentCenter,
+        )
+        self.addSubview_(self._label)
+        AppKit.NSLayoutConstraint.activateConstraints_(
+            [
+                self._label.leadingAnchor().constraintEqualToAnchor_constant_(
+                    self.leadingAnchor(), 16.0
+                ),
+                self._label.trailingAnchor().constraintEqualToAnchor_constant_(
+                    self.trailingAnchor(), -16.0
+                ),
+                self._label.centerYAnchor().constraintEqualToAnchor_(self.centerYAnchor()),
+                self.widthAnchor().constraintEqualToConstant_(320.0),
+                self.heightAnchor().constraintEqualToConstant_(68.0),
+            ]
+        )
+        self.setNeedsDisplay_(True)
+
+    @objc.python_method
+    def set_display(self, text: str, tone: str = "muted") -> None:
+        self._text = str(text) if text else "—"
+        self._tone = tone if tone in self.TONES else "normal"
+        label = getattr(self, "_label", None)
+        if label is not None:
+            label.setStringValue_(self._text)
+            dark = _view_is_dark(self)
+            colors = {
+                "muted": AppKit.NSColor.tertiaryLabelColor(),
+                "normal": AppKit.NSColor.labelColor(),
+                "active": _headmouse_blue(dark),
+                "warning": AppKit.NSColor.systemOrangeColor(),
+                "error": AppKit.NSColor.systemRedColor(),
+            }
+            label.setTextColor_(colors.get(self._tone, AppKit.NSColor.labelColor()))
+        self.setNeedsDisplay_(True)
+
+    @objc.python_method
+    def text(self) -> str:
+        return str(getattr(self, "_text", ""))
+
+    def drawRect_(self, _dirty_rect: Any) -> None:  # pragma: no cover - AppKit callback
+        try:
+            bounds = self.bounds()
+            if bounds.size.width <= 0 or bounds.size.height <= 0:
+                return
+            dark = _view_is_dark(self)
+            rect = AppKit.NSInsetRect(bounds, 1.0, 1.0)
+            radius = 12.0
+            fill = AppKit.NSColor.labelColor().colorWithAlphaComponent_(
+                0.17 if dark else 0.075
+            )
+            tone = getattr(self, "_tone", "muted")
+            border_colors = {
+                "muted": AppKit.NSColor.separatorColor(),
+                "normal": AppKit.NSColor.separatorColor(),
+                "active": _headmouse_blue(dark).colorWithAlphaComponent_(0.75),
+                "warning": AppKit.NSColor.systemOrangeColor().colorWithAlphaComponent_(0.85),
+                "error": AppKit.NSColor.systemRedColor().colorWithAlphaComponent_(0.85),
+            }
+            border = border_colors.get(tone, AppKit.NSColor.separatorColor())
+            AppKit.NSGraphicsContext.saveGraphicsState()
+            shadow = AppKit.NSShadow.alloc().init()
+            shadow.setShadowBlurRadius_(4.0)
+            shadow.setShadowOffset_(AppKit.NSMakeSize(0.0, -1.5))
+            shadow.setShadowColor_(
+                AppKit.NSColor.blackColor().colorWithAlphaComponent_(0.28 if dark else 0.14)
+            )
+            shadow.set()
+            fill.setFill()
+            AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+                rect, radius, radius
+            ).fill()
+            AppKit.NSGraphicsContext.restoreGraphicsState()
+            border.setStroke()
+            path = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+                AppKit.NSInsetRect(rect, 0.5, 0.5), radius - 0.5, radius - 0.5
+            )
+            path.setLineWidth_(1.5)
+            path.stroke()
+        except Exception:
+            log.debug("could not draw recorder key card", exc_info=True)
+
+
+class _ShortcutRecorderWindow(AppKit.NSWindow):
+    """Sheet window that routes every key/flags event to the recorder callbacks."""
+
+    @objc.python_method
+    def configure_callbacks(self, on_key: Any, on_flags: Any) -> None:
+        self._key_callback = on_key
+        self._flags_callback = on_flags
+
+    def canBecomeKeyWindow(self) -> bool:
+        return True
+
+    def canBecomeMainWindow(self) -> bool:
+        return False
+
+    def sendEvent_(self, event: Any) -> None:
+        try:
+            etype = event.type()
+            if etype == AppKit.NSEventTypeKeyDown:
+                callback = getattr(self, "_key_callback", None)
+                if callback is not None:
+                    callback(event)
+                    return
+            elif etype == AppKit.NSEventTypeFlagsChanged:
+                callback = getattr(self, "_flags_callback", None)
+                if callback is not None:
+                    callback(event)
+                    return
+        except Exception:
+            log.debug("shortcut recorder event handling failed", exc_info=True)
+        try:
+            objc.super(_ShortcutRecorderWindow, self).sendEvent_(event)
+        except Exception:
+            log.debug("could not forward key event", exc_info=True)
+
+
+class ShortcutRecorderSheet(Foundation.NSObject):
+    """Modal sheet that records a shortcut for one action and saves it immediately."""
+
+    WIDTH = 500.0
+    HEIGHT = 420.0
+    MESSAGE_WIDTH = 420.0
+
+    @objc.python_method
+    def _setup(
+        self,
+        action_id: str,
+        specs: dict[str, str],
+        save_callback: Any,
+        on_saved: Any,
+        on_closed: Any = None,
+    ) -> None:
+        self._action_id = action_id
+        self._all_specs = normalize_shortcut_specs(specs)
+        self._recorder = ShortcutRecorder(action_id, self._all_specs)
+        self._save_callback = save_callback
+        self._on_saved = on_saved
+        self._on_closed = on_closed
+        self._window: Any = None
+        self._closed = False
+        self._mode = "recording"
+        self._pending_spec = ""
+        self._parent_window: Any = None
+        self._build()
+
+    # ------------------------------------------------------------------ building
+    @objc.python_method
+    def _build(self) -> None:
+        info = SHORTCUT_ACTION_BY_ID[self._action_id]
+        rect = AppKit.NSMakeRect(0.0, 0.0, self.WIDTH, self.HEIGHT)
+        style = AppKit.NSWindowStyleMaskTitled | AppKit.NSWindowStyleMaskFullSizeContentView
+        window = _ShortcutRecorderWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+            rect, style, AppKit.NSBackingStoreBuffered, False
+        )
+        window.setTitle_("")
+        window.setTitlebarAppearsTransparent_(True)
+        window.setTitleVisibility_(AppKit.NSWindowTitleHidden)
+        window.setReleasedWhenClosed_(False)
+        window.setHasShadow_(True)
+        window.configure_callbacks(self._handle_key_event, self._handle_flags_event)
+        try:
+            window.setOpaque_(False)
+            window.setBackgroundColor_(AppKit.NSColor.clearColor())
+        except Exception:
+            pass
+
+        root = AppKit.NSVisualEffectView.alloc().initWithFrame_(rect)
+        root.setMaterial_(AppKit.NSVisualEffectMaterialWindowBackground)
+        root.setBlendingMode_(AppKit.NSVisualEffectBlendingModeBehindWindow)
+        root.setState_(AppKit.NSVisualEffectStateActive)
+        root.setWantsLayer_(True)
+        try:
+            layer = root.layer()
+            if layer is not None:
+                layer.setCornerRadius_(16.0)
+                layer.setMasksToBounds_(True)
+        except Exception:
+            log.debug("could not configure recorder sheet rounding", exc_info=True)
+        window.setContentView_(root)
+        self._window = window
+        self._root = root
+
+        stack = _vstack(11.0, alignment=AppKit.NSLayoutAttributeCenterX)
+        root.addSubview_(stack)
+        AppKit.NSLayoutConstraint.activateConstraints_(
+            [
+                stack.leadingAnchor().constraintEqualToAnchor_constant_(
+                    root.leadingAnchor(), 28.0
+                ),
+                stack.trailingAnchor().constraintEqualToAnchor_constant_(
+                    root.trailingAnchor(), -28.0
+                ),
+                stack.topAnchor().constraintEqualToAnchor_constant_(root.topAnchor(), 24.0),
+                stack.bottomAnchor().constraintLessThanOrEqualToAnchor_constant_(
+                    root.bottomAnchor(), -20.0
+                ),
+            ]
+        )
+
+        caption = _make_label(
+            "ショートカットを変更",
+            size=12.0,
+            weight=AppKit.NSFontWeightMedium,
+            color=AppKit.NSColor.secondaryLabelColor(),
+            alignment=AppKit.NSTextAlignmentCenter,
+        )
+        action_title = _make_label(
+            info.title,
+            size=18.0,
+            weight=AppKit.NSFontWeightSemibold,
+            color=AppKit.NSColor.labelColor(),
+            alignment=AppKit.NSTextAlignmentCenter,
+        )
+        self._instruction_label = _make_label(
+            "キーを押してください",
+            size=22.0,
+            weight=AppKit.NSFontWeightBold,
+            color=AppKit.NSColor.labelColor(),
+            alignment=AppKit.NSTextAlignmentCenter,
+        )
+        self._key_card = _RecorderKeyCardView.alloc().init()
+        self._key_card.configure()
+        self._key_card.set_display(self._recorder.current_spec or "—", "muted")
+        self._hint_label = _make_label(
+            "修飾キー（⌃ ⌥ ⇧ ⌘）と組み合わせるか、F13〜F20 などのファンクションキーを"
+            "押してください。Esc でキャンセル、Delete で未割り当てにします。",
+            size=11.0,
+            color=AppKit.NSColor.secondaryLabelColor(),
+            alignment=AppKit.NSTextAlignmentCenter,
+            wraps=True,
+            max_lines=0,
+        )
+        self._hint_label.setPreferredMaxLayoutWidth_(self.MESSAGE_WIDTH)
+        self._hint_label.widthAnchor().constraintEqualToConstant_(self.MESSAGE_WIDTH).setActive_(
+            True
+        )
+        self._current_label = _make_label(
+            "",
+            size=11.0,
+            color=AppKit.NSColor.secondaryLabelColor(),
+            alignment=AppKit.NSTextAlignmentCenter,
+        )
+        self._message_label = _make_label(
+            "",
+            size=12.0,
+            weight=AppKit.NSFontWeightMedium,
+            color=AppKit.NSColor.secondaryLabelColor(),
+            alignment=AppKit.NSTextAlignmentCenter,
+            wraps=True,
+            max_lines=0,
+        )
+        self._message_label.setPreferredMaxLayoutWidth_(self.MESSAGE_WIDTH)
+        self._message_label.widthAnchor().constraintEqualToConstant_(
+            self.MESSAGE_WIDTH
+        ).setActive_(True)
+        self._message_label.setHidden_(True)
+
+        self._replace_button = _make_primary_button(
+            "置き換える",
+            symbol="arrow.triangle.2.circlepath",
+            target=self,
+            action="onReplace:",
+            tooltip="このキーを優先し、ほかのコマンドの割り当てを外します",
+            min_width=128.0,
+        )
+        self._replace_button.setHidden_(True)
+        self._clear_button = _make_button(
+            "未割り当てにする",
+            target=self,
+            action="onClear:",
+            tooltip="このコマンドのキーを未設定にします（Delete キーでも可）",
+            min_width=124.0,
+        )
+        self._reset_button = _make_button(
+            "初期値に戻す",
+            target=self,
+            action="onReset:",
+            tooltip="このコマンドの既定のキーに戻します",
+            min_width=104.0,
+        )
+        self._cancel_button = _make_button(
+            "キャンセル",
+            target=self,
+            action="onCancel:",
+            tooltip="変更せずに閉じます（Esc）",
+            min_width=80.0,
+        )
+        buttons = _hstack(8.0)
+        buttons.setDetachesHiddenViews_(True)
+        buttons.addArrangedSubview_(self._replace_button)
+        buttons.addArrangedSubview_(self._clear_button)
+        buttons.addArrangedSubview_(self._reset_button)
+        buttons.addArrangedSubview_(self._cancel_button)
+        self._buttons_row = buttons
+
+        for child in (
+            caption,
+            action_title,
+            self._instruction_label,
+            self._key_card,
+            self._hint_label,
+            self._current_label,
+            self._message_label,
+            buttons,
+        ):
+            stack.addArrangedSubview_(child)
+        self._refresh_current_label()
+        self._update_buttons()
+        root.layoutSubtreeIfNeeded()
+
+    @objc.python_method
+    def _refresh_current_label(self) -> None:
+        spec = self._recorder.current_spec
+        self._current_label.setStringValue_(f"現在: {spec or '未設定'}")
+
+    @objc.python_method
+    def _update_buttons(self) -> None:
+        conflict = self._mode == "conflict"
+        self._replace_button.setHidden_(not conflict)
+        self._clear_button.setHidden_(conflict)
+        has_default = bool(self._recorder.default_spec)
+        self._reset_button.setHidden_(conflict or not has_default)
+        self._reset_button.setEnabled_(
+            has_default and self._recorder.current_spec != self._recorder.default_spec
+        )
+        try:
+            self._buttons_row.layoutSubtreeIfNeeded()
+        except Exception:
+            pass
+
+    @objc.python_method
+    def _set_message(self, text: str, tone: str) -> None:
+        label = self._message_label
+        if not text:
+            label.setStringValue_("")
+            label.setHidden_(True)
+            return
+        label.setStringValue_(text)
+        label.setToolTip_(text)
+        colors = {
+            "error": AppKit.NSColor.systemRedColor(),
+            "warning": AppKit.NSColor.systemOrangeColor(),
+            "secondary": AppKit.NSColor.secondaryLabelColor(),
+        }
+        label.setTextColor_(colors.get(tone, AppKit.NSColor.secondaryLabelColor()))
+        label.setHidden_(False)
+        try:
+            self._root.layoutSubtreeIfNeeded()
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ event handling
+    @objc.python_method
+    def _handle_key_event(self, event: Any) -> None:
+        try:
+            keycode = int(event.keyCode())
+            flags = int(event.modifierFlags())
+            is_repeat = bool(event.isARepeat())
+        except Exception:
+            return
+        self.handle_key(keycode, flags, is_repeat)
+
+    @objc.python_method
+    def _handle_flags_event(self, event: Any) -> None:
+        try:
+            flags = int(event.modifierFlags())
+        except Exception:
+            return
+        self.handle_modifiers(flags)
+
+    @objc.python_method
+    def handle_modifiers(self, modifier_flags: int) -> ShortcutRecorderResult | None:
+        if self._closed or self._mode != "recording":
+            return None
+        result = self._recorder.modifiers_changed(modifier_flags)
+        if result.preview:
+            self._key_card.set_display(result.preview, "active")
+        else:
+            self._key_card.set_display("—", "muted")
+        self._set_message(result.message, "secondary")
+        return result
+
+    @objc.python_method
+    def handle_key(
+        self, keycode: int, modifier_flags: int, is_repeat: bool = False
+    ) -> ShortcutRecorderResult | None:
+        if self._closed:
+            return None
+        if (
+            self._mode == "conflict"
+            and self._pending_spec
+            and int(keycode) in (36, 76)
+            and relevant_modifiers(modifier_flags) == 0
+        ):
+            # Return / Enter confirms the highlighted 置き換える button.
+            result = ShortcutRecorderResult(
+                RECORDER_ASSIGNED, preview=self._pending_spec, spec=self._pending_spec
+            )
+            self._mode = "recording"
+            self._pending_spec = ""
+            self._key_card.set_display(result.preview, "active")
+            self._set_message("", "secondary")
+            self._update_buttons()
+            self._commit(result.spec)
+            return result
+        result = self._recorder.key_pressed(keycode, modifier_flags, is_repeat)
+        if result.status == RECORDER_IGNORED:
+            return result
+        if result.status == RECORDER_CANCELLED:
+            self.close()
+            return result
+        if result.status == RECORDER_CLEARED:
+            self._key_card.set_display("未設定", "warning")
+            self._set_message("", "secondary")
+            self._commit("")
+            return result
+        if result.status == RECORDER_ERROR:
+            self._mode = "recording"
+            self._pending_spec = ""
+            self._key_card.set_display(result.preview or "—", "error")
+            self._set_message(result.message, "error")
+            self._update_buttons()
+            return result
+        if result.status == RECORDER_ASSIGNED:
+            self._mode = "recording"
+            self._pending_spec = ""
+            self._key_card.set_display(result.preview, "active")
+            self._set_message("", "secondary")
+            self._update_buttons()
+            self._commit(result.spec)
+            return result
+        if result.status == RECORDER_CONFLICT:
+            self._mode = "conflict"
+            self._pending_spec = result.spec
+            self._key_card.set_display(result.preview, "warning")
+            self._set_message(result.message, "warning")
+            self._update_buttons()
+            return result
+        if result.status == RECORDER_PREVIEW:
+            self.handle_modifiers(modifier_flags)
+            return result
+        return result
+
+    @objc.python_method
+    def _commit(self, spec: str) -> bool:
+        new_specs = self._recorder.resolved_for(spec)
+        error = None
+        if self._save_callback is not None:
+            try:
+                error = self._save_callback(new_specs)
+            except Exception as e:
+                log.exception("shortcut save callback failed")
+                error = f"ショートカットを保存できませんでした: {e}"
+        if error:
+            self._mode = "recording"
+            self._pending_spec = ""
+            self._set_message(str(error), "error")
+            self._update_buttons()
+            return False
+        self._mode = "saved"
+        if self._on_saved is not None:
+            try:
+                self._on_saved(new_specs)
+            except Exception:
+                log.exception("shortcut saved callback failed")
+        self.close()
+        return True
+
+    # ------------------------------------------------------------------ lifecycle
+    @objc.python_method
+    def show(self, parent_window: Any = None) -> None:
+        if self._window is None:
+            return
+        self._parent_window = parent_window
+        if parent_window is not None:
+            try:
+                visible = bool(parent_window.isVisible())
+            except Exception:
+                visible = False
+            if visible:
+                try:
+                    parent_window.beginSheet_completionHandler_(self._window, None)
+                except Exception:
+                    try:
+                        parent_window.beginSheet_completionHandler_(
+                            self._window, lambda _response: None
+                        )
+                    except Exception:
+                        log.debug("could not begin shortcut sheet", exc_info=True)
+                        self._window.makeKeyAndOrderFront_(None)
+                return
+        self._window.makeKeyAndOrderFront_(None)
+
+    @objc.python_method
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        window = self._window
+        parent = self._parent_window
+        try:
+            if parent is not None and window is not None:
+                try:
+                    if parent.attachedSheet() is window:
+                        parent.endSheet_(window)
+                    else:
+                        window.orderOut_(None)
+                except Exception:
+                    window.orderOut_(None)
+            elif window is not None:
+                window.orderOut_(None)
+        except Exception:
+            log.debug("could not close shortcut sheet", exc_info=True)
+        callback = self._on_closed
+        if callback is not None:
+            try:
+                callback()
+            except Exception:
+                log.debug("shortcut sheet closed callback failed", exc_info=True)
+
+    @objc.python_method
+    def is_open(self) -> bool:
+        return not self._closed
+
+    @objc.python_method
+    def action_id(self) -> str:
+        return self._action_id
+
+    @objc.python_method
+    def mode(self) -> str:
+        return self._mode
+
+    @objc.python_method
+    def preview_text(self) -> str:
+        return self._key_card.text()
+
+    @objc.python_method
+    def message_text(self) -> str:
+        try:
+            return str(self._message_label.stringValue())
+        except Exception:
+            return ""
+
+    @objc.python_method
+    def instruction_text(self) -> str:
+        return str(self._instruction_label.stringValue())
+
+    # ------------------------------------------------------------------ button actions
+    def onReplace_(self, _sender: Any) -> None:
+        if self._pending_spec:
+            self._commit(self._pending_spec)
+
+    def onClear_(self, _sender: Any) -> None:
+        self._commit("")
+
+    def onReset_(self, _sender: Any) -> None:
+        default = self._recorder.default_spec
+        if not default:
+            return
+        conflict = shortcut_conflict(self._all_specs, self._action_id, default)
+        if conflict is not None:
+            other_id, other_title = conflict
+            self._mode = "conflict"
+            self._pending_spec = default
+            self._key_card.set_display(default, "warning")
+            self._set_message(
+                f"「{default}」は「{other_title}」に割り当てられています。"
+                f"置き換えると「{other_title}」は未割り当てになります。",
+                "warning",
+            )
+            self._update_buttons()
+            return
+        self._commit(default)
+
+    def onCancel_(self, _sender: Any) -> None:
+        self.close()
 
 
 def _symbol_image_colored(name: str, size: float, color: Any) -> Any | None:
@@ -1086,6 +1801,17 @@ class MainWindowController(Foundation.NSObject):
         self._details_card: Any = None
         self._details_button: Any = None
         self._details_expanded = False
+        self._shortcut_keycaps: dict[str, Any] = {}
+        self._shortcut_buttons: dict[str, Any] = {}
+        self._shortcut_specs: dict[str, str] = default_shortcut_specs()
+        self._shortcut_warning_card: Any = None
+        self._shortcut_warning_label: Any = None
+        self._shortcut_advanced_card: Any = None
+        self._shortcut_advanced_button: Any = None
+        self._shortcut_advanced_expanded = False
+        self._shortcut_reset_button: Any = None
+        self._shortcut_save_error = ""
+        self._recorder_sheet: Any = None
         self._last_snapshot: WindowSnapshot | None = None
         self._build_window()
 
@@ -1317,6 +2043,7 @@ class MainWindowController(Foundation.NSObject):
         self._pages["home"] = self._build_home_page()
         self._pages["motion"] = self._build_motion_page()
         self._pages["alignment"] = self._build_alignment_page()
+        self._pages["shortcuts"] = self._build_shortcuts_page()
         self._pages["preparation"] = self._build_preparation_page()
         self._pages["about"] = self._build_about_page()
         return detail
@@ -1885,6 +2612,132 @@ class MainWindowController(Foundation.NSObject):
         return page
 
     @objc.python_method
+    def _make_shortcut_row(self, info: Any) -> Any:
+        keycap = KeycapView.alloc().init()
+        keycap.configure("未設定", True)
+        edit_button = _make_button(
+            "変更",
+            target=self,
+            action="onEditShortcut:",
+            tooltip=f"「{info.title}」のキーを変更します",
+            min_width=64.0,
+        )
+        try:
+            index = SHORTCUT_ACTION_INFOS.index(info)
+        except ValueError:  # pragma: no cover - defensive
+            index = 0
+        edit_button.setTag_(index)
+        accessory = _hstack(8.0)
+        accessory.addArrangedSubview_(keycap)
+        accessory.addArrangedSubview_(edit_button)
+        row, _title_label, _desc_label, _icon = self._make_row(
+            info.title,
+            info.description,
+            symbol=info.symbol,
+            accessory=accessory,
+            min_height=54.0,
+        )
+        self._shortcut_keycaps[info.action_id] = keycap
+        self._shortcut_buttons[info.action_id] = edit_button
+        return row
+
+    @objc.python_method
+    def _build_shortcuts_page(self) -> Any:
+        page = self._make_page_stack()
+        self._add_page_item(
+            page,
+            self._make_page_heading(
+                "ショートカット",
+                "よく使うコマンドに、好きなキーを割り当てられます。",
+            ),
+        )
+
+        warning_box, warning_inner = _make_card()
+        warning_row, _wt, warning_label, warning_icon = self._make_row(
+            "設定ファイルの警告",
+            "",
+            symbol="exclamationmark.triangle.fill",
+            wraps=True,
+            min_height=44.0,
+            title_size=13.0,
+        )
+        if warning_icon is not None:
+            try:
+                warning_icon.setContentTintColor_(AppKit.NSColor.systemOrangeColor())
+            except Exception:
+                pass
+        _add_fill(warning_inner, warning_row)
+        warning_box.setHidden_(True)
+        self._shortcut_warning_card = warning_box
+        self._shortcut_warning_label = warning_label
+        self._add_page_item(page, warning_box)
+
+        primary_box, primary_inner = _make_card()
+        primary_infos = [info for info in SHORTCUT_ACTION_INFOS if not info.advanced]
+        for index, info in enumerate(primary_infos):
+            if index:
+                _add_fill(primary_inner, _make_inset_separator())
+            _add_fill(primary_inner, self._make_shortcut_row(info))
+        self._add_page_section(page, "よく使うコマンド", primary_box)
+
+        advanced_toggle_box, advanced_toggle_inner = _make_card()
+        self._shortcut_advanced_button = _make_button(
+            "表示",
+            target=self,
+            action="onToggleAdvancedShortcuts:",
+            tooltip="オン / オフを個別に切り替えるコマンドの割り当てを表示します",
+            min_width=64.0,
+        )
+        toggle_row, _at, _ad, _ai = self._make_row(
+            "詳しいコマンド",
+            "オン / オフを個別に切り替えるコマンドの割り当て（上級者向け）",
+            symbol="slider.horizontal.3",
+            accessory=self._shortcut_advanced_button,
+        )
+        _add_fill(advanced_toggle_inner, toggle_row)
+        self._add_page_section(page, "詳しいコマンド（上級者向け）", advanced_toggle_box)
+
+        advanced_box, advanced_inner = _make_card()
+        advanced_infos = [info for info in SHORTCUT_ACTION_INFOS if info.advanced]
+        for index, info in enumerate(advanced_infos):
+            if index:
+                _add_fill(advanced_inner, _make_inset_separator())
+            _add_fill(advanced_inner, self._make_shortcut_row(info))
+        advanced_box.setHidden_(True)
+        self._shortcut_advanced_card = advanced_box
+        self._add_page_item(page, advanced_box)
+
+        reset_box, reset_inner = _make_card()
+        self._shortcut_reset_button = _make_button(
+            "初期値に戻す",
+            target=self,
+            action="onResetAllShortcuts:",
+            tooltip="すべての割り当てを既定の状態に戻します",
+            min_width=108.0,
+        )
+        reset_row, _rt, _rd, _ri = self._make_row(
+            "すべて初期値に戻す",
+            "主要な 5 つのコマンドを既定のキーに戻し、ほかの割り当ては未設定にします",
+            symbol="arrow.counterclockwise",
+            accessory=self._shortcut_reset_button,
+        )
+        _add_fill(reset_inner, reset_row)
+        self._add_page_section(page, None, reset_box)
+
+        self._add_page_section(
+            page,
+            None,
+            self._make_note_card(
+                "キーの選び方",
+                "単独の文字キーは誤爆防止のため使えません。⌃・⌥・⇧・⌘ の修飾キーと"
+                "組み合わせるか、F13〜F20 などのファンクションキーを使ってください。"
+                "同じキーをほかのコマンドに割り当てると警告が出て、置き換えると相手側は"
+                "未設定になります。変更はすぐに反映され、設定ファイルに保存されます。",
+            ),
+        )
+        return page
+
+    @objc.python_method
     def _make_permission_row(
         self,
         key: str,
@@ -2234,6 +3087,125 @@ class MainWindowController(Foundation.NSObject):
                 self._details_button.setImagePosition_(AppKit.NSImageLeading)
         self._layout_scroll_content()
 
+    @objc.python_method
+    def _toggle_advanced_shortcuts(self) -> None:
+        if self._shortcut_advanced_card is None:
+            return
+        self._shortcut_advanced_expanded = not self._shortcut_advanced_expanded
+        expanded = self._shortcut_advanced_expanded
+        self._shortcut_advanced_card.setHidden_(not expanded)
+        if self._shortcut_advanced_button is not None:
+            self._shortcut_advanced_button.setTitle_("隠す" if expanded else "表示")
+            image = _symbol_image("chevron.down" if expanded else "chevron.right", 11.0)
+            if image is not None:
+                self._shortcut_advanced_button.setImage_(image)
+                self._shortcut_advanced_button.setImagePosition_(AppKit.NSImageLeading)
+        self._layout_scroll_content()
+
+    @objc.python_method
+    def _refresh_shortcut_ui(self, specs: Any) -> None:
+        self._shortcut_specs = normalize_shortcut_specs(specs)
+        for action_id, spec in self._shortcut_specs.items():
+            info = SHORTCUT_ACTION_BY_ID.get(action_id)
+            if info is None:
+                continue
+            display = spec or "未設定"
+            keycap = self._shortcut_keycaps.get(action_id)
+            if keycap is not None:
+                keycap.set_key(display, unassigned=not spec)
+                keycap.setToolTip_(f"{info.title}: {display}")
+            button = self._shortcut_buttons.get(action_id)
+            if button is not None:
+                button.setToolTip_(f"「{info.title}」のキーを変更します（現在: {display}）")
+
+    @objc.python_method
+    def _set_shortcut_warning(self, text: str, *, error: bool = False) -> None:
+        if error:
+            self._shortcut_save_error = text
+        display = self._shortcut_save_error or text
+        is_error = bool(self._shortcut_save_error)
+        label = self._shortcut_warning_label
+        if label is not None:
+            label.setStringValue_(display)
+            label.setToolTip_(display)
+            label.setTextColor_(
+                AppKit.NSColor.systemRedColor()
+                if is_error
+                else AppKit.NSColor.secondaryLabelColor()
+            )
+        card = self._shortcut_warning_card
+        if card is not None:
+            card.setHidden_(not bool(display))
+
+    @objc.python_method
+    def _apply_shortcuts(self, snapshot: WindowSnapshot) -> None:
+        self._refresh_shortcut_ui(
+            {row.action_id: row.shortcut for row in snapshot.shortcuts}
+        )
+        self._set_shortcut_warning(snapshot.shortcut_warning.strip())
+
+    @objc.python_method
+    def _on_shortcuts_saved(self, specs: Any) -> None:
+        self._shortcut_save_error = ""
+        self._refresh_shortcut_ui(specs)
+        self._set_shortcut_warning("")
+
+    @objc.python_method
+    def _on_recorder_closed(self) -> None:
+        self._recorder_sheet = None
+
+    @objc.python_method
+    def _open_recorder(self, action_id: str) -> Any:
+        if action_id not in SHORTCUT_ACTION_BY_ID:
+            return None
+        if self._recorder_sheet is not None:
+            try:
+                self._recorder_sheet.close()
+            except Exception:
+                log.debug("could not close previous shortcut sheet", exc_info=True)
+            self._recorder_sheet = None
+        save_callback = self._actions.save_shortcuts
+        if save_callback is None:
+            def save_callback(_specs: dict[str, str]) -> str:
+                return "ショートカットを保存できませんでした: 保存機能が利用できません"
+        sheet = ShortcutRecorderSheet.alloc().init()
+        sheet._setup(
+            action_id,
+            dict(self._shortcut_specs),
+            save_callback,
+            self._on_shortcuts_saved,
+            self._on_recorder_closed,
+        )
+        self._recorder_sheet = sheet
+        try:
+            sheet.show(self._window)
+        except Exception:
+            log.exception("could not show the shortcut recorder")
+            self._recorder_sheet = None
+            return None
+        return sheet
+
+    @objc.python_method
+    def _reset_all_shortcuts(self) -> bool:
+        specs = default_shortcut_specs()
+        save_callback = self._actions.save_shortcuts
+        if save_callback is None:
+            self._set_shortcut_warning(
+                "ショートカットを保存できませんでした: 保存機能が利用できません", error=True
+            )
+            return False
+        error = None
+        try:
+            error = save_callback(specs)
+        except Exception as e:
+            log.exception("could not reset shortcuts")
+            error = f"ショートカットを保存できませんでした: {e}"
+        if error:
+            self._set_shortcut_warning(str(error), error=True)
+            return False
+        self._on_shortcuts_saved(specs)
+        return True
+
     # ------------------------------------------------------------------ AppKit window delegate
     def windowDidResize_(self, _notification: Any) -> None:  # pragma: no cover - AppKit
         self._layout_scroll_content()
@@ -2282,6 +3254,7 @@ class MainWindowController(Foundation.NSObject):
             self._apply_permissions(snapshot)
             self._apply_setup(snapshot)
             self._apply_alignment(snapshot)
+            self._apply_shortcuts(snapshot)
             self._layout_scroll_content()
         except Exception:
             log.exception("could not update main window state")
@@ -2535,6 +3508,38 @@ class MainWindowController(Foundation.NSObject):
             self._toggle_details()
         except Exception:
             log.exception("could not toggle details section")
+
+    def onEditShortcut_(self, sender: Any) -> None:
+        try:
+            index = int(sender.tag())
+            info = SHORTCUT_ACTION_INFOS[index]
+        except Exception:
+            return
+        try:
+            self._open_recorder(info.action_id)
+        except Exception:
+            log.exception("could not open the shortcut recorder")
+
+    def onToggleAdvancedShortcuts_(self, _sender: Any) -> None:
+        try:
+            self._toggle_advanced_shortcuts()
+        except Exception:
+            log.exception("could not toggle advanced shortcuts")
+
+    def onResetAllShortcuts_(self, _sender: Any) -> None:
+        try:
+            alert = AppKit.NSAlert.alloc().init()
+            alert.setMessageText_("すべてのショートカットを初期値に戻しますか？")
+            alert.setInformativeText_(
+                "変更した割り当ては失われ、主要な 5 つのコマンドが既定のキーに戻ります。"
+            )
+            alert.addButtonWithTitle_("戻す")
+            alert.addButtonWithTitle_("キャンセル")
+            if alert.runModal() != AppKit.NSAlertFirstButtonReturn:
+                return
+            self._reset_all_shortcuts()
+        except Exception:
+            log.exception("could not reset shortcuts")
 
     def onBackToApp_(self, _sender: Any) -> None:
         try:

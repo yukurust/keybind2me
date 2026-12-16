@@ -9,18 +9,19 @@ from __future__ import annotations
 import logging
 import signal
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 import rumps
 
 from . import permissions, resources
-from .config import Config, ConfigError
+from .config import Config, ConfigError, HotkeyConfig, save_hotkeys
 from .controller import Controller, State
 from .cornix import format_unlock_combo
 from .cursor import accessibility_trusted
 from .hotkey import GlobalHotkey
+from .ipc import dispatch_command
 from .permissions import PermissionSnapshot
 from .runner import TrackingLoop
 from .ui_model import WindowActions, build_window_snapshot, menu_bar_symbol
@@ -260,11 +261,8 @@ class HeadMouseApp(rumps.App):
         self._notice: str | None = None  # transient problem to show in the status line
         self._lock_prompt: _CornixLockPrompt | None = None
         self._hotkey = GlobalHotkey(
-            self._on_hotkey,
-            self._on_recenter_hotkey,
-            self._on_simple_calibrate_hotkey,
-            self._on_magnet_toggle_hotkey,
-            on_fine_mode=self._on_fine_mode_hotkey,
+            on_action=self._on_hotkey_action,
+            hold_handlers={"fine-mode": self._on_fine_mode_hotkey},
             bindings=controller.config.hotkeys.bindings(),
         )
         self._window_factory = window_factory
@@ -518,6 +516,7 @@ class HeadMouseApp(rumps.App):
             quit=self._on_quit,
             open_privacy_settings=self._open_privacy_settings,
             open_project=self._open_project,
+            save_shortcuts=self._save_shortcuts,
         )
 
     def _default_window_factory(self, actions: WindowActions) -> Any:
@@ -573,17 +572,7 @@ class HeadMouseApp(rumps.App):
                 log.warning("global hotkey unavailable; use the menu bar or 'headmouse trigger'")
             if accessibility_trusted() is False:
                 hk = self._controller.config.hotkeys
-                active = " / ".join(
-                    label
-                    for label in (
-                        hk.pause,
-                        hk.recenter,
-                        hk.simple_calibrate,
-                        hk.magnet_toggle,
-                        hk.fine_mode,
-                    )
-                    if label
-                )
+                active = " / ".join(label for label in hk.to_action_specs().values() if label)
                 log.warning(
                     "Accessibility permission is missing for this app/terminal. Cursor movement, "
                     "AX magnet snap, and global hotkeys (%s) may not work; see the README.",
@@ -651,20 +640,34 @@ class HeadMouseApp(rumps.App):
             log.debug("could not close Cornix lock prompt", exc_info=True)
 
     # ------------------------------------------------------------------ callbacks
-    def _on_hotkey(self) -> None:
-        self._controller.request_toggle_pause()
-
-    def _on_recenter_hotkey(self) -> None:
-        self._controller.request_recenter()
-
-    def _on_simple_calibrate_hotkey(self) -> None:
-        self._controller.request_simple_calibrate()
-
-    def _on_magnet_toggle_hotkey(self) -> None:
-        self._controller.request_toggle_magnet()
+    def _on_hotkey_action(self, action_id: str) -> None:
+        """Run a bound shortcut action through the same dispatcher as `headmouse trigger`."""
+        reply = dispatch_command(self._controller, action_id)
+        if reply.startswith("error:"):
+            log.warning("hotkey action %r failed: %s", action_id, reply)
 
     def _on_fine_mode_hotkey(self, active: bool) -> None:
+        # Hold-to-slow: active while the key is down, released on key up.
         self._controller.request_set_fine_mode(active)
+
+    def _save_shortcuts(self, specs: Mapping[str, str]) -> str | None:
+        """Persist shortcut bindings from the GUI, then apply them to the live app.
+
+        Returns ``None`` on success or a user-facing Japanese error message.
+        """
+        try:
+            hotkeys = HotkeyConfig.from_action_specs(specs)
+            save_hotkeys(hotkeys, self._config_path)
+        except ConfigError as e:
+            log.warning("could not save shortcuts: %s", e)
+            return f"ショートカットを保存できませんでした: {e}"
+        except OSError as e:
+            log.warning("could not write %s: %s", self._config_path, e)
+            return f"設定ファイルに書き込めませんでした: {e}"
+        self._controller.request_set_hotkeys(hotkeys)
+        self._hotkey.set_bindings(hotkeys.bindings())
+        self._sync_hotkey_labels()
+        return None
 
     def _on_pause(self, _item: Any = None) -> None:
         self._controller.request_toggle_pause()

@@ -33,7 +33,7 @@ from .calibration import (
     PoseStabilizer,
     RecenterSession,
 )
-from .config import Config
+from .config import Config, HotkeyConfig
 from .cornix import CornixCell, CornixMonitor, format_unlock_combo
 from .cursor import Cursor, accessibility_trusted
 from .filters import OneEuroFilter
@@ -461,6 +461,12 @@ class Controller:
         with self._lock:
             self._magnet_requested = config.magnet.enabled
             self._commands.append(("reload", (config, has_saved_calibration)))
+
+    def request_set_hotkeys(self, hotkeys: HotkeyConfig) -> None:
+        """Apply saved shortcut bindings immediately (no restart or full config reload)."""
+        with self._lock:
+            self.config = replace(self.config, hotkeys=hotkeys)
+            self._commands.append(("set_hotkeys", hotkeys))
 
     def stop(self) -> None:
         """Permanently stop moving the cursor (quit)."""
@@ -1061,6 +1067,9 @@ class Controller:
                         )
                 self._update_status()
                 log.info("config reloaded")
+            elif name == "set_hotkeys":
+                assert isinstance(arg, HotkeyConfig)
+                self.config = replace(self.config, hotkeys=arg)
 
     def _track(self, pose: Pose, now: float) -> FrameResult:
         raw = self.mapper.normalized(pose.yaw, pose.pitch)

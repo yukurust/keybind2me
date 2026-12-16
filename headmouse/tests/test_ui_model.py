@@ -454,11 +454,12 @@ def test_menu_bar_symbol_mapping():
 
 def test_sidebar_categories_and_filter():
     keys = [category.key for category in SIDEBAR_CATEGORIES]
-    assert keys == ["home", "motion", "alignment", "preparation", "about"]
+    assert keys == ["home", "motion", "alignment", "shortcuts", "preparation", "about"]
     assert [category.title for category in SIDEBAR_CATEGORIES] == [
         "ホーム",
         "動き",
         "位置合わせ",
+        "ショートカット",
         "準備",
         "このアプリについて",
     ]
@@ -473,6 +474,9 @@ def test_sidebar_categories_and_filter():
     assert filter_sidebar_categories("アクセシビリティ") == ("preparation",)
     assert filter_sidebar_categories("バージョン") == ("about",)
     assert filter_sidebar_categories("リセンター") == ("alignment",)
+    assert filter_sidebar_categories("ショートカット") == ("shortcuts",)
+    assert filter_sidebar_categories("キーボード") == ("shortcuts",)
+    assert filter_sidebar_categories("keyboard") == ("shortcuts",)
     assert filter_sidebar_categories("入力") == ("motion", "preparation")
     assert filter_sidebar_categories("存在しない語") == ()
     # Case-insensitive and partial matches.

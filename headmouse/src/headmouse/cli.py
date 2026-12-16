@@ -232,18 +232,37 @@ def _make_loader(path: Path, overrides: Overrides):
 
 
 def _hotkey_summary(config: Config) -> str:
-    hk = config.hotkeys
+    specs = config.hotkeys.to_action_specs()
+    names = {
+        "simple-calibrate": "simple calibrate",
+        "recenter": "recenter",
+        "toggle-pause": "pause",
+        "toggle-magnet": "magnet",
+        "fine-mode": "fine",
+        "calibrate": "full calibrate",
+        "toggle-guard": "guard",
+        "pause": "pause (command)",
+        "resume": "resume (command)",
+        "magnet-on": "magnet on",
+        "magnet-off": "magnet off",
+        "guard-on": "guard on",
+        "guard-off": "guard off",
+        "fine-on": "fine on",
+        "fine-off": "fine off",
+        "toggle-fine": "toggle fine",
+    }
+    order = (
+        "simple-calibrate",
+        "recenter",
+        "toggle-pause",
+        "toggle-magnet",
+        "fine-mode",
+    )
     parts = []
-    if hk.simple_calibrate:
-        parts.append(f"{hk.simple_calibrate} simple calibrate")
-    if hk.recenter:
-        parts.append(f"{hk.recenter} recenter")
-    if hk.pause:
-        parts.append(f"{hk.pause} pause")
-    if hk.magnet_toggle:
-        parts.append(f"{hk.magnet_toggle} magnet")
-    if hk.fine_mode:
-        parts.append(f"{hk.fine_mode} fine")
+    for action_id in order + tuple(aid for aid in specs if aid not in order):
+        label = specs.get(action_id, "")
+        if label:
+            parts.append(f"{label} {names.get(action_id, action_id)}")
     return ", ".join(parts) if parts else "hotkeys disabled"
 
 

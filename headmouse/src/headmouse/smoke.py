@@ -28,8 +28,12 @@ def main() -> int:
     from .config import Config
     from .controller import Controller
     from .cursor import ScreenRect, VirtualCursor
-    from .main_window import create_main_window
-    from .ui_model import WindowActions, build_window_snapshot
+    from .main_window import ShortcutRecorderSheet, create_main_window
+    from .ui_model import (
+        WindowActions,
+        build_window_snapshot,
+        default_shortcut_specs,
+    )
 
     app = AppKit.NSApplication.sharedApplication()
     snapshot_permissions = permissions.query_permissions()
@@ -56,6 +60,7 @@ def main() -> int:
         quit=noop,
         open_privacy_settings=lambda _key: True,
         open_project=noop,
+        save_shortcuts=lambda _specs: None,
     )
     window_controller = create_main_window(actions)
     window_controller.apply(snapshot)
@@ -64,13 +69,23 @@ def main() -> int:
         raise RuntimeError("main window was not created")
     window.contentView().layoutSubtreeIfNeeded()
     window_controller._layout_scroll_content()
-    pages = ("home", "motion", "alignment", "preparation", "about")
+    pages = ("home", "motion", "alignment", "shortcuts", "preparation", "about")
     for page_key in pages:
         window_controller.select_page(page_key)
         page_height = window_controller._pages[page_key].frame().size.height
         if page_height <= 10.0:
             raise RuntimeError(f"settings page {page_key} did not lay out")
     window_controller.select_page("home")
+    recorder = ShortcutRecorderSheet.alloc().init()
+    recorder._setup(
+        "recenter",
+        default_shortcut_specs(),
+        lambda _specs: None,
+        lambda _specs: None,
+    )
+    if recorder._window is None:
+        raise RuntimeError("shortcut recorder sheet was not created")
+    recorder.close()
 
     refs = app_menus.install_standard_main_menu(app, on_open_window=noop, on_quit=noop)
     if not refs or refs.get("main_menu") is None:

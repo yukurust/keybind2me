@@ -7,10 +7,22 @@ application. The AppKit layer (:mod:`headmouse.main_window`) only renders these 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 
+from .config import HotkeyConfig
 from .controller import Controller, State
+from .hotkey import (
+    DEFAULT_HOTKEY_SPECS,
+    HOTKEY_ACTION_IDS,
+    HotkeyError,
+    format_key_event_label,
+    key_name_for_event,
+    modifier_glyphs,
+    parse_hotkey,
+    parse_key_event,
+    relevant_modifiers,
+)
 from .permissions import PermissionSnapshot, privacy_settings_url
 
 # Tone names used by the AppKit renderer to pick system colours / symbols.
@@ -138,6 +150,28 @@ SIDEBAR_CATEGORIES: tuple[SidebarCategory, ...] = (
         ),
     ),
     SidebarCategory(
+        "shortcuts",
+        "ショートカット",
+        "keyboard",
+        (
+            "ショートカット",
+            "ショートカットキー",
+            "キー",
+            "キーボード",
+            "キー割り当て",
+            "割り当て",
+            "ホットキー",
+            "コマンド",
+            "shortcut",
+            "shortcuts",
+            "hotkey",
+            "hotkeys",
+            "keyboard",
+            "key",
+            "keys",
+        ),
+    ),
+    SidebarCategory(
         "preparation",
         "準備",
         "checkmark.shield",
@@ -197,6 +231,325 @@ def filter_sidebar_categories(query: str) -> tuple[str, ...]:
 
 
 @dataclass(frozen=True)
+class ShortcutActionInfo:
+    action_id: str
+    title: str
+    description: str
+    symbol: str
+    advanced: bool = False
+
+
+# User-facing names/descriptions for every assignable action (order = display order).
+SHORTCUT_ACTION_INFOS: tuple[ShortcutActionInfo, ...] = (
+    ShortcutActionInfo(
+        "toggle-pause",
+        "一時停止 / 再開",
+        "カーソル制御を止めたり、続きから再開したりします",
+        "pause.circle",
+    ),
+    ShortcutActionInfo(
+        "simple-calibrate",
+        "簡易位置合わせ",
+        "画面中央を約 1.2 秒見るだけで、基準と動く範囲を合わせます",
+        "viewfinder",
+    ),
+    ShortcutActionInfo(
+        "recenter",
+        "リセンター",
+        "動く範囲はそのままで、中央の位置だけ合わせ直します",
+        "scope",
+    ),
+    ShortcutActionInfo(
+        "calibrate",
+        "5点位置合わせ",
+        "画面の中央と四隅を順に見て、動く範囲をしっかり測ります",
+        "target",
+    ),
+    ShortcutActionInfo(
+        "toggle-magnet",
+        "マグネット吸着の切替",
+        "近くのボタンやリンクにカーソルを合わせやすくします",
+        "pin",
+    ),
+    ShortcutActionInfo(
+        "toggle-guard",
+        "入力ガードの切替",
+        "マウスやトラックパッド操作で自動的に一時停止します",
+        "hand.point.up.left",
+    ),
+    ShortcutActionInfo(
+        "fine-mode",
+        "微調整モード（押している間）",
+        "キーを押している間だけ、ゆっくり動かします",
+        "tortoise",
+    ),
+    ShortcutActionInfo(
+        "pause", "一時停止（コマンド）", "カーソル制御を一時停止します", "pause.fill", True
+    ),
+    ShortcutActionInfo(
+        "resume", "再開（コマンド）", "一時停止したカーソル制御を再開します", "play.fill", True
+    ),
+    ShortcutActionInfo(
+        "magnet-on", "マグネット吸着をオン", "マグネット吸着をオンにします", "pin.fill", True
+    ),
+    ShortcutActionInfo(
+        "magnet-off",
+        "マグネット吸着をオフ",
+        "マグネット吸着をオフにします",
+        "pin.slash",
+        True,
+    ),
+    ShortcutActionInfo(
+        "guard-on",
+        "入力ガードをオン",
+        "他の入力による一時停止をオンにします",
+        "hand.point.up.left.fill",
+        True,
+    ),
+    ShortcutActionInfo(
+        "guard-off",
+        "入力ガードをオフ",
+        "他の入力による一時停止をオフにします",
+        "hand.point.up.left",
+        True,
+    ),
+    ShortcutActionInfo(
+        "fine-on",
+        "微調整モードをオン",
+        "微調整モードをオンにします（押し続けは不要です）",
+        "tortoise.fill",
+        True,
+    ),
+    ShortcutActionInfo(
+        "fine-off",
+        "微調整モードをオフ",
+        "微調整モードをオフにして、通常の動きに戻します",
+        "tortoise",
+        True,
+    ),
+    ShortcutActionInfo(
+        "toggle-fine",
+        "微調整モードの切替",
+        "押すたびに微調整モードのオン / オフを切り替えます",
+        "arrow.left.arrow.right",
+        True,
+    ),
+)
+SHORTCUT_ACTION_BY_ID: dict[str, ShortcutActionInfo] = {
+    info.action_id: info for info in SHORTCUT_ACTION_INFOS
+}
+
+
+@dataclass(frozen=True)
+class ShortcutRow:
+    action_id: str
+    title: str
+    description: str
+    symbol: str
+    shortcut: str
+    is_default: bool
+    advanced: bool
+
+    @property
+    def display(self) -> str:
+        """Keycap text shown in the list (``未設定`` when unassigned)."""
+        return self.shortcut or "未設定"
+
+
+def shortcut_rows(hotkeys: HotkeyConfig) -> tuple[ShortcutRow, ...]:
+    """Presentation rows for the ショートカット page, in display order."""
+    rows: list[ShortcutRow] = []
+    for info in SHORTCUT_ACTION_INFOS:
+        shortcut = hotkeys.spec_for(info.action_id)
+        rows.append(
+            ShortcutRow(
+                action_id=info.action_id,
+                title=info.title,
+                description=info.description,
+                symbol=info.symbol,
+                shortcut=shortcut,
+                is_default=shortcut == DEFAULT_HOTKEY_SPECS[info.action_id],
+                advanced=info.advanced,
+            )
+        )
+    return tuple(rows)
+
+
+# --------------------------------------------------------------------------- shortcut recording
+RECORDER_PREVIEW = "preview"
+RECORDER_ASSIGNED = "assigned"
+RECORDER_CONFLICT = "conflict"
+RECORDER_CLEARED = "cleared"
+RECORDER_CANCELLED = "cancelled"
+RECORDER_ERROR = "error"
+RECORDER_IGNORED = "ignored"
+
+_KEYCODE_ESCAPE = 53
+_KEYCODE_DELETE = 51
+_KEYCODE_FORWARD_DELETE = 117
+
+
+@dataclass(frozen=True)
+class ShortcutRecorderResult:
+    status: str
+    preview: str = ""
+    spec: str = ""
+    message: str = ""
+    conflict_action_id: str | None = None
+    conflict_title: str = ""
+
+
+def _binding_signature(spec: str) -> tuple[int, int] | None:
+    try:
+        binding = parse_hotkey(spec)
+    except HotkeyError:
+        return None
+    if binding is None:
+        return None
+    return (binding.keycode, binding.modifiers)
+
+
+def canonical_shortcut_spec(spec: str) -> str:
+    """Normalize a shortcut label (``"f19"`` -> ``"F19"``); unassigned/invalid -> ``""``."""
+    try:
+        binding = parse_hotkey(spec)
+    except HotkeyError:
+        return ""
+    return binding.label if binding is not None else ""
+
+
+def default_shortcut_specs() -> dict[str, str]:
+    return {action_id: DEFAULT_HOTKEY_SPECS[action_id] for action_id in HOTKEY_ACTION_IDS}
+
+
+def normalize_shortcut_specs(specs: Mapping[str, str]) -> dict[str, str]:
+    return {
+        action_id: canonical_shortcut_spec(str(specs.get(action_id, "")))
+        for action_id in HOTKEY_ACTION_IDS
+    }
+
+
+def shortcut_conflict(
+    specs: Mapping[str, str], action_id: str, new_spec: str
+) -> tuple[str, str] | None:
+    """Return ``(other_action_id, other_title)`` when *new_spec* is used by another action."""
+    signature = _binding_signature(new_spec)
+    if signature is None:
+        return None
+    for other_id in HOTKEY_ACTION_IDS:
+        if other_id == action_id:
+            continue
+        if _binding_signature(str(specs.get(other_id, ""))) == signature:
+            info = SHORTCUT_ACTION_BY_ID.get(other_id)
+            return other_id, (info.title if info is not None else other_id)
+    return None
+
+
+def resolve_shortcut_conflict(
+    specs: Mapping[str, str], action_id: str, new_spec: str
+) -> dict[str, str]:
+    """Assign *new_spec* to *action_id*, unassigning any other action that used the same key."""
+    resolved = normalize_shortcut_specs(specs)
+    canonical = canonical_shortcut_spec(new_spec)
+    if canonical:
+        conflict = shortcut_conflict(resolved, action_id, canonical)
+        if conflict is not None:
+            resolved[conflict[0]] = ""
+    resolved[action_id] = canonical
+    return resolved
+
+
+class ShortcutRecorder:
+    """Pure key-recording state for one action (no AppKit; unit-testable)."""
+
+    def __init__(self, action_id: str, specs: Mapping[str, str]):
+        if action_id not in SHORTCUT_ACTION_BY_ID:
+            raise KeyError(action_id)
+        self.action_id = action_id
+        self._specs = normalize_shortcut_specs(specs)
+
+    @property
+    def info(self) -> ShortcutActionInfo:
+        return SHORTCUT_ACTION_BY_ID[self.action_id]
+
+    @property
+    def current_spec(self) -> str:
+        return self._specs.get(self.action_id, "")
+
+    @property
+    def default_spec(self) -> str:
+        return DEFAULT_HOTKEY_SPECS[self.action_id]
+
+    def update_specs(self, specs: Mapping[str, str]) -> None:
+        self._specs = normalize_shortcut_specs(specs)
+
+    def modifiers_changed(self, modifier_flags: int) -> ShortcutRecorderResult:
+        """Live preview while only modifier keys are held (never commits)."""
+        glyphs = modifier_glyphs(modifier_flags)
+        if glyphs:
+            return ShortcutRecorderResult(
+                RECORDER_PREVIEW,
+                preview=glyphs,
+                message="修飾キーを押しています。続けて別のキーを押してください。",
+            )
+        return ShortcutRecorderResult(RECORDER_PREVIEW, preview="", message="")
+
+    def key_pressed(
+        self, keycode: int, modifier_flags: int, is_repeat: bool = False
+    ) -> ShortcutRecorderResult:
+        """Process one physical key press (NSEvent keyCode + modifierFlags)."""
+        if is_repeat:
+            return ShortcutRecorderResult(RECORDER_IGNORED)
+        if int(keycode) == _KEYCODE_ESCAPE:
+            return ShortcutRecorderResult(RECORDER_CANCELLED, preview="")
+        modifiers = relevant_modifiers(modifier_flags)
+        if int(keycode) in (_KEYCODE_DELETE, _KEYCODE_FORWARD_DELETE) and modifiers == 0:
+            return ShortcutRecorderResult(RECORDER_CLEARED, preview="未設定", spec="")
+        preview = format_key_event_label(keycode, modifier_flags)
+        if key_name_for_event(keycode) is None:
+            return ShortcutRecorderResult(
+                RECORDER_ERROR,
+                preview=modifier_glyphs(modifier_flags),
+                message="このキーはショートカットに使えません。別のキーを試してください。",
+            )
+        try:
+            binding = parse_key_event(keycode, modifier_flags)
+        except HotkeyError:
+            if modifiers == 0:
+                message = (
+                    f"「{preview}」は単独では使えません。⌃・⌥・⇧・⌘ のどれかを組み合わせるか、"
+                    "F13〜F20 などのファンクションキーを使ってください。"
+                )
+            else:
+                message = (
+                    f"「{preview}」は割り当てられません。別のキーの組み合わせを試してください。"
+                )
+            return ShortcutRecorderResult(
+                RECORDER_ERROR, preview=preview, message=message
+            )
+        label = binding.label
+        conflict = shortcut_conflict(self._specs, self.action_id, label)
+        if conflict is not None:
+            other_id, other_title = conflict
+            return ShortcutRecorderResult(
+                RECORDER_CONFLICT,
+                preview=label,
+                spec=label,
+                message=(
+                    f"「{label}」は「{other_title}」に割り当てられています。"
+                    f"置き換えると「{other_title}」は未割り当てになります。"
+                ),
+                conflict_action_id=other_id,
+                conflict_title=other_title,
+            )
+        return ShortcutRecorderResult(RECORDER_ASSIGNED, preview=label, spec=label)
+
+    def resolved_for(self, new_spec: str) -> dict[str, str]:
+        """All specs after committing *new_spec* for this action (resolves conflicts)."""
+        return resolve_shortcut_conflict(self._specs, self.action_id, new_spec)
+
+
+@dataclass(frozen=True)
 class PermissionRow:
     key: str
     title: str
@@ -225,6 +578,8 @@ class WindowSnapshot:
     alignment_status: str
     setup_complete: bool
     can_control: bool
+    shortcuts: tuple[ShortcutRow, ...] = ()
+    shortcut_warning: str = ""
 
 
 @dataclass(frozen=True)
@@ -243,6 +598,7 @@ class WindowActions:
     quit: Callable[[], None]
     open_privacy_settings: Callable[[str], bool]
     open_project: Callable[[], None]
+    save_shortcuts: Callable[[dict[str, str]], str | None] | None = None
 
 
 # Matches the existing English status labels the controller exposes.
@@ -730,4 +1086,6 @@ def build_window_snapshot(
         alignment_status=alignment_status_text(controller),
         setup_complete=setup_complete,
         can_control=not fatal,
+        shortcuts=shortcut_rows(ctx.hotkeys),
+        shortcut_warning=" / ".join(ctx.hotkeys.warnings),
     )

@@ -1,0 +1,630 @@
+"""Config file (~/.config/headmouse/config.json): load, validate, save."""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import tempfile
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+from .ambient_light import (
+    DEFAULT_MIN_LUX,
+    DEFAULT_POLL_MS,
+    DEFAULT_RESUME_LUX,
+    AmbientLightSettings,
+)
+from .cornix import (
+    DEFAULT_CORNIX_HOLD_MS,
+    DEFAULT_CORNIX_POLL_MS,
+    DEFAULT_FINE_KEYS,
+    MAX_MATRIX_COLS,
+    MAX_MATRIX_ROWS,
+    CornixCell,
+    CornixSettings,
+)
+from .hotkey import (
+    DEFAULT_FINE_MODE_BINDING,
+    DEFAULT_MAGNET_TOGGLE_BINDING,
+    DEFAULT_PAUSE_BINDING,
+    DEFAULT_RECENTER_BINDING,
+    DEFAULT_SIMPLE_CALIBRATE_BINDING,
+    FINE_MODE_HOTKEY_LABEL,
+    MAGNET_TOGGLE_HOTKEY_LABEL,
+    PAUSE_HOTKEY_LABEL,
+    RECENTER_HOTKEY_LABEL,
+    SIMPLE_CALIBRATE_HOTKEY_LABEL,
+    HotkeyBinding,
+    HotkeyBindings,
+    HotkeyError,
+    parse_hotkey,
+)
+from .magnet import (
+    DEFAULT_MAGNET_MAX_SPEED_PX_PER_S,
+    DEFAULT_MAGNET_POLL_MS,
+    DEFAULT_MAGNET_RADIUS_PX,
+    DEFAULT_MAGNET_RELEASE_FACTOR,
+    DEFAULT_MAGNET_STRENGTH,
+    MagnetSettings,
+)
+from .mapping import (
+    DEFAULT_PITCH_HALF_RANGE,
+    DEFAULT_YAW_HALF_RANGE,
+    MIN_HALF_RANGE,
+    Calibration,
+)
+
+MagnetConfig = MagnetSettings
+CornixConfig = CornixSettings
+AmbientLightConfig = AmbientLightSettings
+
+log = logging.getLogger(__name__)
+
+CONFIG_PATH = Path.home() / ".config" / "headmouse" / "config.json"
+
+# Defaults for the One Euro filter. The filter runs on normalized screen coordinates
+# (1.0 = one full screen width/height), so beta is "extra Hz per screen-width/second".
+DEFAULT_MIN_CUTOFF = 0.4
+DEFAULT_BETA = 3.0
+DEFAULT_FINE_MODE_GAIN = 0.4
+
+
+class ConfigError(ValueError):
+    """The config file (or an override) contains something unusable."""
+
+
+@dataclass(frozen=True)
+class OneEuroConfig:
+    min_cutoff: float = DEFAULT_MIN_CUTOFF
+    beta: float = DEFAULT_BETA
+
+
+@dataclass(frozen=True)
+class FineModeConfig:
+    """Hold-to-slow fine adjustment: scale head movement around the press-time anchor."""
+
+    enabled: bool = True
+    gain: float = DEFAULT_FINE_MODE_GAIN
+
+
+@dataclass(frozen=True)
+class HotkeyConfig:
+    pause: str = PAUSE_HOTKEY_LABEL
+    recenter: str = RECENTER_HOTKEY_LABEL
+    simple_calibrate: str = SIMPLE_CALIBRATE_HOTKEY_LABEL
+    magnet_toggle: str = MAGNET_TOGGLE_HOTKEY_LABEL
+    fine_mode: str = FINE_MODE_HOTKEY_LABEL
+    warnings: tuple[str, ...] = field(default=(), compare=False, repr=False)
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "pause": self.pause,
+            "recenter": self.recenter,
+            "simple_calibrate": self.simple_calibrate,
+            "magnet_toggle": self.magnet_toggle,
+            "fine_mode": self.fine_mode,
+        }
+
+    def bindings(self) -> HotkeyBindings:
+        def _safe(spec: str, fallback: HotkeyBinding) -> HotkeyBinding | None:
+            try:
+                return parse_hotkey(spec)
+            except HotkeyError:
+                return fallback
+
+        return HotkeyBindings(
+            pause=_safe(self.pause, DEFAULT_PAUSE_BINDING),
+            recenter=_safe(self.recenter, DEFAULT_RECENTER_BINDING),
+            simple_calibrate=_safe(self.simple_calibrate, DEFAULT_SIMPLE_CALIBRATE_BINDING),
+            magnet_toggle=_safe(self.magnet_toggle, DEFAULT_MAGNET_TOGGLE_BINDING),
+            fine_mode=_safe(self.fine_mode, DEFAULT_FINE_MODE_BINDING),
+        )
+
+
+@dataclass(frozen=True)
+class Config:
+    camera_index: int = 0
+    gain_x: float = 0.75
+    gain_y: float = 0.75
+    curve: float = 1.0
+    one_euro: OneEuroConfig = field(default_factory=OneEuroConfig)
+    calibration: Calibration = field(default_factory=Calibration)
+    yaw_half_range: float = DEFAULT_YAW_HALF_RANGE
+    pitch_half_range: float = DEFAULT_PITCH_HALF_RANGE
+    magnet: MagnetConfig = field(default_factory=MagnetConfig)
+    cornix: CornixConfig = field(default_factory=CornixConfig)
+    ambient_light: AmbientLightConfig = field(default_factory=AmbientLightConfig)
+    fine_mode: FineModeConfig = field(default_factory=FineModeConfig)
+    hotkeys: HotkeyConfig = field(default_factory=HotkeyConfig)
+    # Speak the calibration prompts ("left", "right", ...) with macOS `say`.
+    voice_prompts: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "camera_index": self.camera_index,
+            "gain_x": self.gain_x,
+            "gain_y": self.gain_y,
+            "curve": self.curve,
+            "one_euro": {
+                "min_cutoff": self.one_euro.min_cutoff,
+                "beta": self.one_euro.beta,
+            },
+            "calibration": self.calibration.as_dict(),
+            "yaw_half_range": self.yaw_half_range,
+            "pitch_half_range": self.pitch_half_range,
+            "magnet": {
+                "enabled": self.magnet.enabled,
+                "strength": self.magnet.strength,
+                "radius_px": self.magnet.radius_px,
+                "release_factor": self.magnet.release_factor,
+                "poll_ms": self.magnet.poll_ms,
+                "require_slow": self.magnet.require_slow,
+                "max_speed_px_per_s": self.magnet.max_speed_px_per_s,
+            },
+            "cornix": {
+                "enabled": self.cornix.enabled,
+                "poll_ms": self.cornix.poll_ms,
+                "hold_ms": self.cornix.hold_ms,
+                "fine_keys": [
+                    {"row": cell.row, "col": cell.col} for cell in self.cornix.fine_keys
+                ],
+            },
+            "ambient_light": {
+                "enabled": self.ambient_light.enabled,
+                "min_lux": self.ambient_light.min_lux,
+                "resume_lux": self.ambient_light.resume_lux,
+                "poll_ms": self.ambient_light.poll_ms,
+            },
+            "fine_mode": {
+                "enabled": self.fine_mode.enabled,
+                "gain": self.fine_mode.gain,
+            },
+            "hotkeys": self.hotkeys.to_dict(),
+            "voice_prompts": self.voice_prompts,
+        }
+
+
+def _number(data: dict[str, Any], key: str, default: float, *, positive: bool = False) -> float:
+    value = data.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ConfigError(f"{key!r} must be a number, got {value!r}")
+    if positive and value <= 0:
+        raise ConfigError(f"{key!r} must be > 0, got {value!r}")
+    return float(value)
+
+
+def _section(data: dict[str, Any], key: str) -> dict[str, Any]:
+    section = data.get(key, {})
+    if not isinstance(section, dict):
+        raise ConfigError(f"{key!r} must be an object")
+    return section
+
+
+def _hotkeys_from_dict(data: dict[str, Any]) -> HotkeyConfig:
+    """Parse ``hotkeys`` resiliently: invalid values warn and fall back instead of crashing."""
+    if "hotkeys" not in data or data["hotkeys"] is None:
+        return HotkeyConfig()
+    raw = data["hotkeys"]
+    if not isinstance(raw, dict):
+        msg = f"'hotkeys' must be an object, got {type(raw).__name__}; using defaults"
+        log.warning("hotkey config: %s", msg)
+        return HotkeyConfig(warnings=(msg,))
+
+    defaults: dict[str, HotkeyBinding] = {
+        "pause": DEFAULT_PAUSE_BINDING,
+        "recenter": DEFAULT_RECENTER_BINDING,
+        "simple_calibrate": DEFAULT_SIMPLE_CALIBRATE_BINDING,
+        "magnet_toggle": DEFAULT_MAGNET_TOGGLE_BINDING,
+        "fine_mode": DEFAULT_FINE_MODE_BINDING,
+    }
+    warnings: list[str] = []
+    for unknown in sorted(set(raw) - set(defaults)):
+        msg = f"hotkeys.{unknown}: unknown hotkey action (ignored)"
+        log.warning("hotkey config: %s", msg)
+        warnings.append(msg)
+
+    parsed: dict[str, tuple[HotkeyBinding | None, bool]] = {}
+    for name, default_binding in defaults.items():
+        if name not in raw:
+            parsed[name] = (default_binding, False)
+            continue
+        val = raw[name]
+        try:
+            binding = parse_hotkey(val)
+            parsed[name] = (binding, True)
+        except HotkeyError as e:
+            msg = f"hotkeys.{name}: {e}; using default {default_binding.label}"
+            log.warning("hotkey config: %s", msg)
+            warnings.append(msg)
+            parsed[name] = (default_binding, False)
+
+    # Check collisions: explicit user bindings take priority over untouched defaults.
+    used: dict[tuple[int, int], str] = {}
+    resolved: dict[str, str] = {}
+    # Process explicit entries first, then defaults, preserving action order within each group.
+    order = [k for k in defaults if parsed[k][1]] + [k for k in defaults if not parsed[k][1]]
+    for name in order:
+        binding, _explicit = parsed[name]
+        if binding is None:
+            resolved[name] = ""
+            continue
+        sig = (binding.keycode, binding.modifiers)
+        if sig in used:
+            other = used[sig]
+            msg = f"hotkeys.{name} ({binding.label}) conflicts with {other}; disabled {name} hotkey"
+            log.warning("hotkey config: %s", msg)
+            warnings.append(msg)
+            resolved[name] = ""
+        else:
+            used[sig] = name
+            resolved[name] = binding.label
+
+    return HotkeyConfig(
+        pause=resolved["pause"],
+        recenter=resolved["recenter"],
+        simple_calibrate=resolved["simple_calibrate"],
+        magnet_toggle=resolved["magnet_toggle"],
+        fine_mode=resolved["fine_mode"],
+        warnings=tuple(warnings),
+    )
+
+
+def _magnet_from_dict(data: dict[str, Any]) -> MagnetConfig:
+    raw = _section(data, "magnet")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"'magnet.enabled' must be true or false, got {enabled!r}")
+    require_slow = raw.get("require_slow", True)
+    if not isinstance(require_slow, bool):
+        raise ConfigError(f"'magnet.require_slow' must be true or false, got {require_slow!r}")
+    strength = _number(raw, "strength", DEFAULT_MAGNET_STRENGTH)
+    if not 0.0 <= strength <= 1.0:
+        raise ConfigError(f"'magnet.strength' must be between 0.0 and 1.0, got {strength!r}")
+    radius_px = _number(raw, "radius_px", DEFAULT_MAGNET_RADIUS_PX, positive=True)
+    release_factor = _number(raw, "release_factor", DEFAULT_MAGNET_RELEASE_FACTOR)
+    if release_factor < 1.0:
+        raise ConfigError(f"'release_factor' must be >= 1.0, got {release_factor!r}")
+    poll_ms = _number(raw, "poll_ms", DEFAULT_MAGNET_POLL_MS, positive=True)
+    max_speed = _number(raw, "max_speed_px_per_s", DEFAULT_MAGNET_MAX_SPEED_PX_PER_S, positive=True)
+    return MagnetConfig(
+        enabled=enabled,
+        strength=strength,
+        radius_px=radius_px,
+        release_factor=release_factor,
+        poll_ms=poll_ms,
+        require_slow=require_slow,
+        max_speed_px_per_s=max_speed,
+    )
+
+
+def _ambient_light_from_dict(data: dict[str, Any]) -> AmbientLightConfig:
+    raw = _section(data, "ambient_light")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"'ambient_light.enabled' must be true or false, got {enabled!r}")
+    min_lux = _number(raw, "min_lux", DEFAULT_MIN_LUX)
+    if min_lux < 0.0:
+        raise ConfigError(f"'ambient_light.min_lux' must be >= 0, got {min_lux!r}")
+    resume_lux = _number(raw, "resume_lux", DEFAULT_RESUME_LUX)
+    if resume_lux < min_lux:
+        raise ConfigError(
+            f"'ambient_light.resume_lux' must be >= min_lux ({min_lux!r}), got {resume_lux!r}"
+        )
+    poll_ms = _number(raw, "poll_ms", DEFAULT_POLL_MS, positive=True)
+    return AmbientLightConfig(
+        enabled=enabled,
+        min_lux=min_lux,
+        resume_lux=resume_lux,
+        poll_ms=poll_ms,
+    )
+
+
+def _fine_mode_from_dict(data: dict[str, Any]) -> FineModeConfig:
+    raw = _section(data, "fine_mode")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"'fine_mode.enabled' must be true or false, got {enabled!r}")
+    gain = _number(raw, "gain", DEFAULT_FINE_MODE_GAIN, positive=True)
+    return FineModeConfig(enabled=enabled, gain=gain)
+
+
+def _cornix_cell_from_dict(entry: Any, index: int) -> CornixCell:
+    if not isinstance(entry, dict):
+        raise ConfigError(f"'cornix.fine_keys[{index}]' must be an object, got {entry!r}")
+    row = entry.get("row")
+    col = entry.get("col")
+    if isinstance(row, bool) or not isinstance(row, int):
+        raise ConfigError(f"'cornix.fine_keys[{index}].row' must be an integer, got {row!r}")
+    if isinstance(col, bool) or not isinstance(col, int):
+        raise ConfigError(f"'cornix.fine_keys[{index}].col' must be an integer, got {col!r}")
+    if not 0 <= row < MAX_MATRIX_ROWS:
+        raise ConfigError(
+            f"'cornix.fine_keys[{index}].row' must be between 0 and {MAX_MATRIX_ROWS - 1}, "
+            f"got {row!r}"
+        )
+    if not 0 <= col < MAX_MATRIX_COLS:
+        raise ConfigError(
+            f"'cornix.fine_keys[{index}].col' must be between 0 and {MAX_MATRIX_COLS - 1}, "
+            f"got {col!r}"
+        )
+    return CornixCell(row=row, col=col)
+
+
+def _cornix_from_dict(data: dict[str, Any]) -> CornixConfig:
+    raw = _section(data, "cornix")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"'cornix.enabled' must be true or false, got {enabled!r}")
+    poll_ms = _number(raw, "poll_ms", DEFAULT_CORNIX_POLL_MS, positive=True)
+    hold_ms = _number(raw, "hold_ms", DEFAULT_CORNIX_HOLD_MS, positive=True)
+    if "fine_keys" not in raw:
+        fine_keys = DEFAULT_FINE_KEYS
+    else:
+        raw_keys = raw["fine_keys"]
+        if not isinstance(raw_keys, list):
+            raise ConfigError(f"'cornix.fine_keys' must be a list, got {raw_keys!r}")
+        if not raw_keys:
+            raise ConfigError("'cornix.fine_keys' must contain at least one cell")
+        fine_keys = tuple(
+            _cornix_cell_from_dict(entry, index) for index, entry in enumerate(raw_keys)
+        )
+    return CornixConfig(enabled=enabled, poll_ms=poll_ms, hold_ms=hold_ms, fine_keys=fine_keys)
+
+
+def config_from_dict(data: Any) -> Config:
+    """Build a validated Config from parsed JSON. Missing keys take defaults."""
+    if not isinstance(data, dict):
+        raise ConfigError("top level of the config must be a JSON object")
+    defaults = Config()
+
+    camera = data.get("camera_index", defaults.camera_index)
+    if isinstance(camera, bool) or not isinstance(camera, int) or camera < 0:
+        raise ConfigError(f"'camera_index' must be an integer >= 0, got {camera!r}")
+
+    one_euro_raw = _section(data, "one_euro")
+    one_euro = OneEuroConfig(
+        min_cutoff=_number(one_euro_raw, "min_cutoff", DEFAULT_MIN_CUTOFF, positive=True),
+        beta=_number(one_euro_raw, "beta", DEFAULT_BETA),
+    )
+    if one_euro.beta < 0:
+        raise ConfigError("'beta' must be >= 0")
+
+    yaw_half = _number(data, "yaw_half_range", defaults.yaw_half_range, positive=True)
+    pitch_half = _number(data, "pitch_half_range", defaults.pitch_half_range, positive=True)
+    if yaw_half < MIN_HALF_RANGE:
+        raise ConfigError(f"'yaw_half_range' must be >= {MIN_HALF_RANGE}, got {yaw_half!r}")
+    if pitch_half < MIN_HALF_RANGE:
+        raise ConfigError(f"'pitch_half_range' must be >= {MIN_HALF_RANGE}, got {pitch_half!r}")
+
+    cal_raw = _section(data, "calibration")
+    base = Calibration.from_center(
+        0.0, 0.0, yaw_half_range=yaw_half, pitch_half_range=pitch_half
+    )
+    cal = Calibration(
+        yaw_center=_number(cal_raw, "yaw_center", base.yaw_center),
+        pitch_center=_number(cal_raw, "pitch_center", base.pitch_center),
+        yaw_min=_number(cal_raw, "yaw_min", base.yaw_min),
+        yaw_max=_number(cal_raw, "yaw_max", base.yaw_max),
+        pitch_min=_number(cal_raw, "pitch_min", base.pitch_min),
+        pitch_max=_number(cal_raw, "pitch_max", base.pitch_max),
+    )
+    problems = cal.problems()
+    if problems:
+        raise ConfigError("invalid calibration: " + "; ".join(problems))
+
+    voice = data.get("voice_prompts", defaults.voice_prompts)
+    if not isinstance(voice, bool):
+        raise ConfigError(f"'voice_prompts' must be true or false, got {voice!r}")
+
+    hotkeys = _hotkeys_from_dict(data)
+    magnet = _magnet_from_dict(data)
+    cornix = _cornix_from_dict(data)
+    ambient_light = _ambient_light_from_dict(data)
+    fine_mode = _fine_mode_from_dict(data)
+
+    return Config(
+        camera_index=camera,
+        gain_x=_number(data, "gain_x", defaults.gain_x, positive=True),
+        gain_y=_number(data, "gain_y", defaults.gain_y, positive=True),
+        curve=_number(data, "curve", defaults.curve, positive=True),
+        one_euro=one_euro,
+        calibration=cal,
+        yaw_half_range=yaw_half,
+        pitch_half_range=pitch_half,
+        magnet=magnet,
+        cornix=cornix,
+        ambient_light=ambient_light,
+        fine_mode=fine_mode,
+        hotkeys=hotkeys,
+        voice_prompts=voice,
+    )
+
+
+def has_calibration_in_dict(data: Any) -> bool:
+    """True when parsed config JSON explicitly carries a non-empty ``calibration`` section."""
+    return isinstance(data, dict) and isinstance(data.get("calibration"), dict) and bool(
+        data["calibration"]
+    )
+
+
+def load_config_state(path: Path = CONFIG_PATH) -> tuple[Config, bool]:
+    """Load ``(config, has_saved_calibration)``.
+
+    A missing file gives ``(Config(), False)``; a file without a ``calibration`` section gives
+    ``has_saved_calibration=False``; a broken file raises :class:`ConfigError`.
+    """
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return Config(), False
+    except OSError as e:
+        raise ConfigError(f"cannot read {path}: {e}") from e
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise ConfigError(f"{path} is not valid JSON: {e}") from e
+    return config_from_dict(data), has_calibration_in_dict(data)
+
+
+def load_config(path: Path = CONFIG_PATH) -> Config:
+    """Load the config. A missing file gives defaults; a broken file raises ConfigError."""
+    return load_config_state(path)[0]
+
+
+def has_saved_calibration(path: Path = CONFIG_PATH) -> bool:
+    """Whether ``path`` exists and contains a saved calibration."""
+    return load_config_state(path)[1]
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def write_config(config: Config, path: Path = CONFIG_PATH) -> None:
+    """Write the whole config file."""
+    _atomic_write(Path(path), json.dumps(config.to_dict(), indent=2) + "\n")
+
+
+def save_calibration(calibration: Calibration, path: Path = CONFIG_PATH) -> None:
+    """Store only the calibration, keeping everything else in the file as the user wrote it."""
+    path = Path(path)
+    problems = calibration.problems()
+    if problems:
+        raise ConfigError("refusing to save invalid calibration: " + "; ".join(problems))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ConfigError(f"{path}: top level is not an object; not overwriting it")
+    except FileNotFoundError:
+        data = Config().to_dict()
+    except json.JSONDecodeError as e:
+        raise ConfigError(f"{path} is not valid JSON ({e}); not overwriting it") from e
+    data["calibration"] = calibration.as_dict()
+    _atomic_write(path, json.dumps(data, indent=2) + "\n")
+
+
+def save_cornix_fine_keys(
+    fine_keys: tuple[CornixCell, ...],
+    path: Path = CONFIG_PATH,
+    *,
+    append: bool = False,
+) -> None:
+    """Store ``cornix.fine_keys`` while keeping the rest of the file as the user wrote it."""
+    if not fine_keys:
+        raise ConfigError("refusing to save an empty cornix.fine_keys list")
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ConfigError(f"{path}: top level is not an object; not overwriting it")
+    except FileNotFoundError:
+        data = Config().to_dict()
+        del data["calibration"]
+    except json.JSONDecodeError as e:
+        raise ConfigError(f"{path} is not valid JSON ({e}); not overwriting it") from e
+    raw_section = data.get("cornix")
+    if raw_section is None:
+        section: dict[str, Any] = {
+            "enabled": True,
+            "poll_ms": DEFAULT_CORNIX_POLL_MS,
+            "hold_ms": DEFAULT_CORNIX_HOLD_MS,
+        }
+    elif isinstance(raw_section, dict):
+        section = dict(raw_section)
+    else:
+        raise ConfigError(f"'cornix' must be an object, got {raw_section!r}")
+    existing: list[CornixCell] = []
+    if append:
+        existing = list(_cornix_from_dict(data).fine_keys)
+    merged = existing + [cell for cell in fine_keys if cell not in existing]
+    section["fine_keys"] = [{"row": cell.row, "col": cell.col} for cell in merged]
+    data["cornix"] = section
+    try:
+        config_from_dict(data)
+    except ConfigError as e:
+        raise ConfigError(f"refusing to save invalid config: {e}") from e
+    _atomic_write(path, json.dumps(data, indent=2) + "\n")
+
+
+def ensure_config_file(path: Path = CONFIG_PATH) -> None:
+    """Create a default config file if none exists (so 'Open config' has something to open).
+
+    Omits ``calibration`` so a freshly created file is not mistaken for a saved calibration
+    before any neutral/recenter/calibration has actually been recorded.
+    """
+    path = Path(path)
+    if not path.exists():
+        data = Config().to_dict()
+        del data["calibration"]
+        _atomic_write(path, json.dumps(data, indent=2) + "\n")
+
+
+@dataclass(frozen=True)
+class Overrides:
+    """Values given on the command line. They win over the file, including after a reload."""
+
+    camera_index: int | None = None
+    gain_x: float | None = None
+    gain_y: float | None = None
+    curve: float | None = None
+    min_cutoff: float | None = None
+    beta: float | None = None
+    magnet_enabled: bool | None = None
+    cornix_enabled: bool | None = None
+    ambient_light_enabled: bool | None = None
+
+    def apply(self, config: Config) -> Config:
+        updates: dict[str, Any] = {}
+        for key in ("camera_index", "gain_x", "gain_y", "curve"):
+            value = getattr(self, key)
+            if value is not None:
+                updates[key] = value
+        out = replace(config, **updates)
+        if self.magnet_enabled is not None:
+            out = replace(out, magnet=replace(out.magnet, enabled=self.magnet_enabled))
+        if self.cornix_enabled is not None:
+            out = replace(out, cornix=replace(out.cornix, enabled=self.cornix_enabled))
+        if self.ambient_light_enabled is not None:
+            out = replace(
+                out,
+                ambient_light=replace(
+                    out.ambient_light, enabled=self.ambient_light_enabled
+                ),
+            )
+        if self.min_cutoff is not None or self.beta is not None:
+            out = replace(
+                out,
+                one_euro=OneEuroConfig(
+                    min_cutoff=self.min_cutoff
+                    if self.min_cutoff is not None
+                    else config.one_euro.min_cutoff,
+                    beta=self.beta if self.beta is not None else config.one_euro.beta,
+                ),
+            )
+        for name, value in (
+            ("gain_x", out.gain_x),
+            ("gain_y", out.gain_y),
+            ("curve", out.curve),
+            ("min_cutoff", out.one_euro.min_cutoff),
+        ):
+            if not value > 0:
+                raise ConfigError(f"{name} must be > 0, got {value!r}")
+        if out.one_euro.beta < 0:
+            raise ConfigError("beta must be >= 0")
+        if out.camera_index < 0:
+            raise ConfigError("camera index must be >= 0")
+        return out

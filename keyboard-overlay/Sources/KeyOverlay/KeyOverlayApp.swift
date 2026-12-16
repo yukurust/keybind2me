@@ -1,3 +1,4 @@
+import AppKit
 import KeyOverlayCore
 import SwiftUI
 
@@ -11,8 +12,11 @@ struct KeyOverlayApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra("KeyOverlay", systemImage: "keyboard") {
+        MenuBarExtra {
             MenuBarView(model: model)
+        } label: {
+            Image(nsImage: BrandAssets.menuBarImage())
+                .accessibilityLabel("KeyOverlay")
         }
         .menuBarExtraStyle(.menu)
     }

@@ -72,13 +72,15 @@ func waitUntil(
 final class MockCornixKeyboardReportCounter: CornixKeyboardReportCounting {
     var sampleValue: CornixReportCounterSample?
     private(set) var invalidateCount = 0
+    private(set) var sampleCount = 0
 
     init(sample: CornixReportCounterSample? = nil) {
         self.sampleValue = sample
     }
 
     func sample() -> CornixReportCounterSample? {
-        sampleValue
+        sampleCount += 1
+        return sampleValue
     }
 
     func invalidate() {

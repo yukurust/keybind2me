@@ -174,6 +174,15 @@ public final class VialRawHIDService {
             return
         }
 
+        // Vial Raw HID is an opt-in feature. When it has never been enabled,
+        // turning it off must not touch the transport at all (no stop/close
+        // callback that could look like an open attempt to tests or the OS).
+        if !isEnabled, !isMonitoring, !isPollingActive,
+           !transport.isMonitoring, !transport.isDeviceOpen {
+            statusText = "Raw HID 監視OFF（手動レイヤーモード）"
+            return
+        }
+
         // Immediately release OS handles and stop all activity.
         isEnabled = false
         isMonitoring = false

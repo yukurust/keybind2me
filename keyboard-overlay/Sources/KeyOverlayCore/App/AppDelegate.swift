@@ -9,6 +9,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationDidFinishLaunching(_ notification: Notification) {
         // Menu bar agent: hide Dock icon even when launched unbundled (swift run).
         NSApp.setActivationPolicy(.accessory)
+        if let appearance = AppEnvironment.forcedAppearance {
+            NSApp.appearance = NSAppearance(named: appearance)
+        }
         let model = AppEnvironment.model
         model.start()
 
@@ -38,9 +41,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 .joined(separator: " / ")
             model.updateHotKeyStatus("\(hotKeys.registrationStatus)（\(shortcutText)）")
 
-            if model.shouldShowPermissionGuideOnLaunch {
-                PermissionGuideWindowController.shared.show(model: model)
-            }
+        }
+
+        if let tab = AppEnvironment.settingsTabOnLaunch {
+            SettingsWindowController.shared.show(model: model, tab: tab)
+        } else if model.shouldShowPermissionGuideOnLaunch {
+            PermissionGuideWindowController.shared.show(model: model)
         }
     }
 

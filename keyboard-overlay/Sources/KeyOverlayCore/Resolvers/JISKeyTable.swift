@@ -303,3 +303,86 @@ public enum JISKeyTable {
         "caps_lock", "fn"
     ]
 }
+
+/// US ANSI legends for the same physical HID/Karabiner key-code names.
+/// Non-character keys (modifiers, function keys, arrows, keypad) reuse the
+/// shared labels from `JISKeyTable` so both layouts stay consistent.
+public enum USKeyTable {
+    public static let legendsByKeyCode: [String: JISLegend] = {
+        var table = JISKeyTable.legendsByKeyCode
+        table.merge(characterLegends) { _, new in new }
+        return table
+    }()
+
+    private static let characterLegends: [String: JISLegend] = {
+        var table: [String: JISLegend] = [:]
+        let letters = Array("abcdefghijklmnopqrstuvwxyz")
+        for letter in letters {
+            let upper = String(letter).uppercased()
+            table[String(letter)] = JISLegend(plain: upper, shifted: upper)
+        }
+        let digits: [(String, String)] = [
+            ("1", "!"), ("2", "@"), ("3", "#"), ("4", "$"), ("5", "%"),
+            ("6", "^"), ("7", "&"), ("8", "*"), ("9", "("), ("0", ")")
+        ]
+        for (digit, shifted) in digits {
+            table[digit] = JISLegend(plain: digit, shifted: shifted)
+        }
+        table["hyphen"] = JISLegend(plain: "-", shifted: "_")
+        table["equal_sign"] = JISLegend(plain: "=", shifted: "+")
+        table["open_bracket"] = JISLegend(plain: "[", shifted: "{")
+        table["close_bracket"] = JISLegend(plain: "]", shifted: "}")
+        table["backslash"] = JISLegend(plain: "\\", shifted: "|")
+        table["non_us_pound"] = JISLegend(plain: "#", shifted: "~")
+        table["international1"] = JISLegend(plain: "\\", shifted: "|")
+        table["international3"] = JISLegend(plain: "\\", shifted: "|")
+        table["semicolon"] = JISLegend(plain: ";", shifted: ":")
+        table["quote"] = JISLegend(plain: "'", shifted: "\"")
+        table["grave_accent_and_tilde"] = JISLegend(plain: "`", shifted: "~")
+        table["comma"] = JISLegend(plain: ",", shifted: "<")
+        table["period"] = JISLegend(plain: ".", shifted: ">")
+        table["slash"] = JISLegend(plain: "/", shifted: "?")
+        return table
+    }()
+
+    public static func legend(for keyCode: String) -> JISLegend? {
+        if let legend = legendsByKeyCode[keyCode] {
+            return legend
+        }
+        return JISKeyTable.legend(for: keyCode)
+    }
+
+    public static func label(for keyCode: String, shifted: Bool) -> String {
+        if let legend = legend(for: keyCode) {
+            return legend.text(shifted: shifted)
+        }
+        if let consumer = JISKeyTable.consumerLegends[keyCode] {
+            return consumer
+        }
+        if keyCode.hasPrefix("consumer:") {
+            return JISKeyTable.consumerLegends[String(keyCode.dropFirst("consumer:".count))] ?? String(keyCode.dropFirst("consumer:".count))
+        }
+        return keyCode
+    }
+}
+
+/// Chooses the printed legend table for a generic/custom layout.
+public enum StandardKeyLabelTable {
+    public static func label(
+        for keyCode: String,
+        shifted: Bool,
+        style: KeyboardLabelStyle
+    ) -> String {
+        switch style {
+        case .jis: return JISKeyTable.label(for: keyCode, shifted: shifted)
+        case .us: return USKeyTable.label(for: keyCode, shifted: shifted)
+        }
+    }
+
+    public static func hasLegend(for keyCode: String, style: KeyboardLabelStyle) -> Bool {
+        switch style {
+        case .jis: return JISKeyTable.legend(for: keyCode) != nil
+        case .us: return USKeyTable.legend(for: keyCode) != nil
+        }
+    }
+}

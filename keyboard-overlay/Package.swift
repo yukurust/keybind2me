@@ -16,7 +16,9 @@ let package = Package(
             name: "KeyOverlayCore",
             path: "Sources/KeyOverlayCore",
             resources: [
-                .copy("Resources/Presets")
+                .copy("Resources/Presets"),
+                .copy("Resources/Examples"),
+                .copy("Resources/Branding")
             ],
             linkerSettings: [
                 .linkedFramework("AppKit"),

@@ -11,7 +11,7 @@ final class PresetTests: XCTestCase {
     }
 
     func testBothBundledPresetsLoad() throws {
-        XCTAssertEqual(Set(presets.keys), Set(LayoutPresetID.allCases))
+        XCTAssertEqual(Set(presets.keys), Set(LayoutPresetID.bundledCases))
         let magic = try XCTUnwrap(presets[.magicKeyboardJIS])
         let cornix = try XCTUnwrap(presets[.cornixLP42])
         XCTAssertEqual(magic.presetId, .magicKeyboardJIS)

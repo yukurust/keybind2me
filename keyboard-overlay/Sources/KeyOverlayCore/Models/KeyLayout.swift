@@ -1,6 +1,14 @@
 import CoreGraphics
 import Foundation
 
+/// Legend table used when rendering key labels for a generic/custom layout.
+/// Standard JIS and US layouts share the same physical HID key codes; only the
+/// printed legends differ.
+public enum KeyboardLabelStyle: String, Codable, Sendable, CaseIterable {
+    case jis
+    case us
+}
+
 public enum KeyShape: String, Codable, Sendable, CaseIterable {
     case rect
     /// The closed reverse-L shaped JIS Return key. Drawn as a single Shape.
@@ -19,6 +27,10 @@ public struct KeyDefinition: Codable, Hashable, Sendable {
     public let ry: Double
     public let shape: KeyShape
     public let defaultCode: String
+    /// Optional physical USB HID Keyboard/Keypad usage that activates this key.
+    /// Useful for custom bindings whose base `defaultCode` is an action such as
+    /// `MO(1)` rather than a printable HID key code.
+    public let hidUsage: UInt32?
 
     public init(
         id: String,
@@ -31,7 +43,8 @@ public struct KeyDefinition: Codable, Hashable, Sendable {
         rx: Double = 0,
         ry: Double = 0,
         shape: KeyShape = .rect,
-        defaultCode: String
+        defaultCode: String,
+        hidUsage: UInt32? = nil
     ) {
         self.id = id
         self.matrix = matrix
@@ -44,10 +57,11 @@ public struct KeyDefinition: Codable, Hashable, Sendable {
         self.ry = ry
         self.shape = shape
         self.defaultCode = defaultCode
+        self.hidUsage = hidUsage
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, matrix, x, y, w, h, r, rx, ry, shape, defaultCode
+        case id, matrix, x, y, w, h, r, rx, ry, shape, defaultCode, hidUsage
     }
 
     public init(from decoder: Decoder) throws {
@@ -63,6 +77,7 @@ public struct KeyDefinition: Codable, Hashable, Sendable {
         self.ry = try container.decodeIfPresent(Double.self, forKey: .ry) ?? 0
         self.shape = try container.decodeIfPresent(KeyShape.self, forKey: .shape) ?? .rect
         self.defaultCode = try container.decode(String.self, forKey: .defaultCode)
+        self.hidUsage = try container.decodeIfPresent(UInt32.self, forKey: .hidUsage)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -78,6 +93,7 @@ public struct KeyDefinition: Codable, Hashable, Sendable {
         try container.encode(ry, forKey: .ry)
         try container.encode(shape, forKey: .shape)
         try container.encode(defaultCode, forKey: .defaultCode)
+        try container.encodeIfPresent(hidUsage, forKey: .hidUsage)
     }
 
     /// Center of the key cell in layout units.
@@ -107,29 +123,47 @@ public struct MatrixDimensions: Codable, Hashable, Sendable {
 }
 
 public enum LayoutPresetID: String, Codable, CaseIterable, Sendable {
+    case standardJIS = "standard_jis"
+    case standardUS = "standard_us"
     case magicKeyboardJIS = "magic_keyboard_jis"
     /// Internal case name is kept for source compatibility; the physical
     /// layout has 48 keys (4 rows x 6 columns per half).
     case cornixLP42 = "cornix_lp_48"
+    /// User-supplied layout loaded from a JSON file at runtime.
+    case custom = "custom"
+
+    /// Layouts shipped inside the app bundle. `.custom` is loaded at runtime
+    /// and is intentionally excluded from bundled resource iteration.
+    public static let bundledCases: [LayoutPresetID] = [
+        .standardJIS, .standardUS, .magicKeyboardJIS, .cornixLP42
+    ]
 
     public var displayName: String {
         switch self {
+        case .standardJIS: return "標準キーボード (JIS)"
+        case .standardUS: return "標準キーボード (US)"
         case .magicKeyboardJIS: return "Magic Keyboard (JIS)"
         case .cornixLP42: return "Cornix LP (48)"
+        case .custom: return "カスタム JSON"
         }
     }
 
     public var detailName: String {
         switch self {
+        case .standardJIS: return "一般的な標準 JIS キーボード"
+        case .standardUS: return "一般的な標準 US キーボード"
         case .magicKeyboardJIS: return "MacBook 内蔵 Magic Keyboard (JIS)"
         case .cornixLP42: return "Cornix LP (左右分割・48キー)"
+        case .custom: return "読み込んだカスタムバインディング"
         }
     }
 
     public var defaultLayerCount: Int {
         switch self {
+        case .standardJIS, .standardUS: return 1
         case .magicKeyboardJIS: return 1
         case .cornixLP42: return 10
+        case .custom: return 1
         }
     }
 }
@@ -144,6 +178,9 @@ public struct KeyLayoutPreset: Codable, Equatable, Sendable {
     public let matrix: MatrixDimensions?
     public let keys: [KeyDefinition]
     public let layers: [PresetLayer]?
+    /// Optional label style for generic/custom layouts. When omitted, standard
+    /// US uses US legends and every other layout uses JIS legends.
+    public let labelStyle: KeyboardLabelStyle?
 
     public init(
         schemaVersion: Int = 1,
@@ -152,7 +189,8 @@ public struct KeyLayoutPreset: Codable, Equatable, Sendable {
         description: String,
         matrix: MatrixDimensions? = nil,
         keys: [KeyDefinition],
-        layers: [PresetLayer]? = nil
+        layers: [PresetLayer]? = nil,
+        labelStyle: KeyboardLabelStyle? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.presetId = presetId
@@ -161,6 +199,7 @@ public struct KeyLayoutPreset: Codable, Equatable, Sendable {
         self.matrix = matrix
         self.keys = keys
         self.layers = layers
+        self.labelStyle = labelStyle
     }
 
     public var matrixDimensions: (rows: Int, cols: Int)? {
@@ -176,6 +215,14 @@ public struct KeyLayoutPreset: Codable, Equatable, Sendable {
 
     public func key(id: String) -> KeyDefinition? {
         keys.first { $0.id == id }
+    }
+
+    public var effectiveLabelStyle: KeyboardLabelStyle {
+        labelStyle ?? (presetId == .standardUS ? .us : .jis)
+    }
+
+    public var layerCount: Int {
+        max(1, layers?.count ?? presetId.defaultLayerCount)
     }
 }
 
@@ -195,7 +242,7 @@ public enum LayoutPresetError: Error, LocalizedError, Equatable {
 public enum LayoutPresetStore {
     public static func loadBundled() throws -> [LayoutPresetID: KeyLayoutPreset] {
         var result: [LayoutPresetID: KeyLayoutPreset] = [:]
-        for id in LayoutPresetID.allCases {
+        for id in LayoutPresetID.bundledCases {
             result[id] = try loadBundled(id)
         }
         return result
@@ -212,6 +259,23 @@ public enum LayoutPresetStore {
     public static func load(from url: URL) throws -> KeyLayoutPreset {
         let data = try Data(contentsOf: url)
         return try decode(data)
+    }
+
+    /// Loads a user-supplied layout JSON. Any valid preset JSON is accepted and
+    /// normalized to `presetId: "custom"` so it participates in custom JSON
+    /// selection/reset without overwriting bundled layouts.
+    public static func loadCustom(from url: URL) throws -> KeyLayoutPreset {
+        let preset = try load(from: url)
+        return KeyLayoutPreset(
+            schemaVersion: preset.schemaVersion,
+            presetId: .custom,
+            name: preset.name,
+            description: preset.description,
+            matrix: preset.matrix,
+            keys: preset.keys,
+            layers: preset.layers,
+            labelStyle: preset.labelStyle
+        )
     }
 
     public static func decode(_ data: Data) throws -> KeyLayoutPreset {
@@ -267,9 +331,12 @@ public enum LayoutPresetStore {
             }
         }
         if let layers = preset.layers {
+            guard !layers.isEmpty else {
+                throw LayoutPresetError.invalidPreset("layers must not be empty when present")
+            }
             for layer in layers {
-                for key in preset.keys where layer.keys[key.id] == nil {
-                    throw LayoutPresetError.invalidPreset("layer \(layer.name) is missing key \(key.id)")
+                for keyID in layer.keys.keys where !ids.contains(keyID) {
+                    throw LayoutPresetError.invalidPreset("layer \(layer.name) references unknown key \(keyID)")
                 }
             }
         }
@@ -291,6 +358,23 @@ public enum LayoutPresetStore {
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         urls.append(cwd.appendingPathComponent("Sources/KeyOverlayCore/Resources/Presets/\(fileName)"))
         return urls
+    }
+
+    /// Locates the bundled example custom layout used by previews and docs.
+    public static func exampleCustomLayoutURL() -> URL? {
+        let fileName = "custom_keyboard_example.json"
+        var urls: [URL] = []
+        if let resourceURL = Bundle.module.resourceURL {
+            urls.append(resourceURL.appendingPathComponent("Examples/\(fileName)"))
+            urls.append(resourceURL.appendingPathComponent(fileName))
+        }
+        if let mainURL = Bundle.main.resourceURL {
+            urls.append(mainURL.appendingPathComponent("Examples/\(fileName)"))
+            urls.append(mainURL.appendingPathComponent("KeyOverlay_KeyOverlayCore.bundle/Examples/\(fileName)"))
+        }
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        urls.append(cwd.appendingPathComponent("Sources/KeyOverlayCore/Resources/Examples/\(fileName)"))
+        return urls.first { FileManager.default.fileExists(atPath: $0.path) }
     }
 }
 

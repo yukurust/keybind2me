@@ -78,6 +78,7 @@ public struct LayerStatus: Equatable, Sendable {
         case .fnKeyFallback: return "F13–F19"
         case .manual: return "手動"
         case .karabiner: return "Karabiner"
+        case .binding: return "バインディング"
         }
     }
 }
@@ -89,6 +90,7 @@ public enum LayerSource: String, Equatable, Sendable {
     case fnKeyFallback
     case manual
     case karabiner
+    case binding
 }
 
 /// A pure description of what the overlay should show. This is produced by AppModel

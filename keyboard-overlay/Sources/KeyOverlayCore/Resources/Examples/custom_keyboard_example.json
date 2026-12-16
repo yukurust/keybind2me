@@ -1,0 +1,232 @@
+{
+  "schemaVersion": 1,
+  "presetId": "custom",
+  "name": "カスタムマクロパッド (15キー)",
+  "description": "カスタム JSON のサンプル。F13（hidUsage 104）を押している間 Layer 1 に切り替わります。",
+  "labelStyle": "jis",
+  "keys": [
+    {
+      "id": "k00",
+      "x": 0,
+      "y": 0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "escape"
+    },
+    {
+      "id": "k01",
+      "x": 1,
+      "y": 0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "1"
+    },
+    {
+      "id": "k02",
+      "x": 2,
+      "y": 0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "2"
+    },
+    {
+      "id": "k03",
+      "x": 3,
+      "y": 0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "3"
+    },
+    {
+      "id": "k04",
+      "x": 4,
+      "y": 0,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "4"
+    },
+    {
+      "id": "k10",
+      "x": 0,
+      "y": 1,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "tab"
+    },
+    {
+      "id": "k11",
+      "x": 1,
+      "y": 1,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "q"
+    },
+    {
+      "id": "k12",
+      "x": 2,
+      "y": 1,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "w"
+    },
+    {
+      "id": "k13",
+      "x": 3,
+      "y": 1,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "e"
+    },
+    {
+      "id": "k14",
+      "x": 4,
+      "y": 1,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "r"
+    },
+    {
+      "id": "k20",
+      "x": 0,
+      "y": 2,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "MO(1)",
+      "hidUsage": 104
+    },
+    {
+      "id": "k21",
+      "x": 1,
+      "y": 2,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "a"
+    },
+    {
+      "id": "k22",
+      "x": 2,
+      "y": 2,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "s"
+    },
+    {
+      "id": "k23",
+      "x": 3,
+      "y": 2,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "d"
+    },
+    {
+      "id": "k24",
+      "x": 4,
+      "y": 2,
+      "w": 1.0,
+      "h": 1.0,
+      "r": 0,
+      "rx": 0,
+      "ry": 0,
+      "shape": "rect",
+      "defaultCode": "f"
+    }
+  ],
+  "layers": [
+    {
+      "name": "Base",
+      "keys": {
+        "k00": "escape",
+        "k01": "1",
+        "k02": "2",
+        "k03": "3",
+        "k04": "4",
+        "k10": "tab",
+        "k11": "q",
+        "k12": "w",
+        "k13": "e",
+        "k14": "r",
+        "k20": "MO(1)",
+        "k21": "a",
+        "k22": "s",
+        "k23": "d",
+        "k24": "f"
+      }
+    },
+    {
+      "name": "Macro",
+      "keys": {
+        "k00": "escape",
+        "k01": "Copy",
+        "k02": "Paste",
+        "k03": "Undo",
+        "k04": "Find",
+        "k10": "tab",
+        "k11": "Cut",
+        "k12": "Redo",
+        "k13": "Save",
+        "k14": "Close",
+        "k20": "KC_TRNS",
+        "k21": "Select All",
+        "k22": "Deselect",
+        "k23": "KC_LEFT",
+        "k24": "KC_RIGHT"
+      }
+    }
+  ]
+}

@@ -49,10 +49,16 @@ public enum DeviceLayoutMatcher {
                 return matched
             }
             return current
+        case .standardJIS:
+            return .standardJIS
+        case .standardUS:
+            return .standardUS
         case .magicKeyboardJIS:
             return .magicKeyboardJIS
         case .cornixLP42:
             return .cornixLP42
+        case .custom:
+            return .custom
         }
     }
 }

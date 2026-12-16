@@ -45,10 +45,10 @@ struct KeyCapView: View {
 
     private var glass: Glass {
         if presentation.isLayerActiveSource {
-            return Glass.regular.tint(Color.orange.opacity(0.72))
+            return Glass.regular.tint(BrandPalette.overlayLayerTint)
         }
         if presentation.isPressed {
-            return Glass.regular.tint(Color.accentColor.opacity(0.72))
+            return Glass.regular.tint(BrandPalette.overlayPressedTint)
         }
         return Glass.regular
     }

@@ -11,18 +11,30 @@ final class AppModelTests: XCTestCase {
         scheduler: ManualFadeScheduler,
         transport: MockRawHIDTransport = MockRawHIDTransport(),
         sourceProbeDelay: TimeInterval = 0.01,
-        cornixCounter: MockCornixKeyboardReportCounter = MockCornixKeyboardReportCounter()
+        cornixCounter: MockCornixKeyboardReportCounter = MockCornixKeyboardReportCounter(),
+        vialEnabled: Bool = false,
+        karabinerEnabled: Bool = false,
+        karabinerFileURL: URL? = nil,
+        karabinerConfigLoader: ((URL) throws -> KarabinerConfig)? = nil
     ) -> AppModel {
-        AppModel(
+        let model = AppModel(
             defaults: defaults,
             permission: StaticInputMonitoringPermission(status: .granted),
             keyboardMonitor: monitor,
             rawHIDTransport: transport,
             fadeScheduler: scheduler,
-            karabinerFileURL: nil,
+            karabinerFileURL: karabinerFileURL,
+            karabinerConfigLoader: karabinerConfigLoader,
             sourceProbeDelay: sourceProbeDelay,
             cornixReportCounter: cornixCounter
         )
+        if vialEnabled {
+            model.vialRawHIDEnabled = true
+        }
+        if karabinerEnabled {
+            model.karabinerIntegrationEnabled = true
+        }
+        return model
     }
 
     private func keyEvent(usage: UInt32, isDown: Bool, device: HIDDeviceInfo = .builtInMagicKeyboard) -> KeyboardHIDEvent {
@@ -93,9 +105,10 @@ final class AppModelTests: XCTestCase {
         let monitor = NoopKeyboardMonitor()
         let model = makeModel(defaults: defaults, monitor: monitor, scheduler: ManualFadeScheduler())
         defer { model.stop() }
+        model.layoutSelection = .automatic
         model.start()
         XCTAssertEqual(model.layoutSelection, .automatic)
-        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+        XCTAssertEqual(model.activeLayoutID, .standardJIS)
 
         monitor.onEvent?(keyEvent(usage: 0x04, isDown: true, device: .cornixLP))
         XCTAssertEqual(model.activeLayoutID, .cornixLP42)
@@ -118,7 +131,12 @@ final class AppModelTests: XCTestCase {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let monitor = NoopKeyboardMonitor()
-        let model = makeModel(defaults: defaults, monitor: monitor, scheduler: ManualFadeScheduler())
+        let model = makeModel(
+            defaults: defaults,
+            monitor: monitor,
+            scheduler: ManualFadeScheduler(),
+            karabinerEnabled: true
+        )
         defer { model.stop() }
         let config = try KarabinerParser.parse(data: Data(Self.karabinerLayerFixture.utf8))
         model.layoutSelection = .magicKeyboardJIS
@@ -156,7 +174,8 @@ final class AppModelTests: XCTestCase {
             defaults: defaults,
             monitor: monitor,
             scheduler: ManualFadeScheduler(),
-            transport: transport
+            transport: transport,
+            vialEnabled: true
         )
         defer { model.stop() }
         model.layoutSelection = .cornixLP42
@@ -190,7 +209,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(model.rawHIDService.isPollingActive)
         XCTAssertFalse(transport.isMonitoring)
         XCTAssertEqual(transport.stopCount, 1)
-        XCTAssertTrue(model.rawHIDStatusText.contains("手動レイヤー"))
+        XCTAssertTrue(model.rawHIDStatusText.contains("OFF"))
 
         // Fallback keys are ignored while monitoring is OFF.
         monitor.onEvent?(keyEvent(usage: 0x69, isDown: true)) // F14 -> would be layer 2
@@ -213,7 +232,8 @@ final class AppModelTests: XCTestCase {
             defaults: defaults,
             monitor: monitor,
             scheduler: ManualFadeScheduler(),
-            transport: transport
+            transport: transport,
+            vialEnabled: true
         )
         defer { model.stop() }
         model.layoutSelection = .cornixLP42
@@ -313,7 +333,8 @@ final class AppModelTests: XCTestCase {
             defaults: defaults,
             monitor: monitor,
             scheduler: ManualFadeScheduler(),
-            transport: transport
+            transport: transport,
+            vialEnabled: true
         )
         defer { model.stop() }
         model.layoutSelection = .cornixLP42
@@ -348,20 +369,22 @@ final class AppModelTests: XCTestCase {
             monitor: monitor,
             scheduler: ManualFadeScheduler(),
             transport: transport,
-            sourceProbeDelay: 0.03
+            sourceProbeDelay: 0.03,
+            vialEnabled: true
         )
         defer { model.stop() }
+        model.layoutSelection = .automatic
         model.start()
         transport.handler = { _ in .failure(.malformedResponse) }
         transport.simulateConnect(.cornixLP)
         XCTAssertTrue(model.rawHIDConnected)
         XCTAssertEqual(model.layoutSelection, .automatic)
-        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+        XCTAssertEqual(model.activeLayoutID, .standardJIS)
 
         // A Cornix key press is delivered through Karabiner's virtual keyboard;
         // the virtual device alone must not decide the layout.
         monitor.onEvent?(keyEvent(usage: 0x14, isDown: true, device: Self.virtualKeyboard))
-        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+        XCTAssertEqual(model.activeLayoutID, .standardJIS)
 
         // A non-empty Cornix Raw HID matrix proves the source was Cornix LP.
         model.handleRawMatrixUpdate([MatrixPosition(row: 0, col: 1)]) // L01 KC_Q
@@ -393,7 +416,8 @@ final class AppModelTests: XCTestCase {
             monitor: monitor,
             scheduler: ManualFadeScheduler(),
             transport: transport,
-            sourceProbeDelay: 0.02
+            sourceProbeDelay: 0.02,
+            vialEnabled: true
         )
         defer { model.stop() }
         model.layoutSelection = .magicKeyboardJIS
@@ -426,7 +450,8 @@ final class AppModelTests: XCTestCase {
             monitor: monitor,
             scheduler: ManualFadeScheduler(),
             transport: transport,
-            cornixCounter: counter
+            cornixCounter: counter,
+            vialEnabled: true
         )
         defer { model.stop() }
         model.layoutSelection = .automatic
@@ -481,7 +506,8 @@ final class AppModelTests: XCTestCase {
             defaults: defaults,
             monitor: monitor,
             scheduler: ManualFadeScheduler(),
-            cornixCounter: counter
+            cornixCounter: counter,
+            vialEnabled: true
         )
         defer { model.stop() }
         model.layoutSelection = .magicKeyboardJIS
@@ -546,7 +572,8 @@ final class AppModelTests: XCTestCase {
             defaults: defaults,
             monitor: monitor,
             scheduler: ManualFadeScheduler(),
-            transport: transport
+            transport: transport,
+            vialEnabled: true
         )
         defer { model.stop() }
         model.layoutSelection = .cornixLP42
@@ -651,7 +678,8 @@ final class AppModelTests: XCTestCase {
             defaults: defaults,
             monitor: monitor,
             scheduler: ManualFadeScheduler(),
-            transport: transport
+            transport: transport,
+            vialEnabled: true
         )
         defer { model.stop() }
         model.layoutSelection = .cornixLP42

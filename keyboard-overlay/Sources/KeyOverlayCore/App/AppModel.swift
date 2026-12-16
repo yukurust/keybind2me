@@ -15,6 +15,9 @@ public final class AppModel: ObservableObject {
     public let positionStore: PanelPositionStore
     public let fadeController: OverlayFadeController
     public let karabinerFileURL: URL?
+    /// Test/injection seam for loading Karabiner config. Defaults to reading
+    /// and parsing `karabinerFileURL` read-only.
+    public let karabinerConfigLoader: ((URL) throws -> KarabinerConfig)?
     public let isPreviewMode: Bool
     public weak var panelController: PanelController?
 
@@ -48,18 +51,41 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var hidMonitorStatusText: String = "入力監視 未開始"
     @Published public private(set) var activeDeviceName: String?
     @Published public private(set) var lastErrorMessage: String?
+    @Published public private(set) var customLayoutName: String?
+    @Published public private(set) var customLayoutPathForDisplay: String?
     @Published public private(set) var hotKeyStatusText: String = "グローバルショートカット 未登録"
     /// In-memory diagnostics for distinguishing Cornix LP from Magic Keyboard
     /// behind Karabiner's virtual keyboard (and Headmouse's Raw HID seize).
     @Published public private(set) var keyboardSourceStatusText: String = "入力元判定: 未判定"
-    @Published public private(set) var cornixReportDiagnosticsText: String = "Cornix BLE レポート: 未検出"
+    @Published public private(set) var cornixReportDiagnosticsText: String = "Cornix BLE レポート: 連携OFF"
     @Published public private(set) var lastKeyboardInputDiagnosticsText: String = "最終入力: なし"
 
-    @Published public var cornixHIDMonitoringEnabled: Bool {
+    /// Option: Vial Raw HID integration (Cornix LP keymap fetch, Vial unlock
+    /// monitoring, Raw HID matrix layer resolution and Cornix BLE source
+    /// detection). Default OFF; when OFF no Raw HID device is opened and no
+    /// Vial request is sent.
+    @Published public var vialRawHIDEnabled: Bool {
         didSet {
-            guard oldValue != cornixHIDMonitoringEnabled else { return }
-            settings.cornixHIDMonitoringEnabled = cornixHIDMonitoringEnabled
-            applyCornixMonitoringChange()
+            guard oldValue != vialRawHIDEnabled else { return }
+            settings.vialRawHIDEnabled = vialRawHIDEnabled
+            applyVialMonitoringChange()
+        }
+    }
+
+    /// Source-compatible alias for the former Cornix HID monitoring toggle.
+    public var cornixHIDMonitoringEnabled: Bool {
+        get { vialRawHIDEnabled }
+        set { vialRawHIDEnabled = newValue }
+    }
+
+    /// Option: Karabiner-Elements integration (`~/.config/karabiner/karabiner.json`
+    /// watching, simple/complex remaps and variable layers). Default OFF; when
+    /// OFF the file is neither monitored nor parsed.
+    @Published public var karabinerIntegrationEnabled: Bool {
+        didSet {
+            guard oldValue != karabinerIntegrationEnabled else { return }
+            settings.karabinerIntegrationEnabled = karabinerIntegrationEnabled
+            applyKarabinerIntegrationChange()
         }
     }
 
@@ -89,6 +115,7 @@ public final class AppModel: ObservableObject {
     // MARK: - Private state
 
     private var presets: [LayoutPresetID: KeyLayoutPreset]
+    private var customPreset: KeyLayoutPreset?
     private var vialKeymaps: [LayoutPresetID: VialKeymap] = [:]
     private var cornixDefaultKeymap: VialKeymap
     private var karabinerConfig: KarabinerConfig = .empty
@@ -121,6 +148,7 @@ public final class AppModel: ObservableObject {
         rawHIDTransport: RawHIDTransporting? = nil,
         fadeScheduler: FadeTimerScheduling? = nil,
         karabinerFileURL: URL? = KarabinerConfigWatcher.defaultConfigURL,
+        karabinerConfigLoader: ((URL) throws -> KarabinerConfig)? = nil,
         previewMode: Bool = false,
         sourceProbeDelay: TimeInterval = 0.12,
         cornixReportCounter: CornixKeyboardReportCounting? = nil
@@ -130,6 +158,7 @@ public final class AppModel: ObservableObject {
         self.settings = store
         self.isPreviewMode = previewMode
         self.karabinerFileURL = karabinerFileURL
+        self.karabinerConfigLoader = karabinerConfigLoader
         self.sourceProbeDelay = max(0.01, sourceProbeDelay)
         self.cornixReportCounter = cornixReportCounter ?? (previewMode ? nil : IORegistryCornixKeyboardReportCounter())
 
@@ -152,12 +181,12 @@ public final class AppModel: ObservableObject {
 
         let selection = store.layoutSelection
         self.layoutSelection = selection
-        let initialLayout = selection.presetID ?? .magicKeyboardJIS
+        let initialLayout = selection.presetID ?? .standardJIS
         self.activeLayoutID = initialLayout
 
         let manualIndex = max(0, store.manualLayerIndex)
         self.manualLayerIndex = manualIndex
-        self.layerCount = fallbackKeymap.layerCount
+        self.layerCount = max(1, initialLayout.defaultLayerCount)
         let fadeDelay = store.fadeOutDelay
         self.fadeOutDelay = fadeDelay
 
@@ -171,10 +200,11 @@ public final class AppModel: ObservableObject {
             delay: fadeDelay,
             scheduler: fadeScheduler ?? TaskFadeTimerScheduler()
         )
-        self.cornixHIDMonitoringEnabled = store.cornixHIDMonitoringEnabled
+        self.vialRawHIDEnabled = store.vialRawHIDEnabled
+        self.karabinerIntegrationEnabled = store.karabinerIntegrationEnabled
         self.fallbackFnLayerEnabled = store.fallbackFnLayerEnabled
         self.cornixLayerState = CornixLayerState(
-            monitoringEnabled: store.cornixHIDMonitoringEnabled,
+            monitoringEnabled: store.vialRawHIDEnabled,
             rawHIDConnected: false,
             heldFallbackLayers: [:],
             fallbackFnLayerEnabled: store.fallbackFnLayerEnabled,
@@ -193,11 +223,11 @@ public final class AppModel: ObservableObject {
             // Never crash on a missing resource; keep the app running with empty layouts
             // and surface the error through lastErrorMessage.
             var fallback: [LayoutPresetID: KeyLayoutPreset] = [:]
-            for id in LayoutPresetID.allCases {
+            for id in LayoutPresetID.bundledCases {
                 fallback[id] = KeyLayoutPreset(
                     schemaVersion: 1,
                     presetId: id,
-                    name: id == .magicKeyboardJIS ? "Magic Keyboard (JIS)" : "Cornix LP (48)",
+                    name: id.displayName,
                     description: "プリセットの読み込みに失敗しました: \(error.localizedDescription)",
                     keys: []
                 )
@@ -211,7 +241,7 @@ public final class AppModel: ObservableObject {
         fadeController.onChange = { [weak self] _ in
             guard let self else { return }
             if self.fadeController.isOverlayVisible,
-               self.cornixHIDMonitoringEnabled,
+               self.vialRawHIDEnabled,
                !self.rawHIDConnected {
                 // Overlay display is a good moment to retry a previously
                 // exclusive Raw HID open (for example after Headmouse exits).
@@ -252,21 +282,44 @@ public final class AppModel: ObservableObject {
 
         refreshPermissions()
 
+        // Restore a previously selected custom layout. Invalid persisted files
+        // fall back to the generic standard JIS layout without crashing.
+        if let path = settings.customLayoutPath {
+            do {
+                try loadCustomLayout(from: URL(fileURLWithPath: path), persist: false, activate: false)
+            } catch {
+                lastErrorMessage = "保存済みのカスタムレイアウトを読み込めませんでした: \(error.localizedDescription)"
+                settings.customLayoutPath = nil
+                if layoutSelection == .custom || activeLayoutID == .custom {
+                    layoutSelection = .standardJIS
+                    activeLayoutID = .standardJIS
+                }
+            }
+        } else if layoutSelection == .custom || activeLayoutID == .custom {
+            lastErrorMessage = "カスタムレイアウトが読み込まれていません（標準 JIS に戻します）"
+            layoutSelection = .standardJIS
+            activeLayoutID = .standardJIS
+        }
+
         if let path = settings.vialKeymapPath {
             loadPersistedVialKeymap(path: path)
         }
 
         // Keep layer counts in sync even before start().
-        let keymap = currentCornixKeymap()
-        layerCount = keymap.layerCount
-        cornixLayerState.setLayerCount(keymap.layerCount)
-        let clamped = max(0, min(manualLayerIndex, max(0, keymap.layerCount - 1)))
-        manualLayerIndex = clamped
-        settings.manualLayerIndex = clamped
-        cornixLayerState.selectManualLayer(clamped)
+        syncLayerStateForCurrentLayout()
 
-        rawHIDStatusText = cornixHIDMonitoringEnabled ? "Raw HID 待機中" : "Raw HID 監視OFF（手動レイヤーモード）"
-        rawHIDDiagnosticsText = rawHIDService.diagnosticsText
+        rawHIDStatusText = vialRawHIDEnabled
+            ? "Raw HID 待機中"
+            : "Vial Raw HID 連携 OFF（標準キーボード表示）"
+        rawHIDDiagnosticsText = vialRawHIDEnabled
+            ? rawHIDService.diagnosticsText
+            : "Vial Raw HID 連携 OFF（未使用）"
+        karabinerStatusText = karabinerIntegrationEnabled
+            ? "Karabiner: 未読み込み"
+            : "Karabiner: 連携OFF"
+        cornixReportDiagnosticsText = vialRawHIDEnabled
+            ? "Cornix BLE レポート: 未検出"
+            : "Cornix BLE レポート: 連携OFF"
         refreshPresentation()
     }
 
@@ -276,19 +329,23 @@ public final class AppModel: ObservableObject {
         refreshPermissions()
         if !hasStarted {
             hasStarted = true
-            refreshCornixSourceBaseline()
-            if let karabinerFileURL {
+            if vialRawHIDEnabled {
+                refreshCornixSourceBaseline()
+            }
+            if karabinerIntegrationEnabled, let karabinerFileURL {
                 reloadKarabinerConfig()
                 startKarabinerWatcher(url: karabinerFileURL)
+            } else if !karabinerIntegrationEnabled {
+                karabinerStatusText = "Karabiner: 連携OFF"
             }
             if !isPreviewMode {
                 keyboardMonitor.start()
-                if cornixHIDMonitoringEnabled {
+                if vialRawHIDEnabled {
                     cornixLayerState.setMonitoringEnabled(true)
                     rawHIDService.setMonitoringEnabled(true)
                 } else {
                     cornixLayerState.setMonitoringEnabled(false)
-                    rawHIDStatusText = "Raw HID 監視OFF（手動レイヤーモード）"
+                    rawHIDStatusText = "Vial Raw HID 連携 OFF（標準キーボード表示）"
                 }
             }
         }
@@ -301,6 +358,9 @@ public final class AppModel: ObservableObject {
         karabinerWatcher?.stop()
         karabinerWatcher = nil
         rawHIDService.setMonitoringEnabled(false)
+        if vialRawHIDEnabled {
+            cornixReportCounter?.invalidate()
+        }
         keyboardMonitor.stop()
         fadeController.reset()
         if positionAdjustmentEnabled {
@@ -322,14 +382,40 @@ public final class AppModel: ObservableObject {
 
     // MARK: - Computed helpers
 
+    private func preset(for id: LayoutPresetID) -> KeyLayoutPreset? {
+        if id == .custom {
+            return customPreset
+        }
+        return presets[id]
+    }
+
     public var currentPreset: KeyLayoutPreset {
-        presets[activeLayoutID] ?? KeyLayoutPreset(
+        if let preset = preset(for: activeLayoutID) {
+            return preset
+        }
+        if let standard = presets[.standardJIS] {
+            return standard
+        }
+        return KeyLayoutPreset(
             schemaVersion: 1,
             presetId: activeLayoutID,
             name: activeLayoutID.displayName,
             description: "missing preset",
             keys: []
         )
+    }
+
+    public var isKarabinerWatcherActive: Bool {
+        karabinerWatcher?.isWatching ?? false
+    }
+
+    public var layerNames: [String] {
+        if activeLayoutID == .cornixLP42 {
+            let keymap = currentCornixKeymap()
+            return (0..<keymap.layerCount).map { keymap.layerName(at: $0) }
+        }
+        let resolver = GenericLayoutResolver(preset: currentPreset)
+        return (0..<resolver.layerCount).map { resolver.layerName(at: $0) }
     }
 
     public var currentGeometry: LayoutGeometry {
@@ -409,10 +495,11 @@ public final class AppModel: ObservableObject {
         }
         keyboardMonitor.stop()
         keyboardMonitor.start()
-        if cornixHIDMonitoringEnabled {
+        if vialRawHIDEnabled {
             rawHIDService.setMonitoringEnabled(false)
             rawHIDService.setMonitoringEnabled(true)
         } else {
+            rawHIDStatusText = "Vial Raw HID 連携 OFF（標準キーボード表示）"
             updateRawHIDPolling()
         }
         refreshPresentation()
@@ -495,7 +582,7 @@ public final class AppModel: ObservableObject {
                isVirtualKeyboard,
                source == .unknown,
                activeLayoutID == .cornixLP42,
-               cornixHIDMonitoringEnabled,
+               vialRawHIDEnabled,
                rawHIDConnected {
                 scheduleSourceProbe(device: .builtInMagicKeyboard)
             }
@@ -524,6 +611,11 @@ public final class AppModel: ObservableObject {
     private func resolvePhysicalSource(
         for event: KeyboardHIDEvent
     ) -> (source: StandardKeyboardSource, device: HIDDeviceInfo) {
+        // Cornix BLE report-counter source detection belongs to the optional
+        // Vial Raw HID integration. OFF: never sample the registry counter.
+        guard vialRawHIDEnabled else {
+            return (.unknown, event.device)
+        }
         guard event.device.isKarabinerVirtualKeyboard else {
             let matched = DeviceLayoutMatcher.match(event.device)
             let source: StandardKeyboardSource
@@ -573,6 +665,11 @@ public final class AppModel: ObservableObject {
     }
 
     private func refreshCornixSourceBaseline() {
+        guard vialRawHIDEnabled else {
+            sourceClassifier.resetBaseline(sample: nil)
+            cornixReportDiagnosticsText = "Cornix BLE レポート: 連携OFF"
+            return
+        }
         let sample = cornixReportCounter?.sample()
         sourceClassifier.resetBaseline(sample: sample)
         updateCornixReportDiagnostics(sample: sample)
@@ -607,7 +704,9 @@ public final class AppModel: ObservableObject {
             case .magic:
                 sourceText = "Magic Keyboard（Cornix レポート差分なし）"
             case .unknown:
-                sourceText = "未判定（Cornix レポートカウンタ未検出）"
+                sourceText = vialRawHIDEnabled
+                    ? "未判定（Cornix レポートカウンタ未検出）"
+                    : "未判定（Vial Raw HID 連携 OFF）"
             }
         } else {
             sourceText = resolvedDevice.displayName
@@ -620,10 +719,10 @@ public final class AppModel: ObservableObject {
     }
 
     private func feedStandardKarabinerPress(usage: UInt32, keyCode: String, device: HIDDeviceInfo) {
-        guard !isPreviewMode else { return }
+        guard karabinerIntegrationEnabled, !isPreviewMode else { return }
         // When Cornix Raw HID is active, the matrix path feeds Karabiner with the
         // Vial-resolved key codes instead of the final HID output.
-        if activeLayoutID == .cornixLP42 && cornixHIDMonitoringEnabled && rawHIDConnected {
+        if activeLayoutID == .cornixLP42 && vialRawHIDEnabled && rawHIDConnected {
             return
         }
         let inputCode: String
@@ -653,6 +752,7 @@ public final class AppModel: ObservableObject {
     // MARK: - Raw HID / Vial input
 
     private func handleRawConnectionChange(connected: Bool, info: HIDDeviceInfo?) {
+        guard vialRawHIDEnabled else { return }
         rawHIDConnected = connected
         cornixLayerState.setRawHIDConnected(connected)
         rawHIDStatusText = rawHIDService.statusText
@@ -676,7 +776,7 @@ public final class AppModel: ObservableObject {
     }
 
     internal func handleRawMatrixUpdate(_ positions: Set<MatrixPosition>) {
-        guard cornixHIDMonitoringEnabled, rawHIDConnected else {
+        guard vialRawHIDEnabled, rawHIDConnected else {
             return
         }
         if activeLayoutID != .cornixLP42 {
@@ -710,7 +810,7 @@ public final class AppModel: ObservableObject {
         }
 
         // Feed Karabiner with Vial-resolved output keys for keys pressed/released.
-        if !isPreviewMode {
+        if karabinerIntegrationEnabled, !isPreviewMode {
             let resolver = VialLayerResolver(keymap: currentCornixKeymap())
             let layerIndex = cornixLayerState.effectiveLayer(resolver: resolver).index
             let device = rawHIDDeviceInfo ?? activeDeviceInfo ?? .cornixLP
@@ -761,17 +861,29 @@ public final class AppModel: ObservableObject {
 
     // MARK: - Raw HID monitoring toggle
 
-    private func applyCornixMonitoringChange() {
-        cornixLayerState.setMonitoringEnabled(cornixHIDMonitoringEnabled)
-        if cornixHIDMonitoringEnabled {
-            rawHIDService.setMonitoringEnabled(true)
+    private func applyVialMonitoringChange() {
+        cornixLayerState.setMonitoringEnabled(vialRawHIDEnabled)
+        if vialRawHIDEnabled {
+            refreshCornixSourceBaseline()
+            rawHIDStatusText = "Raw HID 待機中"
+            if hasStarted && !isPreviewMode {
+                rawHIDService.setMonitoringEnabled(true)
+            }
+            rawHIDDiagnosticsText = rawHIDService.diagnosticsText
         } else {
             rawHIDService.setMonitoringEnabled(false)
             releaseRawFadeTokens()
             cornixKarabinerTokens.removeAll()
             rawHIDConnected = false
             rawHIDDeviceInfo = nil
-            rawHIDStatusText = "Raw HID 監視OFF（手動レイヤーモード）"
+            cornixReportCounter?.invalidate()
+            sourceClassifier.resetBaseline(sample: nil)
+            cornixReportDiagnosticsText = "Cornix BLE レポート: 連携OFF"
+            rawHIDStatusText = "Vial Raw HID 連携 OFF（標準キーボード表示）"
+            rawHIDDiagnosticsText = "Vial Raw HID 連携 OFF（未使用）"
+            if layoutSelection == .automatic, activeLayoutID == .cornixLP42 {
+                switchActiveLayout(to: .magicKeyboardJIS, preserveHeldInput: true)
+            }
         }
         updateRawHIDPolling()
         refreshPresentation()
@@ -780,7 +892,7 @@ public final class AppModel: ObservableObject {
     private func updateRawHIDPolling() {
         let needsRawMatrixSourceDetection = activeLayoutID != .cornixLP42 && !hasCornixReportCounterSample
         let shouldPoll = !isPreviewMode
-            && cornixHIDMonitoringEnabled
+            && vialRawHIDEnabled
             && rawHIDConnected
             && (activeLayoutID == .cornixLP42 || needsRawMatrixSourceDetection)
             && fadeController.shouldPollRawHID
@@ -792,12 +904,11 @@ public final class AppModel: ObservableObject {
     /// re-check Vial lock/refetch the keymap when already connected.
     public func retryRawHIDConnection() {
         refreshPermissions()
-        guard !isPreviewMode else {
+        guard !isPreviewMode, vialRawHIDEnabled else {
+            rawHIDStatusText = vialRawHIDEnabled
+                ? rawHIDStatusText
+                : "Vial Raw HID 連携 OFF（標準キーボード表示）"
             refreshPresentation()
-            return
-        }
-        if !cornixHIDMonitoringEnabled {
-            cornixHIDMonitoringEnabled = true
             return
         }
         rawHIDService.retryConnectionNow(force: true)
@@ -810,8 +921,20 @@ public final class AppModel: ObservableObject {
 
     private func applyLayoutSelectionChange() {
         if let presetID = layoutSelection.presetID {
+            if presetID == .custom, customPreset == nil {
+                if let path = settings.customLayoutPath {
+                    try? loadCustomLayout(from: URL(fileURLWithPath: path), persist: false, activate: false)
+                }
+                if customPreset == nil {
+                    lastErrorMessage = "カスタムレイアウトが読み込まれていません（標準 JIS に戻します）"
+                    layoutSelection = .standardJIS
+                    return
+                }
+            }
             if activeLayoutID != presetID {
                 switchActiveLayout(to: presetID)
+            } else {
+                refreshPresentation()
             }
         } else if let device = activeDeviceInfo, let matched = DeviceLayoutMatcher.match(device) {
             if activeLayoutID != matched {
@@ -823,21 +946,31 @@ public final class AppModel: ObservableObject {
     }
 
     private func switchActiveLayout(to newLayout: LayoutPresetID, preserveHeldInput: Bool = false) {
-        guard activeLayoutID != newLayout || presets[newLayout] != nil else { return }
+        guard activeLayoutID != newLayout || preset(for: newLayout) != nil else { return }
         cancelSourceProbe()
         if !preserveHeldInput {
             clearHeldInputStateForLayoutSwitch()
         }
         activeLayoutID = newLayout
-        if let keymap = vialKeymaps[.cornixLP42] {
-            layerCount = keymap.layerCount
-            cornixLayerState.setLayerCount(keymap.layerCount)
-            manualLayerIndex = max(0, min(manualLayerIndex, max(0, keymap.layerCount - 1)))
-            cornixLayerState.selectManualLayer(manualLayerIndex)
-        }
+        syncLayerStateForCurrentLayout()
         panelController?.updateLayout(for: currentPreset)
         updateRawHIDPolling()
         refreshPresentation()
+    }
+
+    private func syncLayerStateForCurrentLayout() {
+        let count: Int
+        if activeLayoutID == .cornixLP42 {
+            count = currentCornixKeymap().layerCount
+        } else {
+            count = GenericLayoutResolver(preset: currentPreset).layerCount
+        }
+        layerCount = max(1, count)
+        cornixLayerState.setLayerCount(layerCount)
+        let clamped = max(0, min(manualLayerIndex, max(0, layerCount - 1)))
+        manualLayerIndex = clamped
+        settings.manualLayerIndex = clamped
+        cornixLayerState.selectManualLayer(clamped)
     }
 
     private func clearHeldInputStateForLayoutSwitch() {
@@ -890,7 +1023,7 @@ public final class AppModel: ObservableObject {
             self.sourceProbeTask = nil
             guard self.layoutSelection == .automatic,
                   self.activeLayoutID == .cornixLP42,
-                  self.cornixHIDMonitoringEnabled,
+                  self.vialRawHIDEnabled,
                   self.rawHIDConnected,
                   self.cornixLayerState.rawHeldPositions.isEmpty,
                   self.rawHIDService.lastMatrix.isEmpty else { return }
@@ -927,7 +1060,7 @@ public final class AppModel: ObservableObject {
                 resolver: resolver,
                 activeLayer: status.index
             )
-            let rawModeActive = cornixHIDMonitoringEnabled && rawHIDConnected
+            let rawModeActive = vialRawHIDEnabled && rawHIDConnected
 
             var pressedIDs = Set<String>()
             if rawModeActive {
@@ -976,7 +1109,7 @@ public final class AppModel: ObservableObject {
                     // Layer keys display the tap key (or MO) plus the layer badge.
                 } else if disabled {
                     mainLabel = "—"
-                } else if let outputKeyCode = qmk.outputKeyCode {
+                } else if karabinerIntegrationEnabled, let outputKeyCode = qmk.outputKeyCode {
                     var effectiveModifiers = physicalModifiers
                     if qmk.explicitShift {
                         effectiveModifiers.insert("left_shift")
@@ -1010,38 +1143,84 @@ public final class AppModel: ObservableObject {
                 ))
             }
         } else {
-            let kbLayer = karabinerState.variables.layerStatus
-                ?? LayerStatus(index: 0, name: "Base", source: .base)
-            newLayerStatus = kbLayer
-
-            var pressedIDs = Set<String>()
-            for key in preset.keys where key.defaultCode != "touch_id" {
-                if heldKeyCodes.contains(key.defaultCode) {
-                    pressedIDs.insert(key.id)
-                }
+            // Generic standard JIS/US, Magic Keyboard and custom JSON layouts.
+            // These work without Vial Raw HID or Karabiner; Karabiner remaps and
+            // variable layers are layered on top only when that option is ON.
+            let generic = GenericLayoutResolver(preset: preset)
+            let layerResolution = generic.resolveLayer(
+                heldUsages: heldStandardUsages,
+                fallbackLayers: cornixLayerState.heldFallbackLayers,
+                fallbackEnabled: fallbackFnLayerEnabled,
+                manualLayer: manualLayerIndex
+            )
+            if karabinerIntegrationEnabled, let kbLayer = karabinerState.variables.layerStatus {
+                newLayerStatus = kbLayer
+            } else {
+                newLayerStatus = LayerStatus(
+                    index: layerResolution.layer,
+                    name: layerResolution.name,
+                    source: layerResolution.source
+                )
             }
+
+            var pressedIDs = generic.keyIDs(forHeldUsages: heldStandardUsages)
             if isPreviewMode {
                 pressedIDs.formUnion(previewPressedKeyIDs)
             }
 
             for key in preset.keys {
-                let resolution = karabinerResolver.resolve(
-                    inputKeyCode: key.defaultCode,
-                    device: device,
-                    physicalModifiers: physicalModifiers,
-                    variables: karabinerState.variables
+                let qmk = generic.presentation(
+                    for: key,
+                    layer: layerResolution.layer,
+                    shifted: shiftHeld
                 )
                 let isPressed = pressedIDs.contains(key.id)
-                let disabled = resolution.isDisabled || key.defaultCode == "touch_id"
-                let isLayerSource = isPressed && resolution.layerBadge != nil
+                let isTouchID = key.defaultCode == "touch_id"
+                var mainLabel = qmk.mainLabel
+                var sublabel = qmk.sublabel
+                var layerTarget = qmk.layerTarget
+                var disabled = qmk.isDisabled || qmk.isTransparent
+                var isLayerSource = layerResolution.holdSourceKeyIDs.contains(key.id)
+                    || (isPressed && qmk.isHoldLayer && qmk.layerTarget != nil)
+
+                if isTouchID {
+                    disabled = true
+                    mainLabel = "Touch ID"
+                } else if qmk.isHoldLayer {
+                    // Hold-layer keys keep their tap label and layer badge.
+                } else if disabled {
+                    mainLabel = "—"
+                } else if karabinerIntegrationEnabled, let outputKeyCode = qmk.outputKeyCode {
+                    var effectiveModifiers = physicalModifiers
+                    if qmk.explicitShift {
+                        effectiveModifiers.insert("left_shift")
+                    }
+                    let resolution = karabinerResolver.resolve(
+                        inputKeyCode: outputKeyCode,
+                        device: device,
+                        physicalModifiers: effectiveModifiers,
+                        variables: karabinerState.variables
+                    )
+                    mainLabel = resolution.mainLabel
+                    if let karabinerSublabel = resolution.sublabel {
+                        sublabel = karabinerSublabel
+                    }
+                    if let badge = resolution.layerBadge {
+                        layerTarget = badge.value
+                        if isPressed { isLayerSource = true }
+                    }
+                    disabled = resolution.isDisabled
+                    if disabled { mainLabel = "—" }
+                }
+
                 newPresentations.append(KeyPresentation(
                     keyID: key.id,
-                    mainLabel: disabled && key.defaultCode == "touch_id" ? "Touch ID" : resolution.mainLabel,
-                    sublabel: resolution.sublabel,
+                    mainLabel: mainLabel,
+                    sublabel: sublabel,
                     isPressed: isPressed,
                     isLayerActiveSource: isLayerSource,
                     isDisabled: disabled,
-                    layerTarget: resolution.layerBadge?.value
+                    layerTarget: layerTarget
                 ))
             }
         }
@@ -1106,14 +1285,9 @@ public final class AppModel: ObservableObject {
     // MARK: - Vial keymap loading
 
     private func updateCornixKeymapState() {
-        let keymap = currentCornixKeymap()
-        layerCount = keymap.layerCount
-        cornixLayerState.setLayerCount(keymap.layerCount)
-        let clamped = max(0, min(manualLayerIndex, max(0, keymap.layerCount - 1)))
-        manualLayerIndex = clamped
-        settings.manualLayerIndex = clamped
-        cornixLayerState.selectManualLayer(clamped)
-        cornixLayerState.rawHeldPositions = cornixLayerState.rawHeldPositions
+        if activeLayoutID == .cornixLP42 {
+            syncLayerStateForCurrentLayout()
+        }
         refreshPresentation()
     }
 
@@ -1158,9 +1332,87 @@ public final class AppModel: ObservableObject {
         lastErrorMessage = "Vial キーマップ読込エラー: \(error.localizedDescription)"
     }
 
+    // MARK: - Custom layout JSON
+
+    /// Loads a user-defined layout from a JSON file, persists its path, and
+    /// switches the overlay to it. Throws (leaving the current layout intact)
+    /// when the file is unreadable or invalid.
+    public func loadCustomLayout(from url: URL) throws {
+        try loadCustomLayout(from: url, persist: true, activate: true)
+    }
+
+    private func loadCustomLayout(from url: URL, persist: Bool, activate: Bool) throws {
+        let preset = try LayoutPresetStore.loadCustom(from: url)
+        customPreset = preset
+        customLayoutName = preset.name
+        customLayoutPathForDisplay = persist ? url.path : (settings.customLayoutPath ?? url.path)
+        if persist {
+            settings.customLayoutPath = url.path
+        }
+        lastErrorMessage = nil
+        if activate {
+            layoutSelection = .custom
+            if activeLayoutID != .custom {
+                switchActiveLayout(to: .custom)
+            } else {
+                syncLayerStateForCurrentLayout()
+                panelController?.updateLayout(for: currentPreset)
+                refreshPresentation()
+            }
+        } else if activeLayoutID == .custom {
+            syncLayerStateForCurrentLayout()
+            panelController?.updateLayout(for: currentPreset)
+            refreshPresentation()
+        }
+    }
+
+    /// Clears the custom layout and returns to the generic standard JIS layout
+    /// when the custom layout was active.
+    public func resetCustomLayout() {
+        let wasCustom = layoutSelection == .custom || activeLayoutID == .custom
+        customPreset = nil
+        customLayoutName = nil
+        customLayoutPathForDisplay = nil
+        settings.customLayoutPath = nil
+        lastErrorMessage = nil
+        if wasCustom {
+            layoutSelection = .standardJIS
+        } else {
+            refreshPresentation()
+        }
+    }
+
+    public func reportCustomLayoutLoadFailure(_ error: Error) {
+        lastErrorMessage = "カスタムレイアウト読込エラー: \(error.localizedDescription)"
+    }
+
     // MARK: - Karabiner
 
+    private func applyKarabinerIntegrationChange() {
+        if karabinerIntegrationEnabled {
+            if let url = karabinerFileURL {
+                reloadKarabinerConfig()
+                startKarabinerWatcher(url: url)
+            } else {
+                karabinerStatusText = "Karabiner: 連携ON（設定ファイル未指定）"
+            }
+        } else {
+            karabinerWatcher?.stop()
+            karabinerWatcher = nil
+            karabinerConfig = .empty
+            karabinerResolver = KarabinerResolver(config: .empty)
+            karabinerState = KarabinerState()
+            standardKarabinerTokens.removeAll()
+            cornixKarabinerTokens.removeAll()
+            karabinerProfileName = nil
+            karabinerRuleCount = 0
+            karabinerStatusText = "Karabiner: 連携OFF"
+        }
+        refreshPresentation()
+    }
+
     private func startKarabinerWatcher(url: URL) {
+        guard karabinerWatcher == nil else { return }
         let watcher = KarabinerConfigWatcher(fileURL: url) { [weak self] in
             self?.reloadKarabinerConfig()
         }
@@ -1169,10 +1421,22 @@ public final class AppModel: ObservableObject {
     }
 
     public func reloadKarabinerConfig() {
-        guard let url = karabinerFileURL else { return }
+        guard karabinerIntegrationEnabled else {
+            karabinerStatusText = "Karabiner: 連携OFF"
+            return
+        }
+        guard let url = karabinerFileURL else {
+            karabinerStatusText = "Karabiner: 連携ON（設定ファイル未指定）"
+            return
+        }
         do {
-            let data = try Data(contentsOf: url)
-            let config = try KarabinerParser.parse(data: data)
+            let config: KarabinerConfig
+            if let karabinerConfigLoader {
+                config = try karabinerConfigLoader(url)
+            } else {
+                let data = try Data(contentsOf: url)
+                config = try KarabinerParser.parse(data: data)
+            }
             applyKarabinerConfig(config, statusPrefix: "Karabiner: 読込済み")
         } catch {
             karabinerStatusText = "Karabiner: 読み込み失敗（直前の設定を維持）"
@@ -1181,6 +1445,7 @@ public final class AppModel: ObservableObject {
     }
 
     public func applyKarabinerConfig(_ config: KarabinerConfig, statusPrefix: String = "Karabiner: 適用済み") {
+        guard karabinerIntegrationEnabled else { return }
         karabinerConfig = config
         karabinerResolver = KarabinerResolver(config: config)
         karabinerState = KarabinerState()
@@ -1209,17 +1474,29 @@ public final class AppModel: ObservableObject {
         clearHeldInputStateForLayoutSwitch()
         activeLayoutID = layoutID
         previewPressedKeyIDs = []
-        if layoutID == .magicKeyboardJIS {
+        if layoutID == .custom, customPreset == nil,
+           let url = LayoutPresetStore.exampleCustomLayoutURL() {
+            try? loadCustomLayout(from: url, persist: false, activate: false)
+        }
+        selectManualLayer(0)
+        if layoutID == .cornixLP42 {
+            // Cornix preview: show the base Vial layer with a few highlighted keys.
+            heldStandardUsages = [0xE1, 0x1F, 0x1E] // left_shift, 2, 1
+            standardUsageCounts = [0xE1: 1, 0x1F: 1, 0x1E: 1]
+            previewPressedKeyIDs = ["L01", "L03", "L30", "LT1", "R70", "RT2"]
+            cornixLayerState.setMonitoringEnabled(false)
+        } else if layoutID == .custom {
+            // The bundled example activates layer 1 through a held F13 key.
+            heldStandardUsages = [0x68]
+            standardUsageCounts = [0x68: 1]
+            previewPressedKeyIDs = ["k00", "k01"]
+            cornixLayerState.setMonitoringEnabled(false)
+        } else {
+            // Standard JIS/US and Magic previews: hold Shift + 2 to demonstrate
+            // shifted legends and keycap highlights.
             heldStandardUsages = [0xE1, 0x1F] // left_shift, 2
             standardUsageCounts = [0xE1: 1, 0x1F: 1]
             previewPressedKeyIDs = ["2", "lshift"]
-            cornixLayerState.setMonitoringEnabled(false)
-        } else {
-            heldStandardUsages = [0xE1, 0x1F, 0x1E] // left_shift, 2, 1
-            standardUsageCounts = [0xE1: 1, 0x1F: 1, 0x1E: 1]
-            let targetLayer = 0
-            selectManualLayer(targetLayer)
-            previewPressedKeyIDs = ["L01", "L03", "L30", "LT1", "R70", "RT2"]
             cornixLayerState.setMonitoringEnabled(false)
         }
         fadeController.forcePreviewVisible(true)

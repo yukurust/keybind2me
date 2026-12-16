@@ -134,7 +134,11 @@ public enum QMKKeycodeInterpreter {
     }
 
     /// Full presentation for a QMK keycode in the overlay.
-    public static func presentation(for rawInput: String, shifted: Bool) -> QMKKeyPresentation {
+    public static func presentation(
+        for rawInput: String,
+        shifted: Bool,
+        style: KeyboardLabelStyle = .jis
+    ) -> QMKKeyPresentation {
         let parsed = parse(rawInput)
         switch parsed.kind {
         case .transparent:
@@ -150,7 +154,7 @@ public enum QMKKeycodeInterpreter {
                 isDisabled: false
             )
         case .layerTap(let layer, let tap):
-            let tapPresentation = basicPresentation(for: tap, shifted: shifted)
+            let tapPresentation = basicPresentation(for: tap, shifted: shifted, style: style)
             return QMKKeyPresentation(
                 mainLabel: tapPresentation.mainLabel,
                 sublabel: "L\(layer)",
@@ -162,7 +166,7 @@ public enum QMKKeycodeInterpreter {
                 explicitShift: tapPresentation.explicitShift
             )
         case .modTap(let tap, _):
-            let tapPresentation = basicPresentation(for: tap, shifted: shifted)
+            let tapPresentation = basicPresentation(for: tap, shifted: shifted, style: style)
             // Mod-Tap NEVER receives a layer badge.
             return QMKKeyPresentation(
                 mainLabel: tapPresentation.mainLabel,
@@ -175,7 +179,11 @@ public enum QMKKeycodeInterpreter {
                 explicitShift: tapPresentation.explicitShift
             )
         case .modified(let tap, let modifiers):
-            let tapPresentation = basicPresentation(for: tap, shifted: shifted || modifiers.contains(where: isShiftModifier))
+            let tapPresentation = basicPresentation(
+                for: tap,
+                shifted: shifted || modifiers.contains(where: isShiftModifier),
+                style: style
+            )
             return QMKKeyPresentation(
                 mainLabel: tapPresentation.mainLabel,
                 sublabel: nil,
@@ -187,11 +195,52 @@ public enum QMKKeycodeInterpreter {
         case .toggle(let layer), .to(let layer):
             return QMKKeyPresentation(mainLabel: "L\(layer)", sublabel: nil, layerTarget: layer, isHoldLayer: false)
         case .basic(let raw):
-            return basicPresentation(for: raw, shifted: shifted)
+            return basicPresentation(for: raw, shifted: shifted, style: style)
         case .other(let raw):
             let label = raw.isEmpty ? "—" : raw
             return QMKKeyPresentation(mainLabel: label)
         }
+    }
+
+    /// Generic binding presentation used by the standard JIS/US and custom
+    /// JSON layouts. It accepts both QMK/Vial keycodes (`KC_*`, `MO(n)`,
+    /// `LT(n, kc)`, wrappers) and plain standard HID/Karabiner key-code names
+    /// (`a`, `hyphen`, `left_shift`, ...). Unknown strings are displayed as
+    /// literal labels, which lets custom JSON files define arbitrary legends.
+    public static func genericPresentation(
+        for rawInput: String,
+        shifted: Bool,
+        style: KeyboardLabelStyle
+    ) -> QMKKeyPresentation {
+        let parsed = parse(rawInput)
+        if case .other(let raw) = parsed.kind {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let consumerCode: String?
+            if trimmed.hasPrefix("consumer:") {
+                consumerCode = String(trimmed.dropFirst("consumer:".count))
+            } else if JISKeyTable.consumerLegends[trimmed] != nil {
+                consumerCode = trimmed
+            } else {
+                consumerCode = nil
+            }
+            if let consumerCode {
+                return QMKKeyPresentation(
+                    mainLabel: JISKeyTable.label(forConsumerKeyCode: consumerCode),
+                    outputConsumerKeyCode: consumerCode
+                )
+            }
+            if StandardKeyLabelTable.hasLegend(for: trimmed, style: style) {
+                return QMKKeyPresentation(
+                    mainLabel: StandardKeyLabelTable.label(for: trimmed, shifted: shifted, style: style),
+                    outputKeyCode: trimmed
+                )
+            }
+            if trimmed.isEmpty {
+                return QMKKeyPresentation(mainLabel: "—")
+            }
+            return QMKKeyPresentation(mainLabel: trimmed)
+        }
+        return presentation(for: rawInput, shifted: shifted, style: style)
     }
 
     /// Karabiner key_code for a QMK basic keycode, if it is a normal key.
@@ -207,12 +256,20 @@ public enum QMKKeycodeInterpreter {
         return qmkConsumerByBasicName[normalizedQMKName(basic)]?.keyCode
     }
 
-    private static func basicPresentation(for raw: String, shifted: Bool) -> QMKKeyPresentation {
+    private static func basicPresentation(
+        for raw: String,
+        shifted: Bool,
+        style: KeyboardLabelStyle
+    ) -> QMKKeyPresentation {
         let normalized = normalizedQMKName(raw)
         if let keyCode = keyCodeByQMKBasicName(normalized) {
             // Apply the user's physical Shift to the final label, except when the
             // caller already folded explicit Shift into `shifted`.
-            let label = JISKeyTable.label(for: keyCode, shifted: shifted || JISKeyTable.shiftModifierKeyCodes.contains(keyCode))
+            let label = StandardKeyLabelTable.label(
+                for: keyCode,
+                shifted: shifted || JISKeyTable.shiftModifierKeyCodes.contains(keyCode),
+                style: style
+            )
             let isDisabled = keyCode == "touch_id"
             return QMKKeyPresentation(
                 mainLabel: label,

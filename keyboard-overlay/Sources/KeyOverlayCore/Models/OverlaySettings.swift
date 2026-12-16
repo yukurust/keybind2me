@@ -2,24 +2,44 @@ import Foundation
 
 public enum LayoutSelection: String, Codable, CaseIterable, Sendable {
     case automatic
+    case standardJIS = "standard_jis"
+    case standardUS = "standard_us"
     case magicKeyboardJIS = "magic_keyboard_jis"
     /// Raw value kept as `cornix_lp_42` so an already-saved manual selection in
     /// UserDefaults continues to resolve after the layout was corrected to 48 keys.
     case cornixLP42 = "cornix_lp_42"
+    case custom = "custom"
 
     public var displayName: String {
         switch self {
         case .automatic: return "自動判定"
+        case .standardJIS: return "標準キーボード (JIS)"
+        case .standardUS: return "標準キーボード (US)"
         case .magicKeyboardJIS: return "Magic Keyboard (JIS)"
         case .cornixLP42: return "Cornix LP (48)"
+        case .custom: return "カスタム JSON"
+        }
+    }
+
+    public var detailName: String {
+        switch self {
+        case .automatic: return "接続中のキーボードに合わせて自動で切り替え"
+        case .standardJIS: return "一般的な JIS 配列（Vial / Karabiner 不要）"
+        case .standardUS: return "一般的な US 配列（Vial / Karabiner 不要）"
+        case .magicKeyboardJIS: return "MacBook 内蔵 Magic Keyboard (JIS)"
+        case .cornixLP42: return "Cornix LP（左右分割・48キー）"
+        case .custom: return "読み込んだカスタムバインディング JSON"
         }
     }
 
     public var presetID: LayoutPresetID? {
         switch self {
         case .automatic: return nil
+        case .standardJIS: return .standardJIS
+        case .standardUS: return .standardUS
         case .magicKeyboardJIS: return .magicKeyboardJIS
         case .cornixLP42: return .cornixLP42
+        case .custom: return .custom
         }
     }
 }
@@ -43,10 +63,17 @@ public enum SettingsKey {
     public static let positionY = "keyoverlay.position.y"
     public static let positionScreenID = "keyoverlay.position.screenID"
     public static let hasStoredPosition = "keyoverlay.position.hasStored"
-    public static let cornixHIDMonitoringEnabled = "keyoverlay.cornixHIDMonitoringEnabled"
+    /// Vial Raw HID integration (default OFF). Previously stored under
+    /// `keyoverlay.cornixHIDMonitoringEnabled`; the new key makes the public
+    /// default OFF even for existing installs.
+    public static let vialRawHIDEnabled = "keyoverlay.vialRawHIDEnabled"
+    /// Kept as a source-compatible alias for integrations that referenced the old key.
+    public static let cornixHIDMonitoringEnabled = vialRawHIDEnabled
+    public static let karabinerIntegrationEnabled = "keyoverlay.karabinerIntegrationEnabled"
     public static let fallbackFnLayerEnabled = "keyoverlay.fallbackFnLayerEnabled"
     public static let manualLayerIndex = "keyoverlay.manualLayerIndex"
     public static let vialKeymapPath = "keyoverlay.vialKeymapPath"
+    public static let customLayoutPath = "keyoverlay.customLayoutPath"
 }
 
 /// Small wrapper that reads persisted preferences with sensible defaults.
@@ -61,7 +88,7 @@ public struct SettingsStore {
         get {
             guard let raw = defaults.string(forKey: SettingsKey.layoutSelection),
                   let selection = LayoutSelection(rawValue: raw) else {
-                return .automatic
+                return .standardJIS
             }
             return selection
         }
@@ -83,15 +110,27 @@ public struct SettingsStore {
         }
     }
 
-    public var cornixHIDMonitoringEnabled: Bool {
+    public var vialRawHIDEnabled: Bool {
         get {
-            if defaults.object(forKey: SettingsKey.cornixHIDMonitoringEnabled) == nil {
-                return true
+            if defaults.object(forKey: SettingsKey.vialRawHIDEnabled) == nil {
+                return false
             }
-            return defaults.bool(forKey: SettingsKey.cornixHIDMonitoringEnabled)
+            return defaults.bool(forKey: SettingsKey.vialRawHIDEnabled)
         }
         nonmutating set {
-            defaults.set(newValue, forKey: SettingsKey.cornixHIDMonitoringEnabled)
+            defaults.set(newValue, forKey: SettingsKey.vialRawHIDEnabled)
+        }
+    }
+
+    public var karabinerIntegrationEnabled: Bool {
+        get {
+            if defaults.object(forKey: SettingsKey.karabinerIntegrationEnabled) == nil {
+                return false
+            }
+            return defaults.bool(forKey: SettingsKey.karabinerIntegrationEnabled)
+        }
+        nonmutating set {
+            defaults.set(newValue, forKey: SettingsKey.karabinerIntegrationEnabled)
         }
     }
 
@@ -123,6 +162,17 @@ public struct SettingsStore {
                 defaults.set(newValue, forKey: SettingsKey.vialKeymapPath)
             } else {
                 defaults.removeObject(forKey: SettingsKey.vialKeymapPath)
+            }
+        }
+    }
+
+    public var customLayoutPath: String? {
+        get { defaults.string(forKey: SettingsKey.customLayoutPath) }
+        nonmutating set {
+            if let newValue {
+                defaults.set(newValue, forKey: SettingsKey.customLayoutPath)
+            } else {
+                defaults.removeObject(forKey: SettingsKey.customLayoutPath)
             }
         }
     }

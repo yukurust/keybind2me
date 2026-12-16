@@ -34,6 +34,17 @@ final class DeviceLayerTests: XCTestCase {
         XCTAssertEqual(DeviceLayoutMatcher.match(cornixBLE), .cornixLP42)
         let cornixByIDs = HIDDeviceInfo(vendorID: 0x4C4B, productID: 0x4643, productName: "Keyboard")
         XCTAssertEqual(DeviceLayoutMatcher.match(cornixByIDs), .cornixLP42)
+
+        // Karabiner's virtual keyboard hides which physical keyboard was used;
+        // automatic detection must not treat it as a Magic Keyboard.
+        let virtualKeyboard = HIDDeviceInfo(
+            vendorID: 0x05AC,
+            productID: 0x024F,
+            productName: "Karabiner DriverKit VirtualHIDKeyboard 1.8.0",
+            manufacturer: "pqrs.org"
+        )
+        XCTAssertTrue(virtualKeyboard.isKarabinerVirtualKeyboard)
+        XCTAssertNil(DeviceLayoutMatcher.match(virtualKeyboard))
     }
 
     func testUnknownDeviceDoesNotOverrideLayout() {

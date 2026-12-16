@@ -286,6 +286,7 @@ Karabiner-Elements が起動していると、内蔵 Magic Keyboard や Cornix L
 
 - 旧実装はこの戻り値で `IOHIDManager` を即座に閉じて監視を諦めていたため、入力監視が許可済みでもイベントが 1 件も届きませんでした。
 - 現実装は `kIOReturnExclusiveAccess` を致命扱いせず、**アクセス可能なデバイス（Karabiner の仮想キーボード等）を個別に `IOHIDDeviceOpen` して `IOHIDDeviceRegisterInputValueCallback` で監視**し、排他デバイスは診断に記録してスキップします。
+- Karabiner の仮想キーボードは元の物理キーボード（Magic / Cornix LP）を識別できないため、`DeviceLayoutMatcher` は仮想キーボードをどちらのレイアウトとも判定しません。自動判定では、Overlay 表示中（打鍵中）に Cornix の Raw HID マトリクスを確認し、**押下位置が検出できたときだけ Cornix LP へ切り替え**ます。Cornix の Raw HID が利用できない場合はメニューから「Cornix LP (42)」を手動固定してください。
 - メニューの `HID:` 行が次のようになっていれば正常です。
   `入力監視中 / デバイス 1/3 台 / 排他 2 台 / open 0xE00002C5（他プロセスが排他使用中） / 経路 個別デバイス / 値 36 / キー 20 ... / 監視: Karabiner DriverKit VirtualHIDKeyboard 1.8.0`
 - 値/キーの件数が押下に連動して増えない場合は、`入力監視を再開始` を押すか、アプリを再起動してください。入力監視が未許可の場合はシステム設定で許可後に再起動します。
@@ -310,7 +311,7 @@ ad-hoc 署名はビルドごとに CDHash が変わるため、`.app` を差し�
 - **署名**: ad-hoc 署名のみで、Developer ID 署名・公証（notarization）は行っていません。別マシンへ配布すると Gatekeeper の警告が出ます。再ビルドのたびに署名が変わるため、入力監視の許可を付け直す必要がある場合があります。
 - **非 App Sandbox 前提**: `karabiner.json` 監視・グローバル HID 監視・Raw HID のためサンドボックス化していません。
 - **Raw HID が開けない環境**: macOS の BLE 接続制約やファームウェアの違いで Usage Page `0xFF60` / Usage `0x61` が開けないことがあります。その場合は F13〜F19 フォールバック（監視 ON かつ Raw HID 未接続時）または手動レイヤー切替（監視 OFF 時も有効）を使ってください。Cornix LP のマトリクスは 8x7 固定、Vial プロトコルは 32 バイトレポート前提です。
-- **Karabiner が物理デバイスを排他使用中のデバイス判定**: 内蔵 Magic Keyboard / Cornix LP の物理イベントは Karabiner の仮想キーボード経由になるため、HID デバイス名からは元の物理キーボードを区別できません。仮想キーボードは既定で Magic Keyboard として扱われるため、Cornix LP を Karabiner 経由で使う場合はメニューのレイアウトを「Cornix LP (42)」に手動固定してください（自動判定では Magic のままになります）。
+- **Karabiner が物理デバイスを排他使用中のデバイス判定**: 内蔵 Magic Keyboard / Cornix LP の物理イベントは Karabiner の仮想キーボード経由になるため、HID デバイス名からは元の物理キーボードを区別できません。自動判定では Overlay 表示中のみ Cornix の Raw HID マトリクスを確認し、Cornix の押下が検出できれば Cornix LP、検出できなければ Magic Keyboard として表示します（Cornix の Raw HID が BLE/Karabiner 環境で開けない場合は自動判定できません）。この場合や `vial.rocks` 使用中は、メニューのレイアウトを「Cornix LP (42)」に手動固定してください。
 - **Karabiner による排他デバイス**: 物理キーボードは `0xE00002C5` で開けないためスキップされます。これは異常ではなく Karabiner 運用時の想定動作です。仮想キーボードが存在しない環境で排他デバイスしかない場合は、メニューの `HID:` 診断に「排他 N 台」と表示されます。
 - **`vial.rocks` 併用時**: Raw HID ハンドルを開いたままだと WebHID と競合します。`vial.rocks` 使用中は必ず「Cornix HID 監視」を OFF にし、終了後に ON へ戻してください。OFF 中は実機のレイヤー連動は行われず、手動レイヤー表示になります。
 - **Karabiner の未対応範囲**: `from.simultaneous`、`frontmost_application_if` / `frontmost_application_unless` などの未対応条件を含むマニピュレータは誤適用を避けるため一致しません。`type` が `basic` 以外のもの、`to_delayed_action`、`to_if_alone` / `to_if_held_down` の遅延タイミング評価、`fn_function_keys` のラベル反映は未対応です（`fn_function_keys` はパース・保持のみ）。`devices` の全デバイス向け（identifiers 空）エントリは無視されます。
@@ -327,4 +328,4 @@ cd keyboard-overlay
 swift test
 ```
 
-`Tests/KeyOverlayTests/` の 9 テストクラス・77 テスト（`TestSupport.swift` を含む 10 ファイル）で、JIS 変換表、両プリセットの全キー網羅と物理座標、`.vil` パーサー、Vial の TRNS フォールバック / MO / LT、Raw HID プロトコル、Karabiner パーサーと変数状態機械、デバイス判定とレイヤーモード、フェードと位置永続化、Raw HID サービスの表示中のみポーリング / OFF 時即時クローズ / 起動失敗保持、HID 診断サマリー、AppModel 全体の統合動作を検証します。
+`Tests/KeyOverlayTests/` の 9 テストクラス・79 テスト（`TestSupport.swift` を含む 10 ファイル）で、JIS 変換表、両プリセットの全キー網羅と物理座標、`.vil` パーサー、Vial の TRNS フォールバック / MO / LT、Raw HID プロトコル、Karabiner パーサーと変数状態機械、デバイス判定とレイヤーモード、フェードと位置永続化、Raw HID サービスの表示中のみポーリング / OFF 時即時クローズ / 起動失敗保持、HID 診断サマリー、仮想キーボード背後の Cornix 自動判定、AppModel 全体の統合動作を検証します。

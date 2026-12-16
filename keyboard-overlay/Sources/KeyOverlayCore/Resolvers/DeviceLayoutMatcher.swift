@@ -9,6 +9,11 @@ public enum DeviceLayoutMatcher {
     public static let appleVendorID = 0x05AC
 
     public static func match(_ device: HIDDeviceInfo) -> LayoutPresetID? {
+        // A Karabiner virtual keyboard hides the real source device identity;
+        // Cornix LP source detection is handled through its Raw HID matrix.
+        if device.isKarabinerVirtualKeyboard {
+            return nil
+        }
         let name = device.productName.lowercased()
         if name.contains("cornix") {
             return .cornixLP42

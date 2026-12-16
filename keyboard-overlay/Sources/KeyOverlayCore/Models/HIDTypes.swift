@@ -72,6 +72,14 @@ public struct HIDDeviceInfo: Hashable, Codable, Sendable {
         return productName
     }
 
+    /// Karabiner-Elements seizes physical keyboards and re-emits input through
+    /// its virtual keyboard, so the virtual device does not identify the
+    /// original physical layout.
+    public var isKarabinerVirtualKeyboard: Bool {
+        let lower = productName.lowercased()
+        return lower.contains("karabiner") && lower.contains("virtual")
+    }
+
     /// A synthetic device used by tests and previews.
     public static let builtInMagicKeyboard = HIDDeviceInfo(
         vendorID: 0x05AC,

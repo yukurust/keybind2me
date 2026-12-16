@@ -9,7 +9,8 @@ final class AppModelTests: XCTestCase {
         defaults: UserDefaults,
         monitor: NoopKeyboardMonitor,
         scheduler: ManualFadeScheduler,
-        transport: MockRawHIDTransport = MockRawHIDTransport()
+        transport: MockRawHIDTransport = MockRawHIDTransport(),
+        sourceProbeDelay: TimeInterval = 0.01
     ) -> AppModel {
         AppModel(
             defaults: defaults,
@@ -17,7 +18,8 @@ final class AppModelTests: XCTestCase {
             keyboardMonitor: monitor,
             rawHIDTransport: transport,
             fadeScheduler: scheduler,
-            karabinerFileURL: nil
+            karabinerFileURL: nil,
+            sourceProbeDelay: sourceProbeDelay
         )
     }
 
@@ -266,6 +268,88 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(transport.stopCount, 1)
         XCTAssertEqual(transport.startCount, 2)
         XCTAssertTrue(model.hidMonitorStatusText.contains("入力監視"))
+    }
+
+    // MARK: - Cornix auto detection behind Karabiner's virtual keyboard
+
+    private static let virtualKeyboard = HIDDeviceInfo(
+        vendorID: 0x05AC,
+        productID: 0x024F,
+        productName: "Karabiner DriverKit VirtualHIDKeyboard 1.8.0",
+        manufacturer: "pqrs.org"
+    )
+
+    func testAutomaticCornixDetectionUsesRawHIDMatrixBehindVirtualKeyboard() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        let model = makeModel(
+            defaults: defaults,
+            monitor: monitor,
+            scheduler: ManualFadeScheduler(),
+            transport: transport,
+            sourceProbeDelay: 0.03
+        )
+        defer { model.stop() }
+        model.start()
+        transport.handler = { _ in .failure(.malformedResponse) }
+        transport.simulateConnect(.cornixLP)
+        XCTAssertTrue(model.rawHIDConnected)
+        XCTAssertEqual(model.layoutSelection, .automatic)
+        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+
+        // A Cornix key press is delivered through Karabiner's virtual keyboard;
+        // the virtual device alone must not decide the layout.
+        monitor.onEvent?(keyEvent(usage: 0x14, isDown: true, device: Self.virtualKeyboard))
+        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+
+        // A non-empty Cornix Raw HID matrix proves the source was Cornix LP.
+        model.handleRawMatrixUpdate([MatrixPosition(row: 0, col: 1)]) // L01 KC_Q
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "Q")
+        XCTAssertEqual(model.keyPresentation(for: "L01")?.isPressed, true)
+
+        model.handleRawMatrixUpdate([])
+        monitor.onEvent?(keyEvent(usage: 0x14, isDown: false, device: Self.virtualKeyboard))
+
+        // Typing on another keyboard while Cornix is active (automatic mode) and
+        // the Cornix matrix stays empty falls back to Magic after the probe.
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: true, device: Self.virtualKeyboard))
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+        XCTAssertEqual(model.keyPresentation(for: "a")?.mainLabel, "A")
+        XCTAssertEqual(model.keyPresentation(for: "a")?.isPressed, true)
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: false, device: Self.virtualKeyboard))
+    }
+
+    func testManualLayoutSelectionIsNotOverriddenByRawHIDMatrixOrProbe() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        let model = makeModel(
+            defaults: defaults,
+            monitor: monitor,
+            scheduler: ManualFadeScheduler(),
+            transport: transport,
+            sourceProbeDelay: 0.02
+        )
+        defer { model.stop() }
+        model.layoutSelection = .magicKeyboardJIS
+        model.start()
+        transport.handler = { _ in .failure(.malformedResponse) }
+        transport.simulateConnect(.cornixLP)
+
+        model.handleRawMatrixUpdate([MatrixPosition(row: 0, col: 1)])
+        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+
+        model.layoutSelection = .cornixLP42
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: true, device: Self.virtualKeyboard))
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: false, device: Self.virtualKeyboard))
     }
 
     private static let karabinerLayerFixture = """

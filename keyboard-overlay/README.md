@@ -85,6 +85,7 @@ KEYOVERLAY_PREVIEW=cornix swift run KeyOverlay
 2. 案内ウィンドウの「許可をリクエスト」を押す、または「システム設定を開く」を押して **システム設定 > プライバシーとセキュリティ > 入力監視** を開きます。
 3. 一覧で **KeyOverlay** を ON にします（表示されない場合は「+」で `/Applications/KeyOverlay.app` などを追加）。
 4. KeyOverlay を一度終了して再起動します。メニューにも「入力監視をリクエスト」「システム設定を開く（入力監視）」「権限の案内を表示…」があります。
+5. 許可後に反応しない場合は、メニューまたは権限案内の「入力監視を再開始」を押します。メニューの `HID:` 行と権限案内の `HID 診断:` 行に、`IOHIDManagerOpen` の結果（例: `0xE00002C5`）、監視/排他デバイス数、値・キーコールバック数が表示されます。
 
 補足:
 
@@ -126,6 +127,8 @@ keyboard-overlay/
 ├── Sources/
 │   ├── KeyOverlay/
 │   │   └── KeyOverlayApp.swift          # @main SwiftUI App、MenuBarExtra
+│   ├── KeyOverlayHIDDiagnose/
+│   │   └── main.swift                   # 実機 HID 診断 CLI（件数と IOReturn のみ出力、キー内容は非出力）
 │   └── KeyOverlayCore/
 │       ├── Models/                      # レイアウト・状態・設定・HID 型
 │       │   ├── HIDTypes.swift           # HIDDeviceInfo, KeyboardHIDEvent, MatrixPosition, RawMatrixSnapshot
@@ -134,7 +137,7 @@ keyboard-overlay/
 │       │   └── OverlaySettings.swift    # LayoutSelection、FadeDelayOption、SettingsStore / UserDefaults キー
 │       ├── InputHID/                    # HID 監視・Raw HID 制御
 │       │   ├── HIDPermission.swift      # IOHIDCheckAccess / IOHIDRequestAccess とテスト用スタブ
-│       │   ├── KeyboardHIDMonitor.swift # 標準キーボード用 IOHIDManager（0x01/0x06）
+│       │   ├── KeyboardHIDMonitor.swift # 標準キーボード用 IOHIDManager（0x01/0x06）、排他デバイス除外・個別デバイス監視・診断
 │       │   ├── RawHIDTransport.swift    # Raw HID トランスポート抽象 + MockRawHIDTransport
 │       │   ├── IOKitRawHIDTransport.swift # 専用 IOHIDManager（0xFF60/0x61）、明示的クローズ
 │       │   └── VialRawHIDService.swift  # Vial キーマップ取得・表示中のみのマトリクスポーリング
@@ -154,7 +157,7 @@ keyboard-overlay/
 │       ├── UI/                          # NSPanel と Liquid Glass 描画
 │       │   ├── OverlayPanel.swift       # borderless/nonactivating 透明 NSPanel、ドラッグ制御、位置永続化
 │       │   ├── OverlayView.swift        # GlassEffectContainer、KeyCapView、JISEnterShape、フェードアニメーション
-│       │   └── PermissionGuideView.swift # 権限案内ウィンドウ
+│       │   └── PermissionGuideView.swift # 権限案内ウィンドウ（HID 診断・再開始ボタン付き）
 │       ├── App/                         # メニューバー・統合・永続化
 │       │   ├── AppDelegate.swift        # 起動/終了処理、パネルとホットキーの組み立て
 │       │   ├── AppEnvironment.swift     # プロセス共有 AppModel、プレビューモード
@@ -174,6 +177,7 @@ keyboard-overlay/
     ├── DeviceLayerTests.swift           # デバイス判定、自動/手動レイヤーモード、F13-F19
     ├── FadePositionTests.swift          # フェード、位置保存・復元・リセット・クランプ
     ├── RawHIDServiceTests.swift         # キーマップ取得、表示中のみのポーリング、OFF 時即時クローズ
+    ├── KeyboardMonitorDiagnosticsTests.swift # IOReturn 説明、診断サマリー、モック監視
     ├── AppModelTests.swift              # HID コールバックから AppModel 全体の統合動作
     └── TestSupport.swift
 ```
@@ -270,21 +274,51 @@ Raw HID が使えない場合（監視 OFF、未接続、BLE で `0xFF60` を開
 ## プライバシー
 
 - 打鍵履歴・入力文字列・キーログをディスクに保存しません。押下状態はメモリ内の一時的な集合と表示状態のみです。
+- 診断表示・診断 CLI（`KeyOverlayHIDDiagnose`）も、デバイス数・コールバック数・`IOReturn` などの集計値だけを扱い、押したキーの usage や文字は出力しません。
 - Karabiner 設定と `.vil` ファイルは読み取り専用で参照します。Karabiner 設定の書き換えや Vial 実機への書き込みは行いません。
 - ネットワーク通信・テレメトリはありません。
+
+## トラブルシューティング（実機でオーバーレイが表示されない場合）
+
+### Karabiner-Elements が物理キーボードを排他使用している場合（macOS 26/27 で確認）
+
+Karabiner-Elements が起動していると、内蔵 Magic Keyboard や Cornix LP を排他使用し、実際のキー入力は **Karabiner の仮想キーボード**（例: `Karabiner DriverKit VirtualHIDKeyboard 1.8.0`）から出力されます。この環境でキーボードの Usage Page `0x01` / Usage `0x06` を `IOHIDManager` でマッチすると、`IOHIDManagerOpen` は排他デバイスが含まれるため `kIOReturnExclusiveAccess`（`0xE00002C5`）を返します。
+
+- 旧実装はこの戻り値で `IOHIDManager` を即座に閉じて監視を諦めていたため、入力監視が許可済みでもイベントが 1 件も届きませんでした。
+- 現実装は `kIOReturnExclusiveAccess` を致命扱いせず、**アクセス可能なデバイス（Karabiner の仮想キーボード等）を個別に `IOHIDDeviceOpen` して `IOHIDDeviceRegisterInputValueCallback` で監視**し、排他デバイスは診断に記録してスキップします。
+- メニューの `HID:` 行が次のようになっていれば正常です。
+  `入力監視中 / デバイス 1/3 台 / 排他 2 台 / open 0xE00002C5（他プロセスが排他使用中） / 経路 個別デバイス / 値 36 / キー 20 ... / 監視: Karabiner DriverKit VirtualHIDKeyboard 1.8.0`
+- 値/キーの件数が押下に連動して増えない場合は、`入力監視を再開始` を押すか、アプリを再起動してください。入力監視が未許可の場合はシステム設定で許可後に再起動します。
+
+### 診断 CLI
+
+同じ `IOKitKeyboardMonitor` を使って、デバイス列挙・`IOHIDManagerOpen` の戻り値・値/キーコールバック数を集計できます（キー内容は出力しません）。
+
+```bash
+cd keyboard-overlay
+swift run KeyOverlayHIDDiagnose 30
+```
+
+実行中にキーボードを数回押すと、`経路 個別デバイス` / `経路 マネージャ`、`値`/`キー` の増加、監視対象デバイス名と排他デバイス名を確認できます。`EVENTS_RECEIVED:` が増えれば OS からアプリまで HID イベントが届いています。
+
+### 署名変更後の許可
+
+ad-hoc 署名はビルドごとに CDHash が変わるため、`.app` を差し替えた直後は入力監視が未許可に戻ることがあります。権限案内またはシステム設定で許可し直し、再起動または「入力監視を再開始」を実行してください。
 
 ## 既知の制限
 
 - **署名**: ad-hoc 署名のみで、Developer ID 署名・公証（notarization）は行っていません。別マシンへ配布すると Gatekeeper の警告が出ます。再ビルドのたびに署名が変わるため、入力監視の許可を付け直す必要がある場合があります。
 - **非 App Sandbox 前提**: `karabiner.json` 監視・グローバル HID 監視・Raw HID のためサンドボックス化していません。
 - **Raw HID が開けない環境**: macOS の BLE 接続制約やファームウェアの違いで Usage Page `0xFF60` / Usage `0x61` が開けないことがあります。その場合は F13〜F19 フォールバック（監視 ON かつ Raw HID 未接続時）または手動レイヤー切替（監視 OFF 時も有効）を使ってください。Cornix LP のマトリクスは 8x7 固定、Vial プロトコルは 32 バイトレポート前提です。
+- **Karabiner が物理デバイスを排他使用中のデバイス判定**: 内蔵 Magic Keyboard / Cornix LP の物理イベントは Karabiner の仮想キーボード経由になるため、HID デバイス名からは元の物理キーボードを区別できません。仮想キーボードは既定で Magic Keyboard として扱われるため、Cornix LP を Karabiner 経由で使う場合はメニューのレイアウトを「Cornix LP (42)」に手動固定してください（自動判定では Magic のままになります）。
+- **Karabiner による排他デバイス**: 物理キーボードは `0xE00002C5` で開けないためスキップされます。これは異常ではなく Karabiner 運用時の想定動作です。仮想キーボードが存在しない環境で排他デバイスしかない場合は、メニューの `HID:` 診断に「排他 N 台」と表示されます。
 - **`vial.rocks` 併用時**: Raw HID ハンドルを開いたままだと WebHID と競合します。`vial.rocks` 使用中は必ず「Cornix HID 監視」を OFF にし、終了後に ON へ戻してください。OFF 中は実機のレイヤー連動は行われず、手動レイヤー表示になります。
 - **Karabiner の未対応範囲**: `from.simultaneous`、`frontmost_application_if` / `frontmost_application_unless` などの未対応条件を含むマニピュレータは誤適用を避けるため一致しません。`type` が `basic` 以外のもの、`to_delayed_action`、`to_if_alone` / `to_if_held_down` の遅延タイミング評価、`fn_function_keys` のラベル反映は未対応です（`fn_function_keys` はパース・保持のみ）。`devices` の全デバイス向け（identifiers 空）エントリは無視されます。
 - **Vial `.vil` の表現差**: `layout` / `layers` / `keymap` の 2D/3D・フラット配列と数値キーコードに対応しますが、一般的な基本キーコード・`MO` / `LT` / `MT` / モディファイアラッパー以外の特殊な QMK キーコードは生の値や文字列のまま表示されます。
 - **Apple 内蔵キーボードの Fn**: `fn` キーは表示用に同梱していますが、Apple の標準 HID ドライバ環境では Fn 単独が Page `0x07` の usage として通知されない場合があり、その場合は押下ハイライトされません。Touch ID キーも表示専用です。
 - **レイアウト JSON の追加**: スキーマとローダーはデータ駆動ですが、同梱読み込みは `LayoutPresetID`（`magic_keyboard_jis` / `cornix_lp_42`）に対応します。キーを変更する場合は `Sources/KeyOverlayCore/Resources/Presets/` の JSON を編集して再ビルドしてください（任意の外部 JSON をメニューからインポートする UI はありません）。
 - **フェードアウトメニュー**: メニューは 4 つの既定値を提供します。`AppModel.setFadeOutDelay` 自体は 0.1 秒以上の任意値を受け付けます。
-- **画面表示の実機確認**: 自動テストはロジックとプリセット、プレビュー起動のスモークテストはバンドル内リソース読み込みまでを確認します。Liquid Glass の見た目・複数ディスプレイ間のドラッグ・実機の入力監視許可は、この Mac 上で目視・手動確認が必要です。
+- **画面表示の実機確認**: Karabiner 排他環境（macOS 27 / Karabiner DriverKit VirtualHIDKeyboard）で、`IOHIDManagerOpen=0xE00002C5` の下で個別デバイス監視・打鍵表示・1.4 秒フェードアウトを確認しました。Liquid Glass の見た目・複数ディスプレイ間のドラッグは環境により目視確認が必要です。
 
 ## テスト
 
@@ -293,4 +327,4 @@ cd keyboard-overlay
 swift test
 ```
 
-`Tests/KeyOverlayTests/` の 8 テストクラス・71 テスト（`TestSupport.swift` を含む 9 ファイル）で、JIS 変換表、両プリセットの全キー網羅と物理座標、`.vil` パーサー、Vial の TRNS フォールバック / MO / LT、Raw HID プロトコル、Karabiner パーサーと変数状態機械、デバイス判定とレイヤーモード、フェードと位置永続化、Raw HID サービスの表示中のみポーリング / OFF 時即時クローズ、AppModel 全体の統合動作を検証します。
+`Tests/KeyOverlayTests/` の 9 テストクラス・77 テスト（`TestSupport.swift` を含む 10 ファイル）で、JIS 変換表、両プリセットの全キー網羅と物理座標、`.vil` パーサー、Vial の TRNS フォールバック / MO / LT、Raw HID プロトコル、Karabiner パーサーと変数状態機械、デバイス判定とレイヤーモード、フェードと位置永続化、Raw HID サービスの表示中のみポーリング / OFF 時即時クローズ / 起動失敗保持、HID 診断サマリー、AppModel 全体の統合動作を検証します。

@@ -53,6 +53,8 @@ public final class MockRawHIDTransport: RawHIDTransporting {
     public private(set) var startCount = 0
     public private(set) var stopCount = 0
     public private(set) var requests: [[UInt8]] = []
+    /// Set to simulate an `IOHIDManagerOpen` failure without connecting.
+    public var startFailureStatus: String?
     public var handler: (@MainActor ([UInt8]) -> Result<[UInt8], RawHIDError>)?
     private var pending: (id: UUID, completion: @MainActor (Result<[UInt8], RawHIDError>) -> Void)?
     private var timeoutTask: Task<Void, Never>?
@@ -61,6 +63,12 @@ public final class MockRawHIDTransport: RawHIDTransporting {
 
     public func start() {
         startCount += 1
+        if let startFailureStatus {
+            isMonitoring = false
+            isDeviceOpen = false
+            onStatusChange?(startFailureStatus)
+            return
+        }
         isMonitoring = true
         onStatusChange?("Raw HID 監視を開始しました")
     }

@@ -246,4 +246,32 @@ final class RawHIDServiceTests: XCTestCase {
         XCTAssertTrue(transport.requests.contains { $0[0] == 0x02 }, "matrix polling should still work when keymap fetch failed")
         service.setMonitoringEnabled(false)
     }
+
+    func testTransportStartFailureIsReportedAndCanRetry() {
+        let transport = MockRawHIDTransport()
+        let failure = "Raw HID を開けませんでした (0xE00002C5（他プロセスが排他使用中）)"
+        transport.startFailureStatus = failure
+        let service = VialRawHIDService(transport: transport, rows: 8, cols: 7)
+        var statuses: [String] = []
+        var connectionStates: [Bool] = []
+        service.onStatusChange = { statuses.append($0) }
+        service.onConnectionChange = { connected, _ in connectionStates.append(connected) }
+
+        service.setMonitoringEnabled(true)
+        XCTAssertFalse(service.isMonitoring)
+        XCTAssertFalse(transport.isMonitoring)
+        XCTAssertEqual(service.statusText, failure)
+        XCTAssertTrue(statuses.contains(failure))
+        XCTAssertEqual(connectionStates.last, false)
+        XCTAssertEqual(transport.startCount, 1)
+
+        // The failed start can be retried once the device becomes available.
+        transport.startFailureStatus = nil
+        service.setMonitoringEnabled(true)
+        XCTAssertTrue(service.isMonitoring)
+        XCTAssertTrue(transport.isMonitoring)
+        XCTAssertEqual(service.statusText, "Raw HID 待機中")
+        XCTAssertEqual(transport.startCount, 2)
+        service.setMonitoringEnabled(false)
+    }
 }

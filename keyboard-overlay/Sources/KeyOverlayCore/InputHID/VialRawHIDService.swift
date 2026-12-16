@@ -46,8 +46,19 @@ public final class VialRawHIDService {
             guard !isMonitoring else { return }
             isMonitoring = true
             installTransportCallbacks()
+            let statusBefore = statusText
             transport.start()
-            updateStatus("Raw HID 待機中")
+            if transport.isMonitoring {
+                updateStatus("Raw HID 待機中")
+            } else {
+                // Keep the transport's detailed IOReturn failure message and let
+                // the overlay fall back to F13–F19 / manual layers.
+                isMonitoring = false
+                if statusText == statusBefore {
+                    updateStatus("Raw HID を開始できませんでした（F13〜F19 または手動レイヤーを使用）")
+                }
+                onConnectionChange?(false, nil)
+            }
         } else {
             // Immediately release OS handles and stop all activity.
             isMonitoring = false

@@ -29,6 +29,9 @@ public struct MenuBarView: View {
         if let device = model.activeDeviceName {
             Text("デバイス: \(device)")
         }
+        Button("入力監視を再開始（許可後・反応なし時）") {
+            model.restartInputMonitoring()
+        }
 
         Divider()
 

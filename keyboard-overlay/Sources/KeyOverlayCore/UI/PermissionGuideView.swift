@@ -23,6 +23,8 @@ public struct PermissionGuideView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text("キー入力の内容をログとして保存したり、外部へ送信したりすることはありません。設定ファイル（Karabiner / Vial）は読み取り専用で参照します。")
                 .fixedSize(horizontal: false, vertical: true)
+            Text("許可済みと表示されても、許可した後にアプリを起動したままの場合は反映されないことがあります。その場合は一度終了して再起動するか、下の「入力監視を再開始」を押してください。")
+                .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 6) {
                 Text("許可の手順").font(.headline)
                 Text("1. 下の「システム設定を開く」を押す")
@@ -34,9 +36,17 @@ public struct PermissionGuideView: View {
             Text("現在の状態: \(statusText)")
                 .font(.callout.weight(.medium))
                 .foregroundStyle(.secondary)
+            Text("HID 診断: \(model.hidMonitorStatusText)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("許可をリクエスト") {
                     model.requestInputMonitoringPermission()
+                }
+                Button("入力監視を再開始") {
+                    model.restartInputMonitoring()
                 }
                 Button("システム設定を開く") {
                     SystemSettingsLauncher.openInputMonitoringSettings()

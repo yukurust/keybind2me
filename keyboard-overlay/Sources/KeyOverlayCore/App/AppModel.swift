@@ -206,7 +206,8 @@ public final class AppModel: ObservableObject {
             self?.handleDeviceConnected(device)
         }
         keyboardMonitor.onStatusChange = { [weak self] text in
-            self?.hidMonitorStatusText = text
+            guard let self, self.hidMonitorStatusText != text else { return }
+            self.hidMonitorStatusText = text
         }
 
         // Raw HID/Vial callbacks
@@ -362,12 +363,28 @@ public final class AppModel: ObservableObject {
         refreshPermissions()
         if granted && !isPreviewMode {
             // Reopen IOHIDManagers so they pick up the newly granted access.
-            keyboardMonitor.stop()
-            keyboardMonitor.start()
-            if cornixHIDMonitoringEnabled {
-                rawHIDService.setMonitoringEnabled(false)
-                rawHIDService.setMonitoringEnabled(true)
-            }
+            restartInputMonitoring()
+        } else {
+            refreshPresentation()
+        }
+    }
+
+    /// Re-checks Input Monitoring and restarts both dedicated IOHIDManagers.
+    /// Useful after granting permission, after a seized keyboard is released,
+    /// or when diagnosing why no HID events arrive.
+    public func restartInputMonitoring() {
+        refreshPermissions()
+        guard !isPreviewMode else {
+            refreshPresentation()
+            return
+        }
+        keyboardMonitor.stop()
+        keyboardMonitor.start()
+        if cornixHIDMonitoringEnabled {
+            rawHIDService.setMonitoringEnabled(false)
+            rawHIDService.setMonitoringEnabled(true)
+        } else {
+            updateRawHIDPolling()
         }
         refreshPresentation()
     }
@@ -636,6 +653,7 @@ public final class AppModel: ObservableObject {
     // MARK: - Presentation resolution pipeline
 
     private func refreshPresentation() {
+        syncKeyboardMonitorStatus()
         let preset = currentPreset
         let physicalModifiers = currentPhysicalModifiers()
         let shiftHeld = !physicalModifiers.isDisjoint(with: JISKeyTable.shiftModifierKeyCodes)
@@ -776,6 +794,13 @@ public final class AppModel: ObservableObject {
             panelController?.overlayVisibilityChanged(visible)
         }
         updateRawHIDPolling()
+    }
+
+    private func syncKeyboardMonitorStatus() {
+        let text = keyboardMonitor.diagnosticsText
+        if hidMonitorStatusText != text {
+            hidMonitorStatusText = text
+        }
     }
 
     // MARK: - Layer controls (manual)

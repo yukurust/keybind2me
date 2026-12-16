@@ -8,6 +8,7 @@ let package = Package(
     ],
     products: [
         .executable(name: "KeyOverlay", targets: ["KeyOverlay"]),
+        .executable(name: "KeyOverlayHIDDiagnose", targets: ["KeyOverlayHIDDiagnose"]),
         .library(name: "KeyOverlayCore", targets: ["KeyOverlayCore"])
     ],
     targets: [
@@ -28,6 +29,11 @@ let package = Package(
             name: "KeyOverlay",
             dependencies: ["KeyOverlayCore"],
             path: "Sources/KeyOverlay"
+        ),
+        .executableTarget(
+            name: "KeyOverlayHIDDiagnose",
+            dependencies: ["KeyOverlayCore"],
+            path: "Sources/KeyOverlayHIDDiagnose"
         ),
         .testTarget(
             name: "KeyOverlayTests",

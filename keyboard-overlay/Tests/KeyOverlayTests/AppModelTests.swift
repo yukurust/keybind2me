@@ -243,6 +243,31 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(defaults.string(forKey: SettingsKey.vialKeymapPath))
     }
 
+    func testRestartInputMonitoringReopensKeyboardAndRawHIDManagers() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        let model = makeModel(
+            defaults: defaults,
+            monitor: monitor,
+            scheduler: ManualFadeScheduler(),
+            transport: transport
+        )
+        defer { model.stop() }
+        model.layoutSelection = .cornixLP42
+        model.start()
+        XCTAssertEqual(monitor.startCount, 1)
+        XCTAssertEqual(transport.startCount, 1)
+
+        model.restartInputMonitoring()
+        XCTAssertEqual(monitor.stopCount, 1)
+        XCTAssertEqual(monitor.startCount, 2)
+        XCTAssertEqual(transport.stopCount, 1)
+        XCTAssertEqual(transport.startCount, 2)
+        XCTAssertTrue(model.hidMonitorStatusText.contains("入力監視"))
+    }
+
     private static let karabinerLayerFixture = """
     {
       "profiles": [

@@ -41,14 +41,15 @@ public final class IOKitRawHIDTransport: RawHIDTransporting {
         IOHIDManagerRegisterDeviceMatchingCallback(manager, keyoverlayRawDeviceMatched, context)
         IOHIDManagerRegisterDeviceRemovalCallback(manager, keyoverlayRawDeviceRemoved, context)
         IOHIDManagerRegisterInputReportCallback(manager, keyoverlayRawInputReport, context)
-        IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
         let result = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
         if result != kIOReturnSuccess {
-            IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+            IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
             IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
             self.manager = nil
             isMonitoring = false
-            onStatusChange?("Raw HID を開けませんでした (IOReturn \(result))")
+            let detail = KeyboardMonitorDiagnostics.describe(result)
+            onStatusChange?("Raw HID を開けませんでした (\(detail))。Karabiner/WebHID 使用中または BLE の 0xFF60 非対応の場合は F13〜F19 / 手動レイヤーを使用してください")
             return
         }
         isMonitoring = true
@@ -68,7 +69,7 @@ public final class IOKitRawHIDTransport: RawHIDTransporting {
         deviceInfo = nil
         isDeviceOpen = false
         if let manager {
-            IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+            IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
             IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
         }
         manager = nil

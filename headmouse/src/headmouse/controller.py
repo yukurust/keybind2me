@@ -37,6 +37,7 @@ from .config import Config
 from .cornix import CornixCell, CornixMonitor, format_unlock_combo
 from .cursor import Cursor, accessibility_trusted
 from .filters import OneEuroFilter
+from .input_guard import InputGuardMonitor, format_guard_status
 from .magnet import AXProvider, MagnetSnapper
 from .mapping import (
     Calibration,
@@ -66,6 +67,7 @@ class State(enum.StrEnum):
     RUNNING = "running"
     PAUSED = "paused"  # by the user (menu / hotkey)
     DARK_PAUSED = "dark_paused"  # automatic pause: ambient light below min_lux
+    INPUT_GUARDED = "input_guarded"  # automatic pause: external pointer input
     FACE_LOST = "face_lost"  # internal pause: no face for >= FACE_LOST_TIMEOUT
 
 
@@ -114,6 +116,7 @@ class Controller:
         magnet_async_poll: bool = True,
         cornix_monitor: CornixMonitor | None = None,
         ambient_light_monitor: AmbientLightMonitor | None = None,
+        input_guard_monitor: InputGuardMonitor | None = None,
     ):
         if use_saved_calibration:
             has_saved_calibration = True
@@ -151,6 +154,15 @@ class Controller:
         self._cornix_fine_active = False
         self._ambient = ambient_light_monitor
         self._dark_active = False
+        self._input_guard = input_guard_monitor
+        self._guard_active = False
+        if self._input_guard is not None:
+            setter = getattr(self._input_guard, "set_on_input", None)
+            if setter is not None:
+                try:
+                    setter(self.note_pointer_input)
+                except Exception:
+                    log.debug("could not attach input guard callback", exc_info=True)
 
         self._lost_since: float | None = None
         self._pending: str | None = None  # "fresh" | "rebase": what to do on the next pose
@@ -230,6 +242,33 @@ class Controller:
     @property
     def dark_paused(self) -> bool:
         return self.state == State.DARK_PAUSED
+
+    @property
+    def input_guarded(self) -> bool:
+        return self.state == State.INPUT_GUARDED
+
+    @property
+    def input_guard_warning(self) -> str | None:
+        monitor = self._input_guard
+        if monitor is None:
+            return None
+        try:
+            return monitor.warning
+        except Exception:
+            log.debug("could not read input guard warning", exc_info=True)
+            return None
+
+    @property
+    def input_guard_status(self) -> str:
+        """Human-readable input guard state for the menu bar / trigger status."""
+        monitor = self._input_guard
+        if monitor is None:
+            return "Guard: off"
+        return format_guard_status(
+            self.config.input_guard,
+            self.input_guard_warning,
+            active=self._guard_active,
+        )
 
     def _light_snapshot(self) -> LightSample:
         monitor = self._ambient
@@ -391,6 +430,19 @@ class Controller:
             desired = not self._fine_requested
         self.request_set_fine_mode(desired)
 
+    def note_pointer_input(self) -> None:
+        """Called from the input monitor thread when external pointer input arrives."""
+        monitor = self._input_guard
+        if monitor is not None:
+            try:
+                if monitor.warning:
+                    return
+            except Exception:
+                log.debug("could not read input guard warning", exc_info=True)
+        with self._lock:
+            if not self._stopped and self.config.input_guard.enabled:
+                self._halt = True
+
     def request_reload(self, config: Config, *, has_saved_calibration: bool = True) -> None:
         with self._lock:
             self._magnet_requested = config.magnet.enabled
@@ -416,6 +468,11 @@ class Controller:
                 self._ambient.close()
             except Exception:
                 log.debug("could not close ambient light monitor", exc_info=True)
+        if self._input_guard is not None:
+            try:
+                self._input_guard.close()
+            except Exception:
+                log.debug("could not close input guard monitor", exc_info=True)
 
     @property
     def cursor_enabled(self) -> bool:
@@ -426,7 +483,9 @@ class Controller:
         self._drain_commands(now)
         self._ensure_cornix_started()
         self._ensure_ambient_light_started()
+        self._ensure_input_guard_started()
         self._update_light_state()
+        self._update_input_guard(now)
         self._update_cornix_fine(pose)
         state = self.state
 
@@ -452,6 +511,14 @@ class Controller:
             return FrameResult(self.state, pose)
 
         if state in (State.PAUSED, State.DARK_PAUSED):
+            return FrameResult(state, pose)
+
+        if state == State.INPUT_GUARDED:
+            if pose is None:
+                if self._lost_since is None:
+                    self._lost_since = now
+            else:
+                self._lost_since = None
             return FrameResult(state, pose)
 
         if pose is None:
@@ -556,6 +623,65 @@ class Controller:
             except Exception:
                 log.debug("could not start ambient light monitor", exc_info=True)
 
+    def _ensure_input_guard_started(self) -> None:
+        monitor = self._input_guard
+        if (
+            not self._stopped
+            and monitor is not None
+            and self.config.input_guard.enabled
+            and not monitor.running
+        ):
+            try:
+                monitor.start()
+            except Exception:
+                log.warning("could not start input guard monitor", exc_info=True)
+
+    def start_input_guard(self) -> None:
+        """Install the input guard monitor (safe to call on the main thread before the run loop)."""
+        self._ensure_input_guard_started()
+
+    def _input_guard_timer_active(self, now: float) -> bool:
+        monitor = self._input_guard
+        settings = self.config.input_guard
+        if monitor is None or not settings.enabled:
+            return False
+        try:
+            if monitor.warning:
+                return False
+            last = monitor.last_input_at
+        except Exception:
+            log.debug("could not read input guard state", exc_info=True)
+            return False
+        if last is None:
+            return False
+        return (now - last) < settings.timeout_ms / 1000.0
+
+    def _update_input_guard(self, now: float) -> None:
+        active = self._input_guard_timer_active(now)
+        self._guard_active = active
+        state = self.state
+        if state in _SAMPLING_STATES:
+            return
+        if state == State.INPUT_GUARDED:
+            if active:
+                self._set_halt(True)
+                return
+            if self._awaiting_initial_neutral:
+                self._initial_stabilizer.reset()
+                self._set_halt(True)
+                self._set_state(State.RUNNING)
+                return
+            self._pending = "rebase"
+            self._set_halt(False)
+            if self._lost_since is not None and now - self._lost_since >= FACE_LOST_TIMEOUT:
+                self._set_state(State.FACE_LOST)
+            else:
+                self._set_state(State.RUNNING)
+            return
+        if active and state in (State.RUNNING, State.FACE_LOST):
+            self._set_halt(True)
+            self._set_state(State.INPUT_GUARDED)
+
     def _update_light_state(self) -> None:
         """Apply the ambient light hysteresis and enter/leave the dark pause."""
         settings = self.config.ambient_light
@@ -593,7 +719,7 @@ class Controller:
             # Manual pause always wins; dark state is evaluated again on resume.
             return
         if self._dark_active:
-            if self.state in (State.RUNNING, State.FACE_LOST):
+            if self.state in (State.RUNNING, State.FACE_LOST, State.INPUT_GUARDED):
                 self._set_halt(True)
                 self._set_state(State.DARK_PAUSED)
         elif self.state == State.DARK_PAUSED:
@@ -668,6 +794,7 @@ class Controller:
                 State.RUNNING: "Running",
                 State.PAUSED: "Paused",
                 State.DARK_PAUSED: "Paused: too dark",
+                State.INPUT_GUARDED: "Paused: other input",
                 State.FACE_LOST: "No face (waiting)",
                 State.CALIBRATING: "Calibrating",
                 State.SIMPLE_CALIBRATING: "Simple calibrating",
@@ -806,7 +933,12 @@ class Controller:
             commands, self._commands = self._commands, []
         for name, arg in commands:
             if name == "pause":
-                if self.state in (State.RUNNING, State.FACE_LOST, State.DARK_PAUSED):
+                if self.state in (
+                    State.RUNNING,
+                    State.FACE_LOST,
+                    State.DARK_PAUSED,
+                    State.INPUT_GUARDED,
+                ):
                     self._set_state(State.PAUSED)
             elif name == "resume":
                 if self.state in (State.PAUSED, State.FACE_LOST):
@@ -886,6 +1018,13 @@ class Controller:
                     except Exception:
                         log.debug(
                             "could not configure ambient light monitor", exc_info=True
+                        )
+                if self._input_guard is not None:
+                    try:
+                        self._input_guard.configure(self.config.input_guard)
+                    except Exception:
+                        log.debug(
+                            "could not configure input guard monitor", exc_info=True
                         )
                 self._update_status()
                 log.info("config reloaded")

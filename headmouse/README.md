@@ -7,6 +7,7 @@
 - キーを押している間だけカーソルをゆっくり動かす微調整モード（fine mode）があります。既定ホットキーは `⌃⌥⌘F` で、離すと通常の絶対位置の座標へすぐ戻ります。詳細は [微調整モード（fine mode）](#微調整モードfine-mode) です。
 - Cornix LP の右手スペース（`LT(2, Spc)`）を押している間も、Layer 2 と同時に fine mode になります。headmouse が Cornix の Vial Raw HID のスイッチマトリクスを直接監視するので、Cornix 側のキー割り当てを増やさずに済みます。詳細は [Cornix LP の右手スペースで fine mode](#cornix-lp-の右手スペースで-fine-mode) です。
 - 部屋の明るさが足りないときは、照度センサー（ALS）で自動的に一時停止（dark pause）し、明るくなると自動で再開します。カメラは使わず、IORegistry の `CurrentLux` を読みます。詳細は [照度センサーによる自動停止（dark pause）](#照度センサーによる自動停止dark-pause) です。
+- トラックパッドやマウスなど別の入力ソースからポインティング入力（移動・クリック・ドラッグ・スクロール・ピンチなどのジェスチャ）があると、その瞬間から一定時間だけカーソル制御を一時停止する input guard があります。既定は 2000ms で、最後の入力から `timeout_ms` 経過すると再開し、頭の向きは再アンカーされるのでカーソルはジャンプしません（キーボード入力は対象外）。詳細は [他の入力による一時停止（input guard）](#他の入力による一時停止input-guard) です。
 - 他のプロジェクトからは独立していて、EyeTrax には依存しません。
 - v1 の対象はメインディスプレイ 1 枚です（[既知の制約](#既知の制約)）。
 
@@ -46,6 +47,7 @@ uv run headmouse --dry-run                    # カーソルを動かさず yaw/
 uv run headmouse --no-magnet                  # マグネット吸着をオフにして起動する
 uv run headmouse --no-cornix                  # Cornix LP の Raw HID 監視（右手スペース fine mode）をオフにして起動する
 uv run headmouse --no-ambient-light           # 照度センサーによる dark pause をオフにして起動する
+uv run headmouse --no-input-guard             # トラックパッド・マウス入力による一時停止（input guard）をオフにして起動する
 uv run headmouse trigger fine-on              # 起動中の headmouse で微調整モードをオンにする（fine-off / toggle-fine も可）
 uv run headmouse cornix-watch                 # カメラ・カーソル制御なしで Cornix のキーマトリクスだけを監視する
 uv run headmouse cornix-learn                 # 次に押した Cornix のキーを cornix.fine_keys に保存する
@@ -70,6 +72,7 @@ uv run headmouse --help
 | `--dry-run` | | カーソルを動かさずログだけ出す |
 | `--no-cornix` | `cornix.enabled` | Cornix LP の Raw HID 監視（右手スペース fine mode）をオフにして起動する |
 | `--no-ambient-light` | `ambient_light.enabled` | 照度センサーによる dark pause をオフにして起動する（メニューは `Light: off`） |
+| `--no-input-guard` | `input_guard.enabled` | トラックパッド・マウス入力による一時停止をオフにして起動する（メニューは `Guard: off`） |
 | `--no-menubar` | | メニューバーを出さずに動かす |
 | `--log-interval S` | | `--dry-run` / `-v` のログ間隔（既定 0.2 秒） |
 | `-v` | | 動作中も yaw/pitch のログを出す |
@@ -380,6 +383,75 @@ uv run headmouse light-watch
 
 試したあとは `ambient_light` の値を既定（30 / 45 / 2000）に戻してください。
 
+## 他の入力による一時停止（input guard）
+
+トラックパッドやマウスなど、headmouse 以外の入力ソースからポインティング入力があると、その瞬間からカーソル制御を一時停止します。headmouse を止めずに手元のトラックパッドやマウスへ持ち替えても、頭の向きでカーソルが引き戻されないようにするための機能です。最後の入力から `input_guard.timeout_ms`（既定 **2000ms**）経過すると自動で再開します。無効化中にさらに入力があるとタイマーはリセットされ、最後の入力から数え直します。
+
+### 対象になる入力・ならない入力
+
+- 対象: マウス / トラックパッドの実移動（`mouseMoved` で `deltaX` / `deltaY` が 0 でないもの）、左・右・その他のクリック（down / up）、ドラッグ、スクロールホイール、ピンチ（magnify）・回転（rotate）・スワイプ・スマートマグニファイなどのトラックパッド系ジェスチャ。
+- 対象外: **キーボード入力は監視しません**。Cornix LP の右手スペース長押し（fine mode）や `⌃⌥⌘H` などの headmouse ホットキーと干渉させないためです。
+- headmouse 自身のカーソル移動は `CGWarpMouseCursorPosition` だけで行い、これはポインタイベントを出しません（macOS 27 で 30 回のワープに対してグローバルモニタのイベントが 0 件であることを確認済み）。さらに `mouseMoved` / `mouseDragged` は `deltaX == 0` かつ `deltaY == 0` のイベントを無視するので、自前のワープがイベント化されても input guard は発動しません。
+- 監視は既存のグローバルホットキーと同じ macOS の NSEvent グローバルモニタで行います。キーボードのマスクは登録しません。
+
+### 停止と再開の規則
+
+- 入力が届くとその場でカーソルの書き込みを止め（halt）、次のフレームで状態が `input_guarded` になります。状態行は `Paused: other input`、メニューバーのアイコンは `HM ⏸` です。
+- 無効化中はカーソルを移動しません。fine mode とマグネットの新規吸着は解除・停止します（既存の手動ポーズや dark pause と同じです）。カメラと顔追跡は継続するので、顔を見失った場合の既存の処理（0.5 秒後に `No face (waiting)`、顔復帰時の再アンカー）もそのまま働きます。
+- 解除時は手動ポーズ解除や dark pause 復帰と同じく、その時点のカーソル位置を現在の頭の向きに対応づけ直してから（再アンカー / rebase）続けます。無効化中に頭の向きが変わっていてもカーソルはジャンプしません。その後の頭の動きに応じて、徐々に通常の絶対マッピングへ戻ります。
+- 無効化中にさらに他入力があれば `timeout_ms` のタイマーをリセットします。ちょうど `timeout_ms` 経過したフレームで解除されます。
+- 手動ポーズ（`⌃⌥⌘H`）との関係:
+  - 手動ポーズ中に他入力があっても手動ポーズは解除されません（状態は `paused` のまま）。
+  - input guard 中に手動ポーズを押すと手動ポーズ（`paused`）に切り替わります。手動ポーズを解除した時点で input guard のタイマーがまだ残っていれば、その期限まで `input_guarded` で待ってから再開します（ジャンプしません）。
+- dark pause との関係:
+  - input guard 中に暗くなった場合は dark pause が優先され、状態は `dark_paused` になります。照度が回復しても input guard のタイマーが残っていれば `input_guarded` に移り、期限が過ぎてから再開します。
+  - dark pause 中に他入力があっても dark pause は解除されません。照度が回復した時点で input guard のタイマーが残っていれば、その期限まで待ってから再開します。
+- 顔なしとの関係: 無効化中に顔を見失ったまま `timeout_ms` が過ぎた場合は、`No face (waiting)` を優先します。顔が戻ったときは保持していたカーソル位置から再アンカーして続けます。
+- キャリブレーション（Simple calibration / Recenter / Full calibration）中は input guard で中断せず、計測を邪魔しません。計測完了後にタイマーが残っていればそこで適用されます。
+- 終了（`Quit` / Ctrl-C）時はモニタを外します。
+
+### メニュー表示と `trigger status`
+
+メニューバーに input guard の状態行 `Guard: …` が出ます。
+
+| 表示 | 意味 |
+| --- | --- |
+| `Guard: on (2s)` | 有効。通常時（タイマー待機中） |
+| `Guard: active (2s)` | 他入力を検出して一時停止中（`Paused: other input`） |
+| `Guard: off` | `input_guard.enabled` が false、または `--no-input-guard` 起動 |
+| `⚠️ Guard: unavailable (…)` | モニタをインストールできなかった。input guard だけ無効で他機能は動作 |
+
+`uv run headmouse trigger status` の出力にも `Guard: …` が含まれ、状態が input guard 中は先頭が `input_guarded` になります。
+
+### 設定
+
+```json
+"input_guard": {
+  "enabled": true,
+  "timeout_ms": 2000
+}
+```
+
+- `enabled`: input guard を使うか（既定 true）。`false` または起動時の `--no-input-guard` で無効になります。
+- `timeout_ms`: 最後のポインティング入力からカーソル制御を再開するまでの時間（ms、0 より大きい値、既定 2000）。小数も指定できます。
+
+`Reload config` で `enabled` / `timeout_ms` を反映できます（一時停止中に `enabled: false` にすると即座に解除されます）。既存の `~/.config/headmouse/config.json` に `input_guard` がない場合も、既定値（有効、2000ms）で動きます。起動時から無効にするには `--no-input-guard` を使い、稼働中は設定を `enabled: false` にして `Reload config` します。CLI には `--no-input-guard` だけがあり、timeout の一時上書きオプションはありません。
+
+### 注意（権限・キーボード）
+
+- キーボード入力は対象外です。タイピングや Cornix のキー操作だけでは input guard は発動しません。
+- NSEvent のグローバルモニタをインストールできない場合（権限不足、AppKit が利用できない等）は、クラッシュせず警告をログとメニューの `⚠️ Guard: unavailable (…)` に一度だけ出し、**input guard だけ**を無効にします。カーソル移動、ホットキー、マグネット吸着、Cornix、照度ガードはそのまま動きます。必要に応じてシステム設定 > プライバシーとセキュリティ > 入力監視 / アクセシビリティを確認し、許可を変えたあとはターミナルアプリを再起動してから headmouse を起動し直してください。
+- トラックパッドのスクロール慣性が続いている間はスクロールイベントが届き続けるため、その間は一時停止が延長されます。
+
+### 試し方
+
+1. 通常どおり `uv run headmouse` を起動し、メニューに `Guard: on (2s)` が出ることを確認します。
+2. 頭を動かしてカーソルが追従している状態で、トラックパッドを指で少し動かすか、マウスを少し動かします。その瞬間にメニューの状態行が `Paused: other input`、アイコンが `HM ⏸`、Guard 行が `Guard: active (2s)` になることを確認します。カーソルは頭の向きでは動かなくなります。
+3. トラックパッドから手を離して 2 秒待つと、メニューが `Running` に戻り、カーソルがジャンプせず現在位置から頭の動きに追従し始めることを確認します。無効化中に何度かトラックパッドを触ると、最後に触った時点から 2 秒に延長されることも確認できます。
+4. 頭だけを動かしている間（自前のカーソルワープ中）に `Paused: other input` が一度も出ないことを確認します。
+5. `config.json` の `input_guard.timeout_ms` を `1000` に変えて `Reload config` すると、1 秒で再開するようになります。`--no-input-guard` で起動すると `Guard: off` になり、トラックパッドを操作しても一時停止しません。
+6. 手動ポーズ中・dark pause 中・顔を隠している間・Recenter 中にトラックパッドを操作しても、それぞれの状態が優先され、意図せず解除・中断されないことを確認します。fine mode 中にトラックパッドを触ると fine mode が解除され、マグネット吸着も解除されます。
+
 ## 設定ファイル
 
 `~/.config/headmouse/config.json`（初回起動時に既定値で作成されます）。メニューの Open config でテキストエディタで開き、Reload config で反映します。
@@ -417,6 +489,10 @@ uv run headmouse light-watch
   "fine_mode": {
     "enabled": true,
     "gain": 0.4
+  },
+  "input_guard": {
+    "enabled": true,
+    "timeout_ms": 2000
   },
   "hotkeys": {
     "pause": "⌃⌥⌘H",
@@ -464,10 +540,12 @@ uv run headmouse light-watch
 | `ambient_light.poll_ms` | 2000 | 照度センサーをポーリングする間隔（ms、0 より大きい値） |
 | `fine_mode.enabled` | true | fine mode を使うか |
 | `fine_mode.gain` | 0.4 | fine mode 中の移動量の倍率（0 より大きい値）。小さいほど遅く細かい |
+| `input_guard.enabled` | true | トラックパッド・マウス入力による一時停止（input guard）を使うか |
+| `input_guard.timeout_ms` | 2000 | 最後のポインティング入力から再開するまで待つ時間（ms、0 より大きい値） |
 | `calibration.*` | 下記 | 中立と 4 端の角度（rad）。Simple calibration、Recenter、5 点キャリブレーションで保存されます |
 | `voice_prompts` | true | キャリブレーションおよび `--auto-recenter` の音声案内 |
 
-すでに `~/.config/headmouse/config.json` がある場合、そこに書かれた `magnet.radius_px` / `release_factor` / `max_speed_px_per_s` の古い値（16 / 1.25 / 60 など）が優先されます。新しい既定値を試すには、その項目を削除するか `10` / `1.15` / `40` に書き換えて（`magnet.strength` は未指定なら `0.5`）、`Reload config` または再起動してください。`ambient_light`、`fine_mode`、`hotkeys.fine_mode`、`cornix` がない場合も、未指定のキーは既定値（`ambient_light`: `enabled: true`、`min_lux: 30`、`resume_lux: 45`、`poll_ms: 2000`、`fine_mode`: `enabled: true`、`gain: 0.4`、`hotkeys.fine_mode`: `"⌃⌥⌘F"`、`cornix`: `enabled: true`、`poll_ms: 25`、`hold_ms: 40`、`fine_keys: [{"row": 7, "col": 5}]`）で動きます。
+すでに `~/.config/headmouse/config.json` がある場合、そこに書かれた `magnet.radius_px` / `release_factor` / `max_speed_px_per_s` の古い値（16 / 1.25 / 60 など）が優先されます。新しい既定値を試すには、その項目を削除するか `10` / `1.15` / `40` に書き換えて（`magnet.strength` は未指定なら `0.5`）、`Reload config` または再起動してください。`ambient_light`、`fine_mode`、`input_guard`、`hotkeys.fine_mode`、`cornix` がない場合も、未指定のキーは既定値（`ambient_light`: `enabled: true`、`min_lux: 30`、`resume_lux: 45`、`poll_ms: 2000`、`fine_mode`: `enabled: true`、`gain: 0.4`、`input_guard`: `enabled: true`、`timeout_ms: 2000`、`hotkeys.fine_mode`: `"⌃⌥⌘F"`、`cornix`: `enabled: true`、`poll_ms: 25`、`hold_ms: 40`、`fine_keys: [{"row": 7, "col": 5}]`）で動きます。
 
 初回起動時に作成される `config.json` には `calibration` キーを含めません。Simple calibration、Recenter、5 点キャリブレーションのいずれかを一度保存すると `calibration` が書き込まれ、次回以降の起動で自動読み込みされます。`calibration` の `yaw_min` は左端、`yaw_max` は右端、`pitch_min` は下端、`pitch_max` は上端を向いたときの角度です。既定の角度半幅は yaw ±0.35 rad（約 ±20°）、pitch ±0.21 rad（約 ±12°）です。中立から各端まで 0.03 rad（約 1.7°）以上離れていない値は無効として扱います。
 
@@ -489,18 +567,19 @@ One Euro フィルタは画面に対する割合（0 から 1。1 が画面の�
 
 | 項目 | 既定ホットキー | 動作 |
 | --- | --- | --- |
-| 状態表示 | | `Running` / `Paused` / `Paused: too dark (12 lux)` / `No face (waiting)` / `Waiting for stable face…` / `Simple calibrating: …` / `Recentering: …` / `Calibrating n/5` / カメラの問題。fine mode 中は別の状態行が `Fine: on` になる |
+| 状態表示 | | `Running` / `Paused` / `Paused: too dark (12 lux)` / `Paused: other input` / `No face (waiting)` / `Waiting for stable face…` / `Simple calibrating: …` / `Recentering: …` / `Calibrating n/5` / カメラの問題。fine mode 中は別の状態行が `Fine: on` になる |
 | キャリブレーション状態 | | `Calibration: saved` / `Calibration: default` / `Calibration: last simple HH:MM:SS` / `Calibration: last recenter HH:MM:SS` |
 | マグネット状態 | | `Magnet: on (N nearby)` / `Magnet: on, snapped (N nearby)` / `Magnet: off` / `⚠️ Magnet: on (no Accessibility permission)` |
 | Cornix 状態 | | `Cornix: on` / `Cornix: on (fine key pressed)` / `Cornix: off` / `⚠️ Cornix: on (not connected)` など |
 | fine mode 状態 | | `Fine: on`（ホットキーまたは Cornix のキーを押している間） / `Fine: off` |
 | 照度状態 | | `Light: 103 lux` / `Light: 12 lux (too dark)` / `Light: 35 lux (resumes at 45)` / `Light: starting…` / `⚠️ Light: unavailable (sensor not found)` / `Light: off` |
+| input guard 状態 | | `Guard: on (2s)` / `Guard: active (2s)` / `Guard: off` / `⚠️ Guard: unavailable (…)` |
 | `Pause` / `Resume` | `⌃⌥⌘H` | 一時停止と再開 |
 | `Magnet snap` | `⌃⌥⌘M` | マグネット吸着のオン / オフ。状態行に on / off、吸着中、近くの候補数、許可の警告を出す |
 | `Simple calibration (center only)` | `⌃⌥⌘C` | 画面中央を見た状態で約 1.2 秒サンプリングし、中立と角度範囲（既定 ±0.35 / ±0.21 rad）を更新・保存 |
 | `Recenter — look at center` | `⌃⌥⌘R` | 画面中央を見た状態で約 1 秒サンプリングし、角度幅を保ったまま中立だけを更新・保存 |
 | `Full calibration` | | 5 点キャリブレーション（完了まで停止し、中立と 4 端の範囲を保存） |
-| `Reload config` | | 設定ファイル、ホットキー、マグネット吸着、Cornix 監視、照度センサー（dark pause）、fine mode の再読み込み（`camera_index` を除く） |
+| `Reload config` | | 設定ファイル、ホットキー、マグネット吸着、Cornix 監視、照度センサー（dark pause）、fine mode、input guard の再読み込み（`camera_index` を除く） |
 | `Open config` | | 設定ファイルをテキストエディタで開く |
 | `Quit` | | 終了 |
 
@@ -546,13 +625,14 @@ uv run headmouse trigger toggle-pause       # ポーズ／再開を切り替え�
 uv run headmouse trigger toggle-magnet      # マグネット吸着のオン／オフ（magnet-on / magnet-off も可）
 uv run headmouse trigger fine-on            # fine mode をオンにする（押し続けている状態に相当）
 uv run headmouse trigger fine-off           # fine mode をオフにして通常の絶対位置へ戻す（toggle-fine も可）
-uv run headmouse trigger status             # 現在の状態（キャリブレーション、Magnet、fine mode、照度、dark pause を含む）を表示
+uv run headmouse trigger status             # 現在の状態（キャリブレーション、Magnet、fine mode、照度、input guard、dark pause を含む）を表示
 ```
 
 ### ポーズと再開、顔が見えないとき
 
 - ポーズ中はカーソルを一切動かしません。ポーズ要求を受けた時点でカーソルへの書き込みを止めるので、次のフレームを待たずに止まります。ポーズ中は顔検出も止めます。
 - 照度が `ambient_light.min_lux` 未満になると、同じように dark pause に入ってカーソルを動かさず、fine mode とマグネット吸着を解除します。`resume_lux` 以上で再開し、手動ポーズ解除と同じ方法で現在のカーソル位置から続けます。手動ポーズ中は照度に関係なくポーズのままで、解除時に暗ければ dark pause が適用されます（[照度センサーによる自動停止（dark pause）](#照度センサーによる自動停止dark-pause)）。
+- トラックパッドやマウスからポインティング入力があると、input guard に入ってカーソルを動かさず、fine mode とマグネット吸着を解除します。最後の入力から `input_guard.timeout_ms` 経過すると再開し、手動ポーズ解除と同じ方法で現在のカーソル位置から続けます。キーボード入力は対象外です（[他の入力による一時停止（input guard）](#他の入力による一時停止input-guard)）。
 - 再開するときは、その時点のカーソルの位置から続けます。ジャンプしないよう、そのときの頭の向きを現在のカーソル位置に対応づけ、その差分を保ちます。差分は頭を動かすほど小さくなるので、何度か画面を端まで見渡せば、元の絶対位置のマッピングに戻ります。
 - 顔が検出できないフレームではカーソルを動かさず、最後の位置で保持します。0.5 秒以上続くと内部的に一時停止の状態になり、顔が戻ると再開時と同じ方法で続きから動かします（顔復帰時に勝手にリセンターはしません）。
 - 保存済みキャリブレーションがない初回起動時は最初の安定姿勢が取れるまで、またリセンター中や 5 点キャリブレーション中は完了するまでカーソルは動きません。完了後はそのときのニュートラルを基準にカーソルが動きます。
@@ -564,7 +644,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 | 権限 | 設定の場所 | 必要な理由 |
 | --- | --- | --- |
 | カメラ | システム設定 > プライバシーとセキュリティ > カメラ | 頭の向きの推定 |
-| アクセシビリティ | システム設定 > プライバシーとセキュリティ > アクセシビリティ | カーソル移動、グローバルホットキー、マグネット吸着（環境によっては入力監視の許可も必要） |
+| アクセシビリティ | システム設定 > プライバシーとセキュリティ > アクセシビリティ | カーソル移動、グローバルホットキー、マグネット吸着、input guard のグローバルモニタ（環境によっては入力監視の許可も必要） |
 | 入力監視（Input Monitoring） | システム設定 > プライバシーとセキュリティ > 入力監視 | Cornix LP の Raw HID 監視（BLE 接続している場合のみ。不要なら `cornix.enabled` を false にする） |
 
 照度センサー（ALS）の読み取りにはカメラや追加の許可は不要です。カメラは照度の取得に使いません。
@@ -584,6 +664,8 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 | `cornix-watch` に `Cornix is locked (...)` と出て行列が表示されない | Vial ロック中の正常な表示です。Cornix の表示されたコンボ（既定は A + S）を同時に押し続けると解除され、`Cornix unlocked. Watching switch matrix.` のあと行列が表示されます |
 | メニューが `Paused: too dark (12 lux)` になり、カーソルが動かない | 部屋が暗くて dark pause 中です。`uv run headmouse light-watch` で現在値を確認できます。明るくするか、`ambient_light.min_lux` / `resume_lux` を下げて `Reload config` します。一時的に切るには `--no-ambient-light` で起動するか `ambient_light.enabled` を false にします |
 | メニューが `⚠️ Light: unavailable (sensor not found)` になる | この Mac に `AppleSPUVD6286` の照度センサーが見つからないか、読み取りに失敗しています。照度ガードだけが無効になり、カーソル制御は通常どおり動きます。`uv run headmouse light-watch` で状態を確認できます |
+| メニューが `Paused: other input` になり、頭を動かしてもカーソルが動かない | トラックパッドやマウスの入力（移動・クリック・ドラッグ・スクロール・ジェスチャ）を検出して input guard が働いています。最後の入力から `input_guard.timeout_ms`（既定 2000ms）で自動的に再開します。止めたくなければ `input_guard.timeout_ms` を短くするか `enabled: false`、または `--no-input-guard` で起動します。頭を動かしているだけ（自前のワープ）では発動しません |
+| メニューが `⚠️ Guard: unavailable (…)` になる | input guard のグローバルモニタをインストールできなかったか、途中で外れました。input guard だけが無効になり、カーソル制御やホットキーなどは通常どおり動きます。システム設定 > プライバシーとセキュリティ > 入力監視 / アクセシビリティの許可を確認し、`Reload config` または再起動します |
 | 座り直したら中央の位置がずれた | 画面中央を見た状態で、範囲ごと合わせ直すなら `⌃⌥⌘C`（Simple calibration）、5 点の範囲を保ったまま中立だけ直すなら `⌃⌥⌘R`（Recenter）を押し、約 1 秒そのまま保ちます |
 | 顔が検出されず `No face (waiting)` のまま | 明るさ、カメラの向き、顔がフレームに入っているかを確認します |
 | 動きの向きが逆に感じる | 角度の定義とキャリブレーションの順番を確認します。実機で yaw の符号が想定と違う場合は報告してください |
@@ -593,6 +675,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 ## 安全策
 
 - カーソルは `CGWarpMouseCursorPosition` でしか動かしません。クリック、ドラッグ、スクロールのイベントは作りません（ソースにその API が含まれないことをテストで確認しています）。マグネット吸着も同じで、見つけた要素に対して `AXPress` は実行しません。
+- input guard はポインティング入力の監視だけを行い、キーボード入力やマウスボタンの合成はしません。headmouse 自身のカーソルワープはポインタイベントを出さないため、自分の移動で input guard は発動しません。監視できない場合は警告を一度出して input guard だけを無効にします。
 - 移動先はメインディスプレイの内側にクランプします。
 - ポーズ、dark pause（照度不足による自動停止）、リセンター・キャリブレーション中、終了時はカーソルへの書き込みを止めます。ループが例外で落ちたときも停止します。
 - 例外などで落ちても、止まるのは `headmouse` のプロセスだけです。OS のカーソルはそのまま使えます。カメラも終了時に解放します。
@@ -604,7 +687,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 
 - マルチモニタ非対応です。メインディスプレイ（メニューバーのある画面）だけを対象にします。画面サイズは `CGDisplayBounds(CGMainDisplayID())` から取ります。`NSScreen.main` はフォーカスのあるウィンドウの画面を指して別のディスプレイになることがあるため、メインディスプレイの定義には使っていません（1 枚だけなら同じ値です）。
 - クリックはしません。クリックは別のキーボードなどで行ってください。
-- 物理マウスやトラックパッドとの競合は、自動では検出しません。併用するときはホットキーかメニューでポーズしてください。頭が静止している間は新しい位置を出さないので、そのあいだはマウスで動かせますが、頭を動かすと絶対位置に引き戻されます。
+- 物理マウスやトラックパッドのポインティング入力は input guard が自動検出し、最後の入力から `input_guard.timeout_ms` のあいだカーソル制御を一時停止します。ただしキーボード入力は対象外なので、キーボード操作中に頭を動かすとカーソルは動きます。併用時はホットキーかメニューで手動ポーズも使えます（[他の入力による一時停止（input guard）](#他の入力による一時停止input-guard)）。
 - `CGWarpMouseCursorPosition` はマウス移動のイベントを出さないため、アプリによってはカーソルが動いてもホバー表示が更新されないことがあります。
 - 座標は頭の向きだけで決めるため、カメラの位置や座る位置、姿勢が変わると中央がずれます。ずれたときは画面中央を見て `⌃⌥⌘R`（またはメニューの `Recenter`）でニュートラルを合わせ直してください。可動域そのものを測り直すときは `--calibrate` またはメニューの `Full calibration` を使います。
 - 暗い場所や逆光、顔の一部が隠れる状況では推定が不安定になります。
@@ -626,6 +709,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 9. fine mode（hold-to-slow）: 画面中央付近を見ている状態で `⌃⌥⌘F`（Cornix LP からは `LCAG(KC_F)` または単一キー `F20`。mbp5 では `F18` / `F19` を使わない）を押しっぱなしにし、メニューの状態行が `Fine: on` になること。押している間に頭を動かすと、通常の約 0.4 倍（`fine_mode.gain` 0.4）の移動量でゆっくり動くこと。頭を片側に振り続けると画面の端まで届き、途中で止まらないこと（キャリブレーション範囲を超えても fine の変位が飽和しないこと）。キーを離すと即座に通常の絶対位置の座標へ戻り、`Fine: off` になること。押している間はボタンに吸着しないこと。ポーズ中・キャリブレーション中・顔を隠しているあいだにキーを押しても状態が残らず、再開後にもう一度押すまで fine mode にならないこと。
 10. Cornix 右手スペースの fine mode: まず `uv run headmouse cornix-watch` を実行し、ロックされていれば `Cornix is locked (hold A + S to unlock)` に従って A + S を押し、解除後に Cornix LP の右手スペースを押して `down: row 7 col 5  (in cornix.fine_keys)` と `up:   row 7 col 5` が出ることを確認する（違うセルならその `row` / `col` を `cornix.fine_keys` に書く）。次に通常の headmouse を起動し、ロック中なら画面中央に「Cornix のロックを解除してください」「A と S を同時に押し続けてください」のフローティングパネルがふわっと出て、A + S を押し続けて解除するとフェードアウトして消え、メニューが `Cornix: on` になること。右手スペースを押している間だけメニューが `Fine: on` になって頭の動きが約 0.4 倍に縮み、Layer 2 と同時に fine mode になること。押下から fine mode までおおむね 40〜100ms（典型 70ms 前後）で反応すること。短く押して離したときは fine mode にならないこと。離すと即座に通常の絶対位置へ戻ること。`⌃⌥⌘F` と右手スペースを両方押した場合は両方離すまで fine mode が続くこと。ポーズ・キャリブレーション・顔を隠している間は解除され、顔を戻してキーを押し続けていても勝手に位置がずれないこと。Cornix LP の BLE を切ると `⚠️ Cornix: on (not connected)` になり、警告は一度だけで、頭のカーソル制御と `⌃⌥⌘F` はそのまま動くこと。
 11. 照度センサーと dark pause: `uv run headmouse light-watch` で現在の照度（例: `103 lux`）が表示されることを確認する。`config.json` の `ambient_light` を `min_lux: 1000` / `resume_lux: 1200` / `poll_ms: 500` に一時変更して `Reload config`（または再起動）し、メニューが `Light: 103 lux (too dark)` と `Paused: too dark (103 lux)` になってカーソルが動かなくなること、fine mode とマグネット吸着が解除されることを確認する。`min_lux` / `resume_lux` を現在値より下に戻して `Reload config` すると自動で再開し、再開時にカーソルがジャンプしないこと、顔を隠しているあいだは照度が回復しても動かず、顔を戻すと通常どおり復帰することを確認する。手動ポーズ中は照度が変わってもポーズのままで、解除時に暗ければ `Paused: too dark …` になること、dark pause 中に `⌃⌥⌘H` を押すと手動ポーズに切り替わることも確認する。`uv run headmouse --no-ambient-light` で起動すると `Light: off` で照度に関係なく動くこと、`uv run headmouse trigger status` に `Light:` と `dark pause:` が出ることも確認する。確認後は `ambient_light` を既定（30 / 45 / 2000）に戻す。
+12. 他の入力による一時停止（input guard）: 保存済みキャリブレーションで `uv run headmouse` を起動し、メニューに `Guard: on (2s)` が出ることを確認する。頭を動かしてカーソルが追従している間に、物理トラックパッドを指で動かす/クリックする/スクロールする、またはマウスを動かすと、その瞬間に状態が `Paused: other input`、アイコンが `HM ⏸`、Guard 行が `Guard: active (2s)` になり、カーソルが止まることを確認する。無効化中にさらにトラックパッドへ触れるとタイマーがリセットされ、最後の入力から約 2 秒で `Running` に戻り、カーソルがジャンプせず現在位置から頭の動きに追従し始めることを確認する。頭だけを動かしている間（自前のカーソルワープ中）は一度も `Paused: other input` が出ないこと、fine mode 中にトラックパッドへ触れると fine mode とマグネット吸着が解除されること、手動ポーズ中・dark pause 中・顔を隠している間・Recenter 中はそれぞれの状態が優先されることを確認する。`config.json` の `input_guard.timeout_ms` を `1000` に変えて `Reload config` すると 1 秒で再開すること、`uv run headmouse --no-input-guard` で `Guard: off` になりトラックパッド操作で停止しないこと、`uv run headmouse trigger status` に `Guard:` が出ることも確認する。キーボード入力だけでは発動しないことも確認する。
 
 気に入った値が見つかったら、設定ファイルに書くか、起動コマンドにオプションとして付けてください。
 
@@ -652,6 +736,7 @@ uv run ruff check .
 | `src/headmouse/magnet.py` | 近くの押せる要素へのマグネット吸着（Accessibility のヒットテスト、`strength` による部分スナップ） |
 | `src/headmouse/cornix.py` | Cornix LP の Vial Raw HID スイッチマトリクス監視（`hidapi`、バックグラウンドポーリング、再接続、Vial ロック検出とアンロック待ち） |
 | `src/headmouse/ambient_light.py` | 照度センサー（IORegistry の `AppleSPUVD6286` / `CurrentLux`）の読み取り、バックグラウンドポーリング、利用不可時のフォールバック |
+| `src/headmouse/input_guard.py` | NSEvent グローバルモニタによるトラックパッド・マウス入力の検出、自前ワープ除外、利用不可時のフォールバック |
 | `src/headmouse/ipc.py` | `headmouse trigger` 用のローカル Unix ドメインソケット制御 |
 | `src/headmouse/app.py`, `hotkey.py`, `announcer.py` | メニューバー、Cornix ロック解除のフローティングパネル、設定可能なグローバルホットキー、音声案内 |
 

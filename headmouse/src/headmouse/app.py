@@ -27,6 +27,7 @@ _TITLES = {
     State.RUNNING: "HM ●",
     State.PAUSED: "HM ⏸",
     State.DARK_PAUSED: "HM ⏸",
+    State.INPUT_GUARDED: "HM ⏸",
     State.FACE_LOST: "HM ◌",
 }
 
@@ -230,6 +231,7 @@ class HeadMouseApp(rumps.App):
         self._cornix_status_item = rumps.MenuItem(self._controller.cornix_status)
         self._fine_status_item = rumps.MenuItem(self._controller.fine_status)
         self._light_status_item = rumps.MenuItem(self._controller.light_status)
+        self._guard_status_item = rumps.MenuItem(self._controller.input_guard_status)
         self._hotkey_warn_item = rumps.MenuItem("")
         self._pause_item = rumps.MenuItem(
             _with_hotkey("Pause", hk.pause), callback=self._on_pause
@@ -252,6 +254,7 @@ class HeadMouseApp(rumps.App):
             self._cornix_status_item,
             self._fine_status_item,
             self._light_status_item,
+            self._guard_status_item,
             self._hotkey_warn_item,
             None,
             self._pause_item,
@@ -308,6 +311,8 @@ class HeadMouseApp(rumps.App):
             )
         except Exception:
             log.debug("could not set accessory activation policy", exc_info=True)
+        # Install the global pointer monitor on the main thread before the event loop runs.
+        self._controller.start_input_guard()
         signal.signal(signal.SIGTERM, lambda *_: self._quit())
         self._timer.start()
         super().run(**options)
@@ -352,6 +357,7 @@ class HeadMouseApp(rumps.App):
         self._cornix_status_item.title = self._controller.cornix_status
         self._fine_status_item.title = self._controller.fine_status
         self._light_status_item.title = self._controller.light_status
+        self._guard_status_item.title = self._controller.input_guard_status
         self._sync_hotkey_labels()
         if self._fatal:
             self._close_cornix_lock_prompt()

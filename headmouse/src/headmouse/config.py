@@ -42,6 +42,8 @@ from .hotkey import (
     HotkeyError,
     parse_hotkey,
 )
+from .input_guard import DEFAULT_TIMEOUT_MS as DEFAULT_INPUT_GUARD_TIMEOUT_MS
+from .input_guard import InputGuardSettings
 from .magnet import (
     DEFAULT_MAGNET_MAX_SPEED_PX_PER_S,
     DEFAULT_MAGNET_POLL_MS,
@@ -60,6 +62,7 @@ from .mapping import (
 MagnetConfig = MagnetSettings
 CornixConfig = CornixSettings
 AmbientLightConfig = AmbientLightSettings
+InputGuardConfig = InputGuardSettings
 
 log = logging.getLogger(__name__)
 
@@ -138,6 +141,7 @@ class Config:
     cornix: CornixConfig = field(default_factory=CornixConfig)
     ambient_light: AmbientLightConfig = field(default_factory=AmbientLightConfig)
     fine_mode: FineModeConfig = field(default_factory=FineModeConfig)
+    input_guard: InputGuardConfig = field(default_factory=InputGuardConfig)
     hotkeys: HotkeyConfig = field(default_factory=HotkeyConfig)
     # Speak the calibration prompts ("left", "right", ...) with macOS `say`.
     voice_prompts: bool = True
@@ -181,6 +185,10 @@ class Config:
             "fine_mode": {
                 "enabled": self.fine_mode.enabled,
                 "gain": self.fine_mode.gain,
+            },
+            "input_guard": {
+                "enabled": self.input_guard.enabled,
+                "timeout_ms": self.input_guard.timeout_ms,
             },
             "hotkeys": self.hotkeys.to_dict(),
             "voice_prompts": self.voice_prompts,
@@ -331,6 +339,27 @@ def _fine_mode_from_dict(data: dict[str, Any]) -> FineModeConfig:
     return FineModeConfig(enabled=enabled, gain=gain)
 
 
+def _input_guard_from_dict(data: dict[str, Any]) -> InputGuardConfig:
+    raw = _section(data, "input_guard")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"'input_guard.enabled' must be true or false, got {enabled!r}")
+    timeout_raw = raw.get("timeout_ms", DEFAULT_INPUT_GUARD_TIMEOUT_MS)
+    if (
+        isinstance(timeout_raw, bool)
+        or not isinstance(timeout_raw, (int, float))
+        or not math.isfinite(timeout_raw)
+    ):
+        raise ConfigError(
+            f"'input_guard.timeout_ms' must be a number, got {timeout_raw!r}"
+        )
+    if timeout_raw <= 0:
+        raise ConfigError(
+            f"'input_guard.timeout_ms' must be > 0, got {timeout_raw!r}"
+        )
+    return InputGuardConfig(enabled=enabled, timeout_ms=float(timeout_raw))
+
+
 def _cornix_cell_from_dict(entry: Any, index: int) -> CornixCell:
     if not isinstance(entry, dict):
         raise ConfigError(f"'cornix.fine_keys[{index}]' must be an object, got {entry!r}")
@@ -424,6 +453,7 @@ def config_from_dict(data: Any) -> Config:
     cornix = _cornix_from_dict(data)
     ambient_light = _ambient_light_from_dict(data)
     fine_mode = _fine_mode_from_dict(data)
+    input_guard = _input_guard_from_dict(data)
 
     return Config(
         camera_index=camera,
@@ -438,6 +468,7 @@ def config_from_dict(data: Any) -> Config:
         cornix=cornix,
         ambient_light=ambient_light,
         fine_mode=fine_mode,
+        input_guard=input_guard,
         hotkeys=hotkeys,
         voice_prompts=voice,
     )
@@ -586,6 +617,7 @@ class Overrides:
     magnet_enabled: bool | None = None
     cornix_enabled: bool | None = None
     ambient_light_enabled: bool | None = None
+    input_guard_enabled: bool | None = None
 
     def apply(self, config: Config) -> Config:
         updates: dict[str, Any] = {}
@@ -603,6 +635,13 @@ class Overrides:
                 out,
                 ambient_light=replace(
                     out.ambient_light, enabled=self.ambient_light_enabled
+                ),
+            )
+        if self.input_guard_enabled is not None:
+            out = replace(
+                out,
+                input_guard=replace(
+                    out.input_guard, enabled=self.input_guard_enabled
                 ),
             )
         if self.min_cutoff is not None or self.beta is not None:

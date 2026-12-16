@@ -79,7 +79,8 @@ def dispatch_command(controller: Controller, raw_command: str) -> str:
         return (
             f"ok: {controller.state.value} | {controller.calibration_status} | "
             f"{controller.magnet_status} | {controller.fine_status} | "
-            f"{controller.light_status} | dark pause: {dark}"
+            f"{controller.light_status} | {controller.input_guard_status} | "
+            f"dark pause: {dark}"
         )
     return f"error: unknown command {raw_command.strip()!r}"
 

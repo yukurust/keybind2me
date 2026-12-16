@@ -37,6 +37,7 @@ from .cornix import (
     pressed_cells_in_matrix,
 )
 from .cursor import QuartzCursor, ScreenRect, VirtualCursor, primary_display_rect
+from .input_guard import InputGuardMonitor
 from .ipc import CONTROL_SOCKET_PATH, TRIGGER_ACTIONS, ControlError, ControlServer, send_trigger
 from .magnet import MacOSAXProvider, NoopAXProvider
 from .runner import TrackingLoop
@@ -90,6 +91,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-ambient-light",
         action="store_true",
         help="disable the ambient light sensor dark pause (light guard)",
+    )
+    p.add_argument(
+        "--no-input-guard",
+        action="store_true",
+        help="disable pausing headmouse cursor control after trackpad/mouse input",
     )
     p.add_argument(
         "--dry-run",
@@ -206,6 +212,7 @@ def overrides_from_args(args: argparse.Namespace) -> Overrides:
         magnet_enabled=False if args.no_magnet else None,
         cornix_enabled=False if args.no_cornix else None,
         ambient_light_enabled=False if args.no_ambient_light else None,
+        input_guard_enabled=False if args.no_input_guard else None,
     )
 
 
@@ -517,6 +524,7 @@ def main(argv: list[str] | None = None) -> int:
         ax_provider=ax_provider,
         cornix_monitor=CornixMonitor(config.cornix),
         ambient_light_monitor=AmbientLightMonitor(config.ambient_light),
+        input_guard_monitor=None if args.dry_run else InputGuardMonitor(config.input_guard),
     )
     log_interval = args.log_interval if (args.dry_run or args.verbose) else None
     loop = TrackingLoop(controller, config.camera_index, log_interval=log_interval)
@@ -531,6 +539,7 @@ def main(argv: list[str] | None = None) -> int:
     loop.on_event = app.on_loop_event
     print(_startup_message(args, config, has_saved))
     ipc_server.start()
+    controller.start_input_guard()
     loop.start()
     try:
         app.run()
@@ -559,15 +568,43 @@ def _run_console(loop: TrackingLoop, controller: Controller, args: argparse.Name
     ipc_server = None if args.dry_run else ControlServer(controller, args.socket)
     if ipc_server is not None:
         ipc_server.start()
+    if not args.dry_run:
+        controller.start_input_guard()
     loop.start()
     try:
         while not loop.stopped and loop.alive:
-            time.sleep(0.2)
+            if args.dry_run:
+                time.sleep(0.2)
+            else:
+                _pump_main_runloop(0.1)
     finally:
         if ipc_server is not None:
             ipc_server.stop()
         loop.stop()
     return 1 if loop.error else 0
+
+
+def _pump_main_runloop(seconds: float) -> None:
+    """Let main-thread NSEvent monitors (hotkeys/input guard) run in console mode."""
+    try:
+        import AppKit
+
+        app = AppKit.NSApplication.sharedApplication()
+        end = time.monotonic() + max(0.0, seconds)
+        while True:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                break
+            event = app.nextEventMatchingMask_untilDate_inMode_dequeue_(
+                AppKit.NSEventMaskAny,
+                AppKit.NSDate.dateWithTimeIntervalSinceNow_(min(remaining, 0.05)),
+                AppKit.NSDefaultRunLoopMode,
+                True,
+            )
+            if event is not None:
+                app.sendEvent_(event)
+    except Exception:
+        time.sleep(seconds)
 
 
 if __name__ == "__main__":

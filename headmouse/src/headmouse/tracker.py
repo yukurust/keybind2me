@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from .pose import Pose, matrix_to_pose
+from .resources import bundled_model_path
 
 log = logging.getLogger(__name__)
 
@@ -28,8 +29,16 @@ class ModelDownloadError(RuntimeError):
 
 
 def ensure_model(path: Path = MODEL_PATH, url: str = MODEL_URL) -> Path:
-    """Return the local model file, downloading it on first use."""
+    """Return the local model file, downloading it on first use.
+
+    A model bundled inside Headmouse.app (Contents/Resources/face_landmarker.task) is
+    preferred so a distributed app works offline on its first launch.
+    """
     path = Path(path)
+    bundled = bundled_model_path(min_bytes=_MIN_MODEL_BYTES)
+    if bundled is not None:
+        log.info("using bundled face model %s", bundled)
+        return bundled
     if path.is_file() and path.stat().st_size >= _MIN_MODEL_BYTES:
         return path
     path.parent.mkdir(parents=True, exist_ok=True)

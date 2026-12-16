@@ -6,6 +6,7 @@ import logging
 import os
 import socket
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 from .controller import Controller
@@ -27,6 +28,9 @@ TRIGGER_ACTIONS = (
     "fine-on",
     "fine-off",
     "toggle-fine",
+    "guard-on",
+    "guard-off",
+    "toggle-guard",
     "status",
 )
 
@@ -35,7 +39,12 @@ class ControlError(RuntimeError):
     """Could not reach a running headmouse process or it rejected the command."""
 
 
-def dispatch_command(controller: Controller, raw_command: str) -> str:
+def dispatch_command(
+    controller: Controller,
+    raw_command: str,
+    *,
+    on_activate: Callable[[], None] | None = None,
+) -> str:
     """Execute one control command on ``controller`` and return a single-line status string."""
     cmd = raw_command.strip().lower().replace("_", "-")
     if cmd == "simple-calibrate":
@@ -74,6 +83,20 @@ def dispatch_command(controller: Controller, raw_command: str) -> str:
     if cmd == "toggle-fine":
         controller.request_toggle_fine_mode()
         return "ok: toggled fine mode"
+    if cmd == "guard-on":
+        controller.request_set_input_guard(True)
+        return "ok: input guard enabled"
+    if cmd == "guard-off":
+        controller.request_set_input_guard(False)
+        return "ok: input guard disabled"
+    if cmd == "toggle-guard":
+        controller.request_toggle_input_guard()
+        return "ok: toggled input guard"
+    if cmd in ("activate", "show-window"):
+        if on_activate is not None:
+            on_activate()
+            return "ok: activated"
+        return "ok: no window"
     if cmd == "status":
         dark = "on" if controller.dark_paused else "off"
         return (
@@ -102,9 +125,16 @@ def _probe_live_socket(path: Path, timeout: float = 0.2) -> bool:
 class ControlServer:
     """Tiny single-user Unix domain socket server bound to ``path`` (mode 0600)."""
 
-    def __init__(self, controller: Controller, path: Path = CONTROL_SOCKET_PATH):
+    def __init__(
+        self,
+        controller: Controller,
+        path: Path = CONTROL_SOCKET_PATH,
+        *,
+        on_activate: Callable[[], None] | None = None,
+    ):
         self._controller = controller
         self.path = Path(path)
+        self._on_activate = on_activate
         self._sock: socket.socket | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -150,7 +180,13 @@ class ControlServer:
                     conn.settimeout(1.0)
                     data = conn.recv(256).decode("utf-8", errors="replace")
                     line = data.splitlines()[0] if data else ""
-                    reply = dispatch_command(self._controller, line)
+                    try:
+                        reply = dispatch_command(
+                            self._controller, line, on_activate=self._on_activate
+                        )
+                    except Exception as e:
+                        log.debug("control command %r failed", line, exc_info=True)
+                        reply = f"error: {e}"
                     conn.sendall((reply + "\n").encode("utf-8"))
             except OSError:
                 log.debug("control socket client disconnected early", exc_info=True)
@@ -191,3 +227,26 @@ def send_trigger(
     if data.startswith("error:"):
         raise ControlError(data)
     return data
+
+
+def activate_running_instance(
+    path: Path = CONTROL_SOCKET_PATH,
+    *,
+    timeout: float = 1.0,
+) -> bool:
+    """If another live headmouse owns ``path``, ask it to bring its window to the front.
+
+    Returns True when an existing instance answered with an ``ok:`` reply.
+    """
+    path = Path(path)
+    if not path.exists():
+        return False
+    try:
+        reply = send_trigger("activate", path, timeout=timeout)
+        return reply.startswith("ok:")
+    except ControlError:
+        try:
+            reply = send_trigger("status", path, timeout=timeout)
+        except ControlError:
+            return False
+        return reply.startswith("ok:")

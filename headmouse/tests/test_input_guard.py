@@ -709,7 +709,7 @@ def test_ipc_status_and_menu_show_input_guard(make, tmp_path):
     assert app._guard_status_item.title == "Guard: on (2s)"
     app._first_tick = False
     app._tick(None)
-    assert app.title == "HM ●"
+    assert app.state_key == "running"
     assert app._status_item.title == "Running"
     # Existing status rows remain intact.
     assert app._cal_status_item.title == "Calibration: saved"
@@ -719,7 +719,7 @@ def test_ipc_status_and_menu_show_input_guard(make, tmp_path):
     guard.trigger(sim.t)
     sim.frame(Pose(0.1, 0.0))
     app._tick(None)
-    assert app.title == "HM ⏸"
+    assert app.state_key == "input_guarded"
     assert app._status_item.title == "Paused: other input"
     assert app._guard_status_item.title == "Guard: active (2s)"
     status = dispatch_command(ctrl, "status")
@@ -756,3 +756,48 @@ def test_cli_no_input_guard_and_overrides(tmp_path, monkeypatch):
     assert created[-1].config.input_guard.enabled is True
     assert created[-1].config.input_guard.timeout_ms == 2000.0
     assert created[-1].input_guard_status == "Guard: on (2s)"
+
+
+def test_runtime_guard_toggle_and_ipc(make):
+    ctrl, cursor, sim, guard = _guard_setup(make)
+    sim.hold(0.0, 0.0, 0.3)
+    assert ctrl.input_guard_status == "Guard: on (2s)"
+
+    ctrl.request_set_input_guard(False)
+    sim.frame(Pose(0.0, 0.0))
+    assert ctrl.config.input_guard.enabled is False
+    assert guard.settings.enabled is False
+    assert guard.configured[-1].enabled is False
+    assert ctrl.input_guard_status == "Guard: off"
+    # While disabled, pointer input must not pause cursor control.
+    guard.trigger(sim.t)
+    sim.frame(Pose(0.0, 0.0))
+    assert ctrl.state == State.RUNNING
+    # The real monitor ignores input while disabled; clear the fake's timestamp.
+    guard.last_input_at = None
+
+    ctrl.request_set_input_guard(True)
+    sim.frame(Pose(0.0, 0.0))
+    assert ctrl.config.input_guard.enabled is True
+    assert ctrl.input_guard_status == "Guard: on (2s)"
+    guard.trigger(sim.t)
+    sim.frame(Pose(0.1, 0.0))
+    assert ctrl.state == State.INPUT_GUARDED
+
+    # Disabling the guard while guarded resumes immediately on the next frame.
+    ctrl.request_set_input_guard(False)
+    sim.frame(Pose(0.1, 0.0))
+    assert ctrl.state == State.RUNNING
+    assert ctrl.cursor_enabled
+
+    assert dispatch_command(ctrl, "toggle-guard") == "ok: toggled input guard"
+    sim.frame(Pose(0.1, 0.0))
+    assert ctrl.config.input_guard.enabled is True
+    assert dispatch_command(ctrl, "guard-off") == "ok: input guard disabled"
+    sim.frame(Pose(0.1, 0.0))
+    assert ctrl.config.input_guard.enabled is False
+    assert "Guard: off" in dispatch_command(ctrl, "status")
+    assert dispatch_command(ctrl, "guard-on") == "ok: input guard enabled"
+    sim.frame(Pose(0.1, 0.0))
+    assert ctrl.config.input_guard.enabled is True
+    assert ctrl.input_guard_status == "Guard: on (2s)"

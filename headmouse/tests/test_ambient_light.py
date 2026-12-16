@@ -783,20 +783,20 @@ def test_menu_shows_light_status_and_dark_pause(tmp_path, make):
     app._first_tick = False
     app._tick(None)
     assert app._light_status_item.title == "Light: 103 lux"
-    assert app.title == "HM ●"
+    assert app.state_key == "running"
 
     light.set_lux(12.0)
     sim.frame(Pose(0.0, 0.0))
     app._tick(None)
     assert app._light_status_item.title == "Light: 12 lux (too dark)"
     assert app._status_item.title == "Paused: too dark (12 lux)"
-    assert app.title == "HM ⏸"
+    assert app.state_key == "dark_paused"
 
     light.set_lux(50.0)
     sim.frame(Pose(0.0, 0.0))
     app._tick(None)
     assert app._light_status_item.title == "Light: 50 lux"
-    assert app.title == "HM ●"
+    assert app.state_key == "running"
 
 
 def test_cli_light_watch_prints_readings_and_exits_on_ctrl_c(

@@ -1,0 +1,79 @@
+"""Self-test for the standalone app bundle (``HEADMOUSE_SMOKE_TEST=1``).
+
+It imports every native dependency and builds the AppKit main window offscreen, without
+opening the camera, touching the cursor, showing a window or requesting permissions.
+"""
+
+from __future__ import annotations
+
+import importlib
+
+
+def main() -> int:
+    for module_name in (
+        "AppKit",
+        "AVFoundation",
+        "Quartz",
+        "ApplicationServices",
+        "rumps",
+        "cv2",
+        "hid",
+        "mediapipe",
+    ):
+        importlib.import_module(module_name)
+
+    import AppKit
+
+    from . import app_menus, permissions
+    from .config import Config
+    from .controller import Controller
+    from .cursor import ScreenRect, VirtualCursor
+    from .main_window import create_main_window
+    from .ui_model import WindowActions, build_window_snapshot
+
+    app = AppKit.NSApplication.sharedApplication()
+    snapshot_permissions = permissions.query_permissions()
+    controller = Controller(
+        Config(),
+        VirtualCursor(ScreenRect(0.0, 0.0, 1000.0, 600.0)),
+        has_saved_calibration=True,
+    )
+    snapshot = build_window_snapshot(controller, permissions=snapshot_permissions)
+
+    def noop(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    actions = WindowActions(
+        toggle_pause=noop,
+        set_magnet=noop,
+        set_guard=noop,
+        simple_calibrate=noop,
+        recenter=noop,
+        full_calibrate=noop,
+        reload_config=noop,
+        open_config=noop,
+        quit=noop,
+        open_privacy_settings=lambda _key: True,
+    )
+    window_controller = create_main_window(actions)
+    window_controller.apply(snapshot)
+    window = window_controller._window
+    if window is None:
+        raise RuntimeError("main window was not created")
+    window.contentView().layoutSubtreeIfNeeded()
+    window_controller._layout_scroll_content()
+
+    refs = app_menus.install_standard_main_menu(app, on_open_window=noop, on_quit=noop)
+    if not refs or refs.get("main_menu") is None:
+        raise RuntimeError("standard app menu was not installed")
+
+    frame = window.frame()
+    print(
+        "smoke ok: "
+        f"camera={snapshot_permissions.camera} "
+        f"accessibility={snapshot_permissions.accessibility} "
+        f"input_monitoring={snapshot_permissions.input_monitoring} "
+        f"rows={len(snapshot.rows)} "
+        f"window={frame.size.width:.0f}x{frame.size.height:.0f}"
+    )
+    return 0

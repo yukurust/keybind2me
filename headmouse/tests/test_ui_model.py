@@ -1,0 +1,397 @@
+"""Pure presentation logic for the GUI: state texts, status rows, permissions, snapshot."""
+
+from dataclasses import replace
+
+import pytest
+
+from headmouse.config import Config
+from headmouse.controller import State
+from headmouse.permissions import PermissionSnapshot, privacy_settings_url
+from headmouse.ui_model import (
+    TONE_ACTIVE,
+    TONE_ERROR,
+    TONE_MUTED,
+    TONE_NORMAL,
+    TONE_WARNING,
+    build_window_snapshot,
+    header_info,
+    menu_bar_symbol,
+    permission_rows,
+    status_rows,
+    translate_calibration_status,
+    translate_camera_notice,
+    translate_prompt,
+)
+
+
+class StubController:
+    def __init__(self, **overrides):
+        self.state = State.RUNNING
+        self.status = "Running"
+        self.calibration_status = "Calibration: saved"
+        self.magnet_status = "Magnet: on (0 nearby)"
+        self.cornix_status = "Cornix: on"
+        self.cornix_unlock_hint = "A + S"
+        self.fine_status = "Fine: off"
+        self.light_status = "Light: 103 lux"
+        self.input_guard_status = "Guard: on (2s)"
+        self.magnet_enabled = True
+        self.fine_active = False
+        self.config = Config()
+        for key, value in overrides.items():
+            setattr(self, key, value)
+
+
+def _rows(controller, **kwargs):
+    return {row.key: row for row in status_rows(controller, **kwargs)}
+
+
+def test_header_running_and_waiting():
+    running = header_info(StubController())
+    assert running.title == "動作中"
+    assert running.tone == TONE_NORMAL
+    assert running.symbol == "checkmark.circle.fill"
+    assert running.state_key == "running"
+    assert running.button_title == "一時停止"
+    assert running.button_symbol == "pause.fill"
+    assert running.button_enabled is True
+    assert running.pause_hotkey == "⌃⌥⌘H"
+    assert "カーソルを動かして" in running.detail
+
+    waiting = header_info(StubController(status="Waiting for stable face…"))
+    assert waiting.title == "顔を検出中"
+    assert waiting.tone == TONE_ACTIVE
+    assert waiting.symbol == "person.crop.circle"
+    assert "安定" in waiting.detail
+    assert waiting.button_enabled is True
+
+
+def test_header_paused_offers_resume_button():
+    paused = header_info(StubController(state=State.PAUSED, status="Paused"))
+    assert paused.title == "一時停止"
+    assert paused.tone == TONE_WARNING
+    assert paused.symbol == "pause.circle.fill"
+    assert paused.state_key == "paused"
+    assert paused.button_title == "再開"
+    assert paused.button_symbol == "play.fill"
+    assert paused.button_enabled is True
+    assert "⌃⌥⌘H" in paused.detail
+
+
+@pytest.mark.parametrize(
+    ("state", "status", "title", "symbol", "detail_part", "enabled"),
+    [
+        (
+            State.DARK_PAUSED,
+            "Paused: too dark (12 lux)",
+            "暗いため一時停止",
+            "moon.fill",
+            "12 lux",
+            True,
+        ),
+        (State.DARK_PAUSED, "Paused: too dark", "暗いため一時停止", "moon.fill", "照度", True),
+        (
+            State.INPUT_GUARDED,
+            "Paused: other input",
+            "他入力で一時停止",
+            "hand.point.up.left.fill",
+            "トラックパッド",
+            True,
+        ),
+        (
+            State.FACE_LOST,
+            "No face (waiting)",
+            "顔が見つかりません",
+            "person.crop.circle.badge.questionmark",
+            "顔をカメラ",
+            True,
+        ),
+        (
+            State.CALIBRATING,
+            "Calibrating 3/5: Turn your head to look at the LEFT edge",
+            "キャリブレーション中",
+            "viewfinder",
+            "3/5 — 画面の左端を見てください",
+            False,
+        ),
+        (
+            State.SIMPLE_CALIBRATING,
+            "Simple calibrating: Look at the CENTER of the screen",
+            "キャリブレーション中",
+            "viewfinder",
+            "画面中央を見てください",
+            False,
+        ),
+        (
+            State.RECENTERING,
+            "Recentering: Look at the CENTER of the screen",
+            "キャリブレーション中",
+            "viewfinder",
+            "画面中央を見てください",
+            False,
+        ),
+    ],
+)
+def test_header_state_mapping(state, status, title, symbol, detail_part, enabled):
+    info = header_info(StubController(state=state, status=status))
+    assert info.title == title
+    assert info.symbol == symbol
+    assert detail_part in info.detail
+    assert info.button_enabled is enabled
+    assert info.state_key == state.value
+
+
+def test_header_fatal_and_camera_notice():
+    fatal = header_info(StubController(), fatal="boom\nsecond line")
+    assert fatal.title == "停止しました"
+    assert fatal.detail == "エラー: boom"
+    assert fatal.tone == TONE_ERROR
+    assert fatal.symbol == "exclamationmark.triangle.fill"
+    assert fatal.state_key == "stopped"
+    assert fatal.button_enabled is False
+
+    notice = header_info(
+        StubController(),
+        notice="cannot open camera 0 (is camera access allowed for this terminal app?)",
+    )
+    assert notice.title == "動作中"
+    assert "カメラ 0 を開けません" in notice.detail
+    assert "カメラの許可" in notice.detail
+    assert notice.tone == TONE_WARNING
+    assert notice.symbol == "video.slash.fill"
+
+
+def test_translate_helpers():
+    assert translate_prompt("Tilt your head to look at the TOP edge") == "画面上端を見てください"
+    assert translate_prompt("unknown prompt") == "unknown prompt"
+    assert translate_calibration_status("Auto-recenter: waiting for stable face…") == (
+        "顔が安定するのを待っています"
+    )
+    assert translate_calibration_status("Recentering: Look at the CENTER of the screen") == (
+        "画面中央を見てください"
+    )
+    assert translate_camera_notice("camera opened but delivers no frames") == (
+        "カメラは開きましたが映像が届きません（許可、または他のアプリが使用中か確認してください）"
+    )
+    assert translate_camera_notice("something else\nmore") == "something else"
+
+
+def test_calibration_row_values():
+    rows = _rows(StubController(calibration_status="Calibration: saved"))
+    assert rows["calibration"].value == "保存済み"
+    rows = _rows(StubController(calibration_status="Calibration: default"))
+    assert rows["calibration"].value == "既定の範囲"
+    rows = _rows(StubController(calibration_status="Calibration: last simple 12:34:56"))
+    assert rows["calibration"].value == "前回の簡易 12:34:56"
+    rows = _rows(StubController(calibration_status="Calibration: last recenter 01:02:03"))
+    assert rows["calibration"].value == "前回のリセンター 01:02:03"
+
+
+@pytest.mark.parametrize(
+    ("raw", "value", "tone", "symbol"),
+    [
+        ("Light: off", "オフ", TONE_MUTED, "sun.max"),
+        (
+            "⚠️ Light: unavailable (sensor not found)",
+            "利用できません（sensor not found）",
+            TONE_WARNING,
+            "sun.max",
+        ),
+        ("Light: starting…", "計測中…", TONE_NORMAL, "sun.max"),
+        ("Light: 103 lux", "103 lux", TONE_NORMAL, "sun.max"),
+        ("Light: 12 lux (too dark)", "12 lux（暗い）", TONE_WARNING, "sun.max"),
+        ("Light: 35 lux (resumes at 45)", "35 lux（45 lux で再開）", TONE_WARNING, "sun.max"),
+        ("Light: custom", "Light: custom", TONE_NORMAL, "sun.max"),
+    ],
+)
+def test_light_row_values(raw, value, tone, symbol):
+    row = _rows(StubController(light_status=raw))["light"]
+    assert row.value == value
+    assert row.tone == tone
+    assert row.symbol == symbol
+
+
+@pytest.mark.parametrize(
+    ("raw", "hint", "value", "tone"),
+    [
+        ("Cornix: off", "A + S", "オフ", TONE_MUTED),
+        ("Cornix: on", "A + S", "接続中", TONE_NORMAL),
+        ("Cornix: on (fine key pressed)", "A + S", "接続中（fine キー押下）", TONE_ACTIVE),
+        ("Cornix: locked", "A + S", "ロック中（A + S で解除）", TONE_WARNING),
+        ("Cornix: locked", "", "ロック中（解除待ち）", TONE_WARNING),
+        ("⚠️ Cornix: on (not connected)", "A + S", "未接続（再接続中）", TONE_WARNING),
+        ("⚠️ Cornix: on (hid error)", "A + S", "利用できません（hid error）", TONE_WARNING),
+        ("Cornix: weird", "A + S", "Cornix: weird", TONE_NORMAL),
+    ],
+)
+def test_cornix_row_values(raw, hint, value, tone):
+    row = _rows(StubController(cornix_status=raw, cornix_unlock_hint=hint))["cornix"]
+    assert row.value == value
+    assert row.tone == tone
+
+
+def test_fine_guard_and_magnet_rows():
+    rows = _rows(StubController(fine_status="Fine: on"))
+    assert rows["fine"].value == "オン"
+    assert rows["fine"].tone == TONE_ACTIVE
+    rows = _rows(StubController(fine_status="Fine: off"))
+    assert rows["fine"].value == "オフ"
+    assert rows["fine"].tone == TONE_MUTED
+
+    guard_cases = [
+        ("Guard: off", "オフ", TONE_MUTED),
+        ("Guard: on (2s)", "オン（2s）", TONE_NORMAL),
+        ("Guard: active (2s)", "作動中（2s）", TONE_WARNING),
+        (
+            "⚠️ Guard: unavailable (permission missing)",
+            "利用できません（permission missing）",
+            TONE_WARNING,
+        ),
+        ("Guard: odd", "Guard: odd", TONE_NORMAL),
+    ]
+    for raw, value, tone in guard_cases:
+        row = _rows(StubController(input_guard_status=raw))["guard"]
+        assert (row.value, row.tone) == (value, tone)
+
+    magnet_cases = [
+        ("Magnet: off", "オフ", TONE_MUTED),
+        ("Magnet: on (0 nearby)", "オン（近くに 0 件）", TONE_NORMAL),
+        ("Magnet: on, snapped (2 nearby)", "吸着中（近くに 2 件）", TONE_ACTIVE),
+        (
+            "⚠️ Magnet: on (no Accessibility permission)",
+            "アクセシビリティの許可が必要です",
+            TONE_WARNING,
+        ),
+        ("⚠️ Magnet: problem", "Magnet: problem", TONE_WARNING),
+        ("Magnet: strange", "Magnet: strange", TONE_NORMAL),
+    ]
+    for raw, value, tone in magnet_cases:
+        row = _rows(StubController(magnet_status=raw))["magnet"]
+        assert (row.value, row.tone) == (value, tone)
+
+
+def test_camera_face_row_values():
+    assert _rows(StubController())["camera"].value == "正常"
+    assert _rows(StubController(state=State.PAUSED))["camera"].value == "一時停止中"
+    assert _rows(StubController(state=State.DARK_PAUSED))["camera"].value == "一時停止中"
+    assert _rows(StubController(state=State.CALIBRATING))["camera"].value == (
+        "キャリブレーション中"
+    )
+    face = _rows(StubController(state=State.FACE_LOST))["camera"]
+    assert face.value == "顔が見つかりません"
+    assert face.tone == TONE_WARNING
+    waiting = _rows(StubController(status="Waiting for stable face…"))["camera"]
+    assert waiting.value == "顔を探しています"
+    notice = _rows(StubController(), notice="cannot open camera 1 ...")["camera"]
+    assert notice.value == "カメラを開けません"
+    assert notice.tone == TONE_WARNING
+    no_frames = _rows(StubController(), notice="camera opened but delivers no frames")["camera"]
+    assert no_frames.value == "映像が届きません"
+    other = _rows(StubController(), notice="boom")["camera"]
+    assert other.value == "問題あり（詳細は上部）"
+    fatal = _rows(StubController(), fatal="boom")["camera"]
+    assert fatal.value == "停止しました"
+    assert fatal.tone == TONE_ERROR
+
+
+def test_permission_rows_map_states_and_urls():
+    rows = {row.key: row for row in permission_rows(PermissionSnapshot())}
+    assert rows["camera"].value == "確認できません"
+    assert rows["camera"].granted is None
+    assert rows["accessibility"].value == "確認できません"
+    assert rows["input_monitoring"].value == "確認できません"
+    for key, row in rows.items():
+        assert row.settings_url == privacy_settings_url(key)
+        assert row.settings_url.startswith(
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_"
+        )
+
+    granted = {
+        row.key: row
+        for row in permission_rows(
+            PermissionSnapshot(camera="authorized", accessibility=True, input_monitoring=True)
+        )
+    }
+    assert granted["camera"].value == "許可済み"
+    assert granted["camera"].tone == TONE_NORMAL
+    assert granted["camera"].granted is True
+    assert granted["accessibility"].tone == TONE_NORMAL
+    assert granted["input_monitoring"].granted is True
+
+    denied = {
+        row.key: row
+        for row in permission_rows(
+            PermissionSnapshot(camera="denied", accessibility=False, input_monitoring=False)
+        )
+    }
+    assert denied["camera"].value == "未許可"
+    assert denied["camera"].granted is False
+    assert denied["camera"].tone == TONE_WARNING
+    assert denied["accessibility"].value == "未許可"
+    assert denied["input_monitoring"].value == "未許可"
+
+    for status, value in (
+        ("restricted", "制限されています"),
+        ("not_determined", "未設定（初回起動時に確認）"),
+        ("something", "確認できません"),
+    ):
+        row = permission_rows(PermissionSnapshot(camera=status))[0]
+        assert row.value == value
+        assert row.tone in (TONE_WARNING, TONE_MUTED)
+
+
+def test_window_snapshot_contains_actions_hotkeys_and_permissions():
+    controller = StubController()
+    snap = build_window_snapshot(
+        controller,
+        permissions=PermissionSnapshot(camera="authorized", accessibility=True),
+    )
+    assert snap.header.state_key == "running"
+    assert [row.key for row in snap.rows] == [
+        "calibration",
+        "light",
+        "cornix",
+        "fine",
+        "guard",
+        "magnet",
+        "camera",
+    ]
+    assert snap.magnet_enabled is True
+    assert "⌃⌥⌘M" in snap.magnet_caption
+    assert snap.guard_enabled is True
+    assert "2 秒" in snap.guard_caption
+    assert snap.simple_hotkey == "⌃⌥⌘C"
+    assert snap.recenter_hotkey == "⌃⌥⌘R"
+    assert snap.can_control is True
+    assert snap.permissions[0].value == "許可済み"
+
+    slow = StubController(
+        config=replace(
+            Config(),
+            input_guard=replace(Config().input_guard, timeout_ms=1500.0),
+        )
+    )
+    assert "1.5 秒" in build_window_snapshot(slow).guard_caption
+    no_hotkey = StubController(
+        config=replace(
+            Config(),
+            hotkeys=replace(Config().hotkeys, magnet_toggle=""),
+        )
+    )
+    assert build_window_snapshot(no_hotkey).magnet_caption == "近くの押せる要素に吸着"
+
+    stopped = build_window_snapshot(controller, fatal="boom")
+    assert stopped.can_control is False
+    assert stopped.header.state_key == "stopped"
+
+
+def test_menu_bar_symbol_mapping():
+    assert menu_bar_symbol("running") == "cursorarrow.rays"
+    for state in ("paused", "dark_paused", "input_guarded"):
+        assert menu_bar_symbol(state) == "pause.circle"
+    assert menu_bar_symbol("face_lost") == "person.crop.circle.badge.questionmark"
+    for state in ("calibrating", "simple_calibrating", "recentering"):
+        assert menu_bar_symbol(state) == "viewfinder"
+    assert menu_bar_symbol("running", fatal=True) == "exclamationmark.triangle"
+    assert menu_bar_symbol("running", notice=True) == "exclamationmark.triangle"
+    assert menu_bar_symbol("stopped") == "exclamationmark.triangle"

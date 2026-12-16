@@ -1,6 +1,6 @@
 # headmouse
 
-頭の向き（yaw / pitch）で macOS のカーソルを画面上の絶対位置に動かす、メニューバー常駐の小さなアプリです。Web カメラと MediaPipe FaceLandmarker で頭の向きを推定し、キャリブレーションした角度の範囲をメインディスプレイの座標に線形に対応づけます。
+頭の向き（yaw / pitch）で macOS のカーソルを画面上の絶対位置に動かす、メニューバー常駐の小さなアプリです。Web カメラと MediaPipe FaceLandmarker で頭の向きを推定し、キャリブレーションした角度の範囲をメインディスプレイの座標に線形に対応づけます。メニューバーに常駐しつつ、通常の macOS アプリ（Dock アイコン・アプリメニュー・標準的なメインウィンドウ）として動作し、配布用のスタンドアロンな `Headmouse.app` も `scripts/build_app.sh` でビルドできます。
 
 - 動かすのはカーソルだけです。クリック、ドラッグ、スクロール、ドウェルは実装していません（クリックは別のキーボード側で行う前提です）。マウスボタンのイベントは合成しません。
 - 近くのボタンやリンクには、Accessibility API で見えた押せる要素の中心へカーソルを寄せるマグネット吸着があります。吸着もカーソルの移動だけで、要素の押下は行いません。詳細は [マグネット吸着](#マグネット吸着) です。
@@ -8,6 +8,7 @@
 - Cornix LP の右手スペース（`LT(2, Spc)`）を押している間も、Layer 2 と同時に fine mode になります。headmouse が Cornix の Vial Raw HID のスイッチマトリクスを直接監視するので、Cornix 側のキー割り当てを増やさずに済みます。詳細は [Cornix LP の右手スペースで fine mode](#cornix-lp-の右手スペースで-fine-mode) です。
 - 部屋の明るさが足りないときは、照度センサー（ALS）で自動的に一時停止（dark pause）し、明るくなると自動で再開します。カメラは使わず、IORegistry の `CurrentLux` を読みます。詳細は [照度センサーによる自動停止（dark pause）](#照度センサーによる自動停止dark-pause) です。
 - トラックパッドやマウスなど別の入力ソースからポインティング入力（移動・クリック・ドラッグ・スクロール・ピンチなどのジェスチャ）があると、その瞬間から一定時間だけカーソル制御を一時停止する input guard があります。既定は 2000ms で、最後の入力から `timeout_ms` 経過すると再開し、頭の向きは再アンカーされるのでカーソルはジャンプしません（キーボード入力は対象外）。詳細は [他の入力による一時停止（input guard）](#他の入力による一時停止input-guard) です。
+- 標準の macOS 風メインウィンドウに現在の状態、操作、権限の案内をまとめて表示します。メニューバーのアイコンは SF Symbol のテンプレート画像です。詳細は [メインウィンドウ（GUI）と権限](#メインウィンドウguiと権限) です。
 - 他のプロジェクトからは独立していて、EyeTrax には依存しません。
 - v1 の対象はメインディスプレイ 1 枚です（[既知の制約](#既知の制約)）。
 
@@ -18,6 +19,8 @@
 - Web カメラ（既定は index 0）
 - 照度センサー（Apple Silicon Mac の `AppleSPUVD6286`。ない機種では警告を出して照度ガードだけ無効になります）
 
+配布用の `Headmouse.app` を使う場合、受取側に Python や uv は不要です（ビルドする側にのみ必要です）。
+
 ## 実行
 
 ```sh
@@ -25,15 +28,17 @@ cd headmouse
 uv run headmouse
 ```
 
-初回はモデル `face_landmarker.task`（約 3.7 MB）を Google の配布 URL から `~/.cache/headmouse/` にダウンロードします。2 回目以降はそのファイルを使います。
+起動すると Headmouse のメインウィンドウが開き、メニューバーに状態アイコンが常駐します。ウィンドウを閉じてもアプリは終了せず、メニューバー常駐とカーソル制御はそのまま続きます。メニューの `Open Headmouse`、アプリメニューの `設定…`、Dock アイコンのクリックでいつでも開き直せます。すでに起動中のときに `headmouse` をもう一度実行すると、新しいインスタンスは作らず既存インスタンスのウィンドウを前面に出します（別インスタンスを並行したい場合は `--socket` を分けるか `--no-menubar` / `--dry-run` を使います）。
+
+開発時の `uv run headmouse` は、初回にモデル `face_landmarker.task`（約 3.7 MB）を Google の配布 URL から `~/.cache/headmouse/` にダウンロードします。2 回目以降はそのファイルを使います。配布用の `Headmouse.app` にはモデルを同梱しているため、オフラインでも初回起動から動作します。
 
 起動時に 5 点キャリブレーションは行いません。
 
-- `~/.config/headmouse/config.json` に保存済みの `calibration` があれば自動で読み込み、すぐにメニューバーの `HM ●` の状態でカーソル制御が始まります（メニュー表示は `Calibration: saved`）。
+- `~/.config/headmouse/config.json` に保存済みの `calibration` があれば自動で読み込み、メニューバーのアイコンが動作中の表示になり、すぐにカーソル制御が始まります（メニュー表示は `Calibration: saved`）。
 - 保存済みのキャリブレーションがないときは、既定の角度範囲（yaw ±0.35 rad＝約 ±20°、pitch ±0.21 rad＝約 ±12°）を使い、最初に約 0.5 秒安定して検出した顔の向きをニュートラル（画面中央）として採用します（メニュー表示は `Calibration: default`）。音声プロンプトや 5 点フローは出しません。
 - 画面中央を見た状態で `⌃⌥⌘C` を押すと、中央 1 点だけで中立と既定の角度範囲の両方を決めて保存する簡易キャリブレーション（Simple calibration）を約 1.2 秒で実行できます。5 点キャリブレーションで測った角度幅を保ったまま中立だけを直したいときは `⌃⌥⌘R`（Recenter）を使います。
 
-終了はメニューの Quit、またはターミナルでの Ctrl-C です。終了時にカーソルは動かしません。
+終了はメニューの Quit、ウィンドウの `終了`、アプリメニューの `Headmouse を終了`（`⌘Q`）、またはターミナルでの Ctrl-C です。終了時にカーソルは動かしません。
 
 ### 主なオプション
 
@@ -77,7 +82,37 @@ uv run headmouse --help
 | `--log-interval S` | | `--dry-run` / `-v` のログ間隔（既定 0.2 秒） |
 | `-v` | | 動作中も yaw/pitch のログを出す |
 
-コマンドラインの値は設定ファイルより優先され、メニューの Reload config をしても保たれます。
+コマンドラインの値は設定ファイルより優先され、メニューの Reload config をしても保たれます。`--no-menubar` と `--dry-run` ではメインウィンドウもメニューバーも作成しません（ヘッドレス環境・テスト向け）。
+
+## メインウィンドウ（GUI）と権限
+
+起動すると、通常の macOS アプリ（activation policy Regular）として Dock アイコン・アプリメニュー・メインウィンドウが表示されます。ウィンドウを閉じてもアプリは終了せず、メニューバー常駐とカーソル制御はそのまま続きます。UI は AppKit の標準コントロール（`NSButton` / `NSSwitch` / `NSStackView` / `NSBox` / `NSScrollView` など）、システムフォント、SF Symbols、システムカラー、`NSVisualEffectView` のマテリアルを使い、ライト / ダーク外観に対応します。日本語 UI です（必要に応じて英語を併記）。
+
+### 画面構成
+
+- ヘッダー: アプリアイコン、アプリ名、現在の状態（`動作中` / `一時停止` / `他入力で一時停止` / `暗いため一時停止` / `顔が見つかりません` / `キャリブレーション中` など）、主要ボタン（`一時停止` / `再開`、ホットキー表示付き）。
+- 状態: キャリブレーション、照度（Light / dark pause）、Cornix、fine mode、入力ガード（Guard）、マグネット吸着、カメラ / 顔の状態を 0.25 秒ごとに更新して表示します。値は既存のメニュー状態行と同じ実データから生成しています。
+- 操作: マグネット吸着と入力ガードのスイッチ（実行時トグル）、簡易キャリブレーション（`⌃⌥⌘C`）、リセンター（`⌃⌥⌘R`）、5 点キャリブレーション、設定の再読み込み、設定ファイルを開く、終了。各操作はメニューバーの同名項目やホットキーと同じ処理を呼びます。
+- 権限と初期設定: カメラ（AVFoundation の認可状態）、アクセシビリティ（`AXIsProcessTrusted`）、入力監視（`CGPreflightListenEventAccess`）の許可状態を表示し、各行の `システム設定を開く` から該当ペインを開けます。許可を変更したあとは Headmouse を再起動してください。
+- フッター: 設定を再読み込み、設定ファイルを開く、終了。
+- マグネット吸着・入力ガードのスイッチは実行中の一時的な切り替えで、設定ファイルには書き込みません（`Reload config` または再起動で設定ファイルの値に戻ります）。入力ガードはメニューの `Input guard` と `headmouse trigger guard-on` / `guard-off` / `toggle-guard` からも切り替えられます。
+
+### 権限と初回起動
+
+`Headmouse.app` をダブルクリックして起動した場合、許可の主体は `Headmouse` アプリです。`uv run headmouse` やターミナルから起動した場合は、実行元のターミナルアプリに許可が必要です。
+
+- カメラ: 頭の向きの推定に必要です。初回起動時に確認が表示され、許可後は自動でカメラを開き直します（ビルドしたアプリでは Info.plist の `NSCameraUsageDescription` に日本語の説明を入れています）。
+- アクセシビリティ: カーソル移動、グローバルホットキー、マグネット吸着、input guard に必要です。
+- 入力監視: Cornix LP の Raw HID 監視と、環境によってはグローバルイベントの監視に必要です。
+
+ad-hoc 署名でビルドし直すと署名が変わるため、macOS の TCC（プライバシー許可）がリセットされ、再度許可を求められることがあります。Developer ID 署名と公証を行った配布版では許可が安定します。
+
+### メニューバー・Cornix ロックパネル
+
+- メニューバーのアイコンは文字ではなく、SF Symbol のテンプレート画像です。状態に応じてアイコンが変わり（`cursorarrow.rays` / `pause.circle` / `viewfinder` / `person.crop.circle.badge.questionmark` / `exclamationmark.triangle`）、状態の詳細はメニューの状態行とメインウィンドウに表示されます。
+- アプリメニューには `Headmouse について`（標準の About パネル）、`設定…`（`⌘,`）、Hide、Quit があり、Dock メニューからもウィンドウを開けます。
+- Cornix のロック解除パネルは `NSVisualEffectView` の HUD マテリアル、角丸、SF Symbol、システムフォントで表示し、0.3 秒のフェードイン / アウト、フォーカスを奪わない、クリック透過という従来の挙動を維持しています。
+- ヘッドレス / テスト時は GUI を生成せずに同じ状態モデル（`ui_model.py`）を検証できます。メインウィンドウの生成や更新に失敗してもログに残してメニューバー常駐で動作を継続します。
 
 ## 3 種類のキャリブレーションとリセンター
 
@@ -95,8 +130,8 @@ uv run headmouse --help
 
 1. 普段の姿勢で画面中央を見る
 2. `⌃⌥⌘C` を押す（またはメニューバーの `Simple calibration (center only)`、`uv run headmouse trigger simple-calibrate` を実行する）
-3. `Tink` の音と `center` の音声が鳴り、メニューバーが `HM 🎯`（`Simple calibrating: Look at the CENTER of the screen`）になって計測が始まる
-4. 約 1.2 秒そのまま中央を見続けると `Glass` の音が鳴って完了し、`HM ●` に戻る
+3. `Tink` の音と `center` の音声が鳴り、メニューバーのアイコンが計測中の表示（`viewfinder`）になって、状態行が `Simple calibrating: Look at the CENTER of the screen` になり計測が始まる
+4. 約 1.2 秒そのまま中央を見続けると `Glass` の音が鳴って完了し、アイコンが動作中の表示に戻る
 
 完了すると `yaw_center` / `pitch_center` が計測した中央値に更新され、その周りに `yaw_half_range`（既定 ±0.35 rad＝約 ±20°）と `pitch_half_range`（既定 ±0.21 rad＝約 ±12°）の対称な角度範囲が設定されて `~/.config/headmouse/config.json` に保存されます。メニューには `Calibration: last simple HH:MM:SS` と表示されます。
 
@@ -246,7 +281,7 @@ Cornix LP は右手のスペースに `Spc` とレイヤー切り替えの `LT(2
 - 既存の `hotkeys.fine_mode`（既定 `⌃⌥⌘F`）による押下中 fine mode もそのまま残ります。ホットキーと Cornix のどちらか一方でも押されている間は fine mode で、両方押された場合は両方離れるまで維持します。
 - ポーズ中、キャリブレーション中、顔が検出できない間、dark pause 中は既存どおり fine mode を解除して状態を残しません。監視側の保持タイマーもリセットされ、再開時に Cornix キーを押し続けていても、新しい押下として `hold_ms` を待ってから現在のカーソル位置を基準に fine mode を始めるので、勝手に絶対位置がずれることはありません。
 - メニューバーの状態行 `Fine: on` / `Fine: off` に反映されます。Cornix の接続状態は `Cornix: on` / `Cornix: locked`（Vial ロック中）/ `Cornix: off` / `⚠️ Cornix: on (not connected)` などの行に表示されます。
-- メニューバー常駐アプリ（`--no-menubar` 以外）では、Cornix がロック中または解除待ちのあいだ、画面中央付近にフォーカスを奪わない半透明のフローティングパネルを約0.3秒でフェードイン表示します。メインは「Cornix のロックを解除してください」、サブはコンボに応じて「A と S を同時に押し続けてください」です。クリックは透過してマウス操作を邪魔せず、アプリのアクティベーションも奪いません。解除を確認するとフェードアウトして消え、Cornix が切断されたとき・監視を無効にしたとき・アプリ終了時も消えます。ロック中も通常のカーソル移動や他の機能はそのまま動きます。
+- メニューバー常駐アプリ（`--no-menubar` 以外）では、Cornix がロック中または解除待ちのあいだ、画面中央付近にフォーカスを奪わない半透明の HUD パネル（`NSVisualEffectView`、システムフォント、SF Symbol）を約0.3秒でフェードイン表示します。メインは「Cornix のロックを解除してください」、サブはコンボに応じて「A と S を同時に押し続けてください」です。クリックは透過してマウス操作を邪魔せず、アプリのアクティベーションも奪いません。解除を確認するとフェードアウトして消え、Cornix が切断されたとき・監視を無効にしたとき・アプリ終了時も消えます。ロック中も通常のカーソル移動や他の機能はそのまま動きます。
 
 ### 確認方法（`cornix-watch`）
 
@@ -305,7 +340,7 @@ uv run headmouse cornix-watch
 
 ### 停止と再開の規則
 
-- `lux < ambient_light.min_lux`（既定 **30 lux**）になると dark pause に入ります。状態は内部で `dark_paused` になり、メニューの状態行は `Paused: too dark (12 lux)`、アイコンは `HM ⏸` になります。
+- `lux < ambient_light.min_lux`（既定 **30 lux**）になると dark pause に入ります。状態は内部で `dark_paused` になり、メニューの状態行は `Paused: too dark (12 lux)`、メニューバーのアイコンは一時停止の表示、ウィンドウの状態は `暗いため一時停止` になります。
 - dark pause 中はカーソルを一切動かしません。手動ポーズと同じように fine mode とマグネット吸着を解除して状態を残さず、顔検出も止めます。停止中に fine mode やマグネットの要求が来ても無視します。
 - `lux >= ambient_light.resume_lux`（既定 **45 lux**）になると自動で再開します。`resume_lux` は `min_lux` より大きい値で、再開のほうを高くすることでヒステリシス（明るさが境界付近で揺れても停止・再開を繰り返さない）を持たせます。
 - `min_lux` と `resume_lux` の間の値では、直前の状態を維持します。動作中ならそのまま、停止中なら停止したままです。ちょうど `min_lux` のときは停止しません（停止条件は `lux < min_lux`）。
@@ -396,7 +431,7 @@ uv run headmouse light-watch
 
 ### 停止と再開の規則
 
-- 入力が届くとその場でカーソルの書き込みを止め（halt）、次のフレームで状態が `input_guarded` になります。状態行は `Paused: other input`、メニューバーのアイコンは `HM ⏸` です。
+- 入力が届くとその場でカーソルの書き込みを止め（halt）、次のフレームで状態が `input_guarded` になります。状態行は `Paused: other input`、メニューバーのアイコンは一時停止の表示、ウィンドウの状態は `他入力で一時停止` です。
 - 無効化中はカーソルを移動しません。fine mode とマグネットの新規吸着は解除・停止します（既存の手動ポーズや dark pause と同じです）。カメラと顔追跡は継続するので、顔を見失った場合の既存の処理（0.5 秒後に `No face (waiting)`、顔復帰時の再アンカー）もそのまま働きます。
 - 解除時は手動ポーズ解除や dark pause 復帰と同じく、その時点のカーソル位置を現在の頭の向きに対応づけ直してから（再アンカー / rebase）続けます。無効化中に頭の向きが変わっていてもカーソルはジャンプしません。その後の頭の動きに応じて、徐々に通常の絶対マッピングへ戻ります。
 - 無効化中にさらに他入力があれば `timeout_ms` のタイマーをリセットします。ちょうど `timeout_ms` 経過したフレームで解除されます。
@@ -435,7 +470,7 @@ uv run headmouse light-watch
 - `enabled`: input guard を使うか（既定 true）。`false` または起動時の `--no-input-guard` で無効になります。
 - `timeout_ms`: 最後のポインティング入力からカーソル制御を再開するまでの時間（ms、0 より大きい値、既定 2000）。小数も指定できます。
 
-`Reload config` で `enabled` / `timeout_ms` を反映できます（一時停止中に `enabled: false` にすると即座に解除されます）。既存の `~/.config/headmouse/config.json` に `input_guard` がない場合も、既定値（有効、2000ms）で動きます。起動時から無効にするには `--no-input-guard` を使い、稼働中は設定を `enabled: false` にして `Reload config` します。CLI には `--no-input-guard` だけがあり、timeout の一時上書きオプションはありません。
+`Reload config` で `enabled` / `timeout_ms` を反映できます（一時停止中に `enabled: false` にすると即座に解除されます）。メニューの `Input guard`、メインウィンドウのスイッチ、`headmouse trigger guard-on` / `guard-off` / `toggle-guard` で実行中に切り替えることもできます（設定ファイルには書き込まず、`Reload config` または再起動で設定ファイルの値に戻ります）。既存の `~/.config/headmouse/config.json` に `input_guard` がない場合も、既定値（有効、2000ms）で動きます。起動時から無効にするには `--no-input-guard` を使い、稼働中は設定を `enabled: false` にして `Reload config` します。CLI には `--no-input-guard` だけがあり、timeout の一時上書きオプションはありません。
 
 ### 注意（権限・キーボード）
 
@@ -446,7 +481,7 @@ uv run headmouse light-watch
 ### 試し方
 
 1. 通常どおり `uv run headmouse` を起動し、メニューに `Guard: on (2s)` が出ることを確認します。
-2. 頭を動かしてカーソルが追従している状態で、トラックパッドを指で少し動かすか、マウスを少し動かします。その瞬間にメニューの状態行が `Paused: other input`、アイコンが `HM ⏸`、Guard 行が `Guard: active (2s)` になることを確認します。カーソルは頭の向きでは動かなくなります。
+2. 頭を動かしてカーソルが追従している状態で、トラックパッドを指で少し動かすか、マウスを少し動かします。その瞬間にメニューの状態行が `Paused: other input`、アイコンが一時停止の表示、Guard 行が `Guard: active (2s)` になることを確認します（ウィンドウの状態は `他入力で一時停止` です）。カーソルは頭の向きでは動かなくなります。
 3. トラックパッドから手を離して 2 秒待つと、メニューが `Running` に戻り、カーソルがジャンプせず現在位置から頭の動きに追従し始めることを確認します。無効化中に何度かトラックパッドを触ると、最後に触った時点から 2 秒に延長されることも確認できます。
 4. 頭だけを動かしている間（自前のカーソルワープ中）に `Paused: other input` が一度も出ないことを確認します。
 5. `config.json` の `input_guard.timeout_ms` を `1000` に変えて `Reload config` すると、1 秒で再開するようになります。`--no-input-guard` で起動すると `Guard: off` になり、トラックパッドを操作しても一時停止しません。
@@ -574,8 +609,10 @@ One Euro フィルタは画面に対する割合（0 から 1。1 が画面の�
 | fine mode 状態 | | `Fine: on`（ホットキーまたは Cornix のキーを押している間） / `Fine: off` |
 | 照度状態 | | `Light: 103 lux` / `Light: 12 lux (too dark)` / `Light: 35 lux (resumes at 45)` / `Light: starting…` / `⚠️ Light: unavailable (sensor not found)` / `Light: off` |
 | input guard 状態 | | `Guard: on (2s)` / `Guard: active (2s)` / `Guard: off` / `⚠️ Guard: unavailable (…)` |
+| `Open Headmouse` | `⌘O`（メニューのみ） | メインウィンドウを開く / 前面に出す。アプリメニューの `設定…`、Dock アイコンのクリックでも開ける |
 | `Pause` / `Resume` | `⌃⌥⌘H` | 一時停止と再開 |
 | `Magnet snap` | `⌃⌥⌘M` | マグネット吸着のオン / オフ。状態行に on / off、吸着中、近くの候補数、許可の警告を出す |
+| `Input guard` | | 入力ガード（他の入力による一時停止）のオン / オフ。ウィンドウのスイッチと同じ |
 | `Simple calibration (center only)` | `⌃⌥⌘C` | 画面中央を見た状態で約 1.2 秒サンプリングし、中立と角度範囲（既定 ±0.35 / ±0.21 rad）を更新・保存 |
 | `Recenter — look at center` | `⌃⌥⌘R` | 画面中央を見た状態で約 1 秒サンプリングし、角度幅を保ったまま中立だけを更新・保存 |
 | `Full calibration` | | 5 点キャリブレーション（完了まで停止し、中立と 4 端の範囲を保存） |
@@ -583,7 +620,7 @@ One Euro フィルタは画面に対する割合（0 から 1。1 が画面の�
 | `Open config` | | 設定ファイルをテキストエディタで開く |
 | `Quit` | | 終了 |
 
-アイコンは `HM ●`（動作中）、`HM ⏸`（ポーズ。dark pause 中含む）、`HM ◌`（顔なし）、`HM 🎯`（Simple calibration・Recenter・5 点キャリブレーションの計測中）、`HM ⚠️`（カメラの問題など）です。
+メニューバーのアイコンは文字ではなく SF Symbol のテンプレート画像で、状態に応じて `cursorarrow.rays`（動作中）、`pause.circle`（ポーズ。dark pause・input guard 中を含む）、`person.crop.circle.badge.questionmark`（顔なし）、`viewfinder`（Simple calibration・Recenter・5 点キャリブレーションの計測中）、`exclamationmark.triangle`（カメラの問題など）に変わります。状態の詳細はメニューの状態行とメインウィンドウに表示されます。
 
 グローバルホットキーの受け付けには NSEvent のグローバルモニタを使うため、アクセシビリティ（または入力監視）の権限が必要です。メニューバーの各項目と下記の `headmouse trigger` コマンドは常時使えます。
 
@@ -625,6 +662,7 @@ uv run headmouse trigger toggle-pause       # ポーズ／再開を切り替え�
 uv run headmouse trigger toggle-magnet      # マグネット吸着のオン／オフ（magnet-on / magnet-off も可）
 uv run headmouse trigger fine-on            # fine mode をオンにする（押し続けている状態に相当）
 uv run headmouse trigger fine-off           # fine mode をオフにして通常の絶対位置へ戻す（toggle-fine も可）
+uv run headmouse trigger guard-on           # input guard をオンにする（guard-off / toggle-guard も可）
 uv run headmouse trigger status             # 現在の状態（キャリブレーション、Magnet、fine mode、照度、input guard、dark pause を含む）を表示
 ```
 
@@ -653,7 +691,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 
 | 症状 | 原因と対処 |
 | --- | --- |
-| ログに `cannot open camera 0`、または `camera opened but delivers no frames` が出る。メニューバーが `HM ⚠️` になる | カメラの許可がない、別アプリが使用中、または `camera_index` が違います。許可を確認します。許可を出した直後は 2 秒ごとに開き直すので、そのまま待てば動き出します |
+| ログに `cannot open camera 0`、または `camera opened but delivers no frames` が出る。メニューバーのアイコンが警告表示になる | カメラの許可がない、別アプリが使用中、または `camera_index` が違います。許可を確認します。許可を出した直後は 2 秒ごとに開き直すので、そのまま待てば動き出します |
 | `--dry-run` では yaw/pitch が出るが、通常起動ではカーソルが動かない | アクセシビリティの許可が必要です。起動時に警告のログが出ます |
 | `⌃⌥⌘H` / `⌃⌥⌘R` / `⌃⌥⌘C` / `⌃⌥⌘M` / `⌃⌥⌘F` が反応しない | アクセシビリティ（または入力監視）の許可を確認します。メニューバーの各項目や `uv run headmouse trigger simple-calibrate` / `fine-on` で代用できます。設定ファイルでキーを変更した場合は `Reload config` を実行します |
 | ボタンに近づいてもカーソルが寄らない。メニューが `⚠️ Magnet: on (no Accessibility permission)` | マグネット吸着にはアクセシビリティ許可が必要です。許可すると吸着が戻り、カーソル移動自体は許可の状態に従います。メニューの `Magnet snap` がオフ、ポーズ中、キャリブレーション中、顔なし、fine mode 中、速く通過しているときも寄りません。`magnet.strength` が小さいと寄る量も小さくなります |
@@ -699,7 +737,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 実カメラでの動作は、次の手順で確認してください。
 
 1. 初回起動（保存なし）: `~/.config/headmouse/config.json` がない（または `calibration` が未保存の）状態で `uv run headmouse` を起動し、5 点フローなしで顔が安定した時点から既定範囲（yaw ±20°、pitch ±12°）でカーソルが動くこと、メニューに `Calibration: default` と出ることを確認する。
-2. 簡易キャリブレーション（Simple calibration）: 画面中央を見た状態で `⌃⌥⌘C`（またはメニューの `Simple calibration (center only)`、別ターミナルからの `uv run headmouse trigger simple-calibrate`）を実行し、`center` の音声と `HM 🎯` 表示のあと約 1.2 秒で `Glass` 音が鳴って中央と範囲が設定・保存され、メニューが `Calibration: last simple ...` になることを確認する。
+2. 簡易キャリブレーション（Simple calibration）: 画面中央を見た状態で `⌃⌥⌘C`（またはメニューの `Simple calibration (center only)`、ウィンドウの `簡易キャリブレーション`、別ターミナルからの `uv run headmouse trigger simple-calibrate`）を実行し、`center` の音声と計測中の表示（`viewfinder`）のあと約 1.2 秒で `Glass` 音が鳴って中央と範囲が設定・保存され、メニューが `Calibration: last simple ...` になることを確認する。
 3. 手動リセンター（Recenter）: 画面中央を見た状態で `⌃⌥⌘R`（またはメニューの `Recenter — look at center`）を押し、約 1 秒後に既存の角度幅を保ったまま中立だけが更新され、メニューが `Calibration: last recenter ...` に変わること、再起動すると保存済みの値（`Calibration: saved`）ですぐ動き出すことを確認する。
 4. ホットキー変更と Cornix 連携: `config.json` の `hotkeys.simple_calibrate` を `"F17"`、`hotkeys.fine_mode` を `"F20"` などに変えて `Reload config` し、Cornix 側に割り当てたキーから呼び出せることを確認する。mbp5 では `F18` / `F19` は SunshineIMERemap と競合するため使わない。
 5. 5 点キャリブレーション: 左右・上下の可動域そのものを実測したい場合に `uv run headmouse --calibrate`（またはメニューの `Full calibration`）を実行し、5 点の音声案内に従って四隅まで届く範囲が保存されることを確認する。
@@ -709,9 +747,40 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 9. fine mode（hold-to-slow）: 画面中央付近を見ている状態で `⌃⌥⌘F`（Cornix LP からは `LCAG(KC_F)` または単一キー `F20`。mbp5 では `F18` / `F19` を使わない）を押しっぱなしにし、メニューの状態行が `Fine: on` になること。押している間に頭を動かすと、通常の約 0.4 倍（`fine_mode.gain` 0.4）の移動量でゆっくり動くこと。頭を片側に振り続けると画面の端まで届き、途中で止まらないこと（キャリブレーション範囲を超えても fine の変位が飽和しないこと）。キーを離すと即座に通常の絶対位置の座標へ戻り、`Fine: off` になること。押している間はボタンに吸着しないこと。ポーズ中・キャリブレーション中・顔を隠しているあいだにキーを押しても状態が残らず、再開後にもう一度押すまで fine mode にならないこと。
 10. Cornix 右手スペースの fine mode: まず `uv run headmouse cornix-watch` を実行し、ロックされていれば `Cornix is locked (hold A + S to unlock)` に従って A + S を押し、解除後に Cornix LP の右手スペースを押して `down: row 7 col 5  (in cornix.fine_keys)` と `up:   row 7 col 5` が出ることを確認する（違うセルならその `row` / `col` を `cornix.fine_keys` に書く）。次に通常の headmouse を起動し、ロック中なら画面中央に「Cornix のロックを解除してください」「A と S を同時に押し続けてください」のフローティングパネルがふわっと出て、A + S を押し続けて解除するとフェードアウトして消え、メニューが `Cornix: on` になること。右手スペースを押している間だけメニューが `Fine: on` になって頭の動きが約 0.4 倍に縮み、Layer 2 と同時に fine mode になること。押下から fine mode までおおむね 40〜100ms（典型 70ms 前後）で反応すること。短く押して離したときは fine mode にならないこと。離すと即座に通常の絶対位置へ戻ること。`⌃⌥⌘F` と右手スペースを両方押した場合は両方離すまで fine mode が続くこと。ポーズ・キャリブレーション・顔を隠している間は解除され、顔を戻してキーを押し続けていても勝手に位置がずれないこと。Cornix LP の BLE を切ると `⚠️ Cornix: on (not connected)` になり、警告は一度だけで、頭のカーソル制御と `⌃⌥⌘F` はそのまま動くこと。
 11. 照度センサーと dark pause: `uv run headmouse light-watch` で現在の照度（例: `103 lux`）が表示されることを確認する。`config.json` の `ambient_light` を `min_lux: 1000` / `resume_lux: 1200` / `poll_ms: 500` に一時変更して `Reload config`（または再起動）し、メニューが `Light: 103 lux (too dark)` と `Paused: too dark (103 lux)` になってカーソルが動かなくなること、fine mode とマグネット吸着が解除されることを確認する。`min_lux` / `resume_lux` を現在値より下に戻して `Reload config` すると自動で再開し、再開時にカーソルがジャンプしないこと、顔を隠しているあいだは照度が回復しても動かず、顔を戻すと通常どおり復帰することを確認する。手動ポーズ中は照度が変わってもポーズのままで、解除時に暗ければ `Paused: too dark …` になること、dark pause 中に `⌃⌥⌘H` を押すと手動ポーズに切り替わることも確認する。`uv run headmouse --no-ambient-light` で起動すると `Light: off` で照度に関係なく動くこと、`uv run headmouse trigger status` に `Light:` と `dark pause:` が出ることも確認する。確認後は `ambient_light` を既定（30 / 45 / 2000）に戻す。
-12. 他の入力による一時停止（input guard）: 保存済みキャリブレーションで `uv run headmouse` を起動し、メニューに `Guard: on (2s)` が出ることを確認する。頭を動かしてカーソルが追従している間に、物理トラックパッドを指で動かす/クリックする/スクロールする、またはマウスを動かすと、その瞬間に状態が `Paused: other input`、アイコンが `HM ⏸`、Guard 行が `Guard: active (2s)` になり、カーソルが止まることを確認する。無効化中にさらにトラックパッドへ触れるとタイマーがリセットされ、最後の入力から約 2 秒で `Running` に戻り、カーソルがジャンプせず現在位置から頭の動きに追従し始めることを確認する。頭だけを動かしている間（自前のカーソルワープ中）は一度も `Paused: other input` が出ないこと、fine mode 中にトラックパッドへ触れると fine mode とマグネット吸着が解除されること、手動ポーズ中・dark pause 中・顔を隠している間・Recenter 中はそれぞれの状態が優先されることを確認する。`config.json` の `input_guard.timeout_ms` を `1000` に変えて `Reload config` すると 1 秒で再開すること、`uv run headmouse --no-input-guard` で `Guard: off` になりトラックパッド操作で停止しないこと、`uv run headmouse trigger status` に `Guard:` が出ることも確認する。キーボード入力だけでは発動しないことも確認する。
+12. 他の入力による一時停止（input guard）: 保存済みキャリブレーションで `uv run headmouse` を起動し、メニューに `Guard: on (2s)` が出ることを確認する。頭を動かしてカーソルが追従している間に、物理トラックパッドを指で動かす/クリックする/スクロールする、またはマウスを動かすと、その瞬間に状態が `Paused: other input`、アイコンが一時停止の表示、Guard 行が `Guard: active (2s)` になり、カーソルが止まることを確認する。無効化中にさらにトラックパッドへ触れるとタイマーがリセットされ、最後の入力から約 2 秒で `Running` に戻り、カーソルがジャンプせず現在位置から頭の動きに追従し始めることを確認する。頭だけを動かしている間（自前のカーソルワープ中）は一度も `Paused: other input` が出ないこと、fine mode 中にトラックパッドへ触れると fine mode とマグネット吸着が解除されること、手動ポーズ中・dark pause 中・顔を隠している間・Recenter 中はそれぞれの状態が優先されることを確認する。`config.json` の `input_guard.timeout_ms` を `1000` に変えて `Reload config` すると 1 秒で再開すること、`uv run headmouse --no-input-guard` で `Guard: off` になりトラックパッド操作で停止しないこと、`uv run headmouse trigger status` に `Guard:` が出ることも確認する。キーボード入力だけでは発動しないことも確認する。
 
 気に入った値が見つかったら、設定ファイルに書くか、起動コマンドにオプションとして付けてください。
+
+## 配布用の macOS アプリバンドル（`Headmouse.app`）
+
+受取側に Python や uv がなくても起動できるスタンドアロンの `Headmouse.app` をビルドできます。
+
+### ビルド
+
+```sh
+cd headmouse
+./scripts/build_app.sh                                # dist/Headmouse.app と dist/Headmouse-0.1.0.zip を作る
+./scripts/build_app.sh --copy-to ~/Downloads          # ビルド後に指定ディレクトリへコピー
+./scripts/build_app.sh --copy-to ~/Downloads --force  # 既存の成果物を上書きする場合のみ
+./scripts/build_app.sh --skip-smoke                   # オフスクリーン GUI 自己テストを省略
+```
+
+- 必要なもの（ビルドする Mac のみ）: macOS（Apple Silicon / arm64。macOS 27 で検証）、`uv`、Xcode Command Line Tools（`codesign` / `ditto` / `plutil`）。アイコンを再生成する場合は `rsvg-convert` と `iconutil` も使います（ない場合はコミット済みの `assets/AppIcon.icns` と `assets/menubar-icon.png` をそのまま使います）。
+- ビルド用の依存（`pyinstaller`）は `pyproject.toml` の `[dependency-groups] build` にあり、スクリプトが `uv sync --group build` で同期します。通常の実行には不要です。
+- `scripts/build_app.sh` は PyInstaller で `.app` を作成し、`assets/`・`AppIcon.icns`・モデル `face_landmarker.task`（`~/.cache/headmouse/` からコピー、なければ Google の配布 URL から取得）を `Contents/Resources/` に同梱し、Info.plist を設定して ad-hoc 署名（`codesign --force --deep --sign -`）し、`ditto` で `Headmouse-<version>.zip` を作ります。
+- Info.plist には `CFBundleName` / `CFBundleDisplayName` = `Headmouse`、`CFBundleIdentifier` = `com.yukurust.headmouse`、`CFBundleShortVersionString` / `CFBundleVersion`（0.1.0）、`CFBundleIconFile` = `AppIcon`、`NSCameraUsageDescription`（日本語）、`LSApplicationCategoryType` = `public.app-category.utilities`、`NSHighResolutionCapable`、`LSMinimumSystemVersion` = `13.0` を設定します。
+- モデルを同梱しているので、配布先で初回起動時にネットワークがなくても顔推定が動きます。設定やキャッシュは初回起動時にユーザー領域（`~/.config/headmouse/` など）に作成されます。
+- ビルドの最後に `HEADMOUSE_SMOKE_TEST=1` で AppKit のメインウィンドウ・アプリメニュー・AVFoundation / PyObjC / MediaPipe / OpenCV / hidapi の読み込みをオフスクリーン確認します（カメラやカーソル、画面には触れません）。`--skip-smoke` で省略できます。
+- 成果物は `dist/Headmouse.app` と `dist/Headmouse-0.1.0.zip` です。`--copy-to DIR` を付けると指定ディレクトリへコピーします（既存の `Headmouse.app` / zip があれば上書きせずエラーにします。`--force` で上書き）。
+
+### 署名・公証と配布時の注意
+
+- このビルドは **ad-hoc 署名のみ**で、Apple Developer ID 署名と公証（notarization）は行っていません。そのため、他の Mac へ配布すると Gatekeeper により「開発元を検証できません」と警告されることがあります。
+- 本格的に配布する場合は、Apple Developer Program の Developer ID Application 証明書で署名し（`codesign --force --options runtime --timestamp --deep --sign "Developer ID Application: ..." Headmouse.app` など）、`xcrun notarytool submit Headmouse-0.1.0.zip --keychain-profile ... --wait` で公証し、`xcrun stapler staple Headmouse.app` でチケットを添付したうえで zip を作り直してください。Hardened Runtime と必要な entitlements も設定してください。
+- ad-hoc 署名のままでも、自分でビルド・利用する場合は起動できます（初回は右クリック > 開く、または システム設定 > プライバシーとセキュリティ から許可）。配布先では `xattr -dr com.apple.quarantine Headmouse.app` が必要になる場合がありますが、公証済みビルドでは不要です。
+- 署名が変わるたびに macOS のプライバシー許可（カメラ・アクセシビリティ・入力監視）はリセットされることがあります。`Headmouse.app` に対して許可を与え、許可変更後はアプリを再起動してください。
+- ビルドは Apple Silicon（arm64）向けです。Intel Mac や Universal バイナリは対象外です。
+- アイコンのソースは `assets/icon.svg`（アプリ用、角丸スクエア + 頭シルエット + ポインタ）と `assets/menubar-icon.svg`（メニューバー用テンプレート）です。`scripts/make_icon.sh` で `assets/AppIcon.icns`・`assets/icon-1024.png`・`assets/menubar-icon.png` を再生成できます。
 
 ## 開発
 
@@ -738,6 +807,12 @@ uv run ruff check .
 | `src/headmouse/ambient_light.py` | 照度センサー（IORegistry の `AppleSPUVD6286` / `CurrentLux`）の読み取り、バックグラウンドポーリング、利用不可時のフォールバック |
 | `src/headmouse/input_guard.py` | NSEvent グローバルモニタによるトラックパッド・マウス入力の検出、自前ワープ除外、利用不可時のフォールバック |
 | `src/headmouse/ipc.py` | `headmouse trigger` 用のローカル Unix ドメインソケット制御 |
-| `src/headmouse/app.py`, `hotkey.py`, `announcer.py` | メニューバー、Cornix ロック解除のフローティングパネル、設定可能なグローバルホットキー、音声案内 |
+| `src/headmouse/app.py`, `app_menus.py`, `hotkey.py`, `announcer.py` | メニューバー、標準アプリメニュー / Dock メニュー、Cornix ロック解除の HUD パネル、設定可能なグローバルホットキー、音声案内 |
+| `src/headmouse/ui_model.py` | GUI の表示モデル（状態の日本語表示、ステータス行、権限行、スナップショット）。AppKit 非依存 |
+| `src/headmouse/main_window.py` | AppKit のメインウィンドウ（標準コントロール、SF Symbols、ライト / ダーク対応）。失敗しても本体は継続 |
+| `src/headmouse/permissions.py` | カメラ・アクセシビリティ・入力監視の許可状態取得とシステム設定へのリンク |
+| `src/headmouse/resources.py`, `smoke.py` | 同梱モデル / アセットの解決と、バンドルのオフスクリーン自己テスト |
+| `assets/icon.svg`, `assets/menubar-icon.svg`, `assets/AppIcon.icns`, `assets/icon-1024.png`, `assets/menubar-icon.png` | アプリアイコンのソースと生成物、メニューバー用テンプレート画像 |
+| `scripts/make_icon.sh`, `scripts/build_app.sh`, `scripts/headmouse_launcher.py` | アイコン生成、スタンドアロン `Headmouse.app` のビルド、PyInstaller エントリポイント |
 
 テストは、既知の yaw / pitch の列を合成して流し、保存済み・未保存の起動、リセンター、5 点キャリブレーションからカーソル位置、ポーズ、再開、顔なし、終了までの動作を確認しています。

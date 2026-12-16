@@ -251,8 +251,8 @@ def _make_card() -> tuple[Any, Any]:
         [
             inner.leadingAnchor().constraintEqualToAnchor_constant_(box.leadingAnchor(), 16.0),
             inner.trailingAnchor().constraintEqualToAnchor_constant_(box.trailingAnchor(), -16.0),
-            inner.topAnchor().constraintEqualToAnchor_constant_(box.topAnchor(), 8.0),
-            inner.bottomAnchor().constraintEqualToAnchor_constant_(box.bottomAnchor(), -8.0),
+            inner.topAnchor().constraintEqualToAnchor_constant_(box.topAnchor(), 6.0),
+            inner.bottomAnchor().constraintEqualToAnchor_constant_(box.bottomAnchor(), -6.0),
         ]
     )
     return box, inner
@@ -274,10 +274,9 @@ def _app_icon_image() -> Any | None:
 class MainWindowController(Foundation.NSObject):
     """Owns the single Headmouse main window and syncs it with a :class:`WindowSnapshot`."""
 
-    WIDTH = 660.0
-    HEIGHT = 840.0
-    MIN_WIDTH = 560.0
-    MIN_HEIGHT = 540.0
+    WIDTH = 700.0
+    MAX_HEIGHT = 800.0
+    MIN_HEIGHT = 420.0
 
 
     # ------------------------------------------------------------------ setup
@@ -307,12 +306,14 @@ class MainWindowController(Foundation.NSObject):
 
     @objc.python_method
     def _build_window(self) -> None:
-        rect = AppKit.NSMakeRect(0.0, 0.0, self.WIDTH, self.HEIGHT)
+        rect = AppKit.NSMakeRect(0.0, 0.0, self.WIDTH, 760.0)
+        # A fixed-size, content-fit window. Resizable windows get tiled to the full
+        # screen height by tiling window managers, which made the header drift away
+        # from the status card; a settings-style compact window stays centered.
         style = (
             AppKit.NSWindowStyleMaskTitled
             | AppKit.NSWindowStyleMaskClosable
             | AppKit.NSWindowStyleMaskMiniaturizable
-            | AppKit.NSWindowStyleMaskResizable
         )
         window = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             rect, style, AppKit.NSBackingStoreBuffered, False
@@ -320,9 +321,6 @@ class MainWindowController(Foundation.NSObject):
         window.setTitle_("Headmouse")
         window.setDelegate_(self)
         window.setReleasedWhenClosed_(False)
-        window.setMinSize_(AppKit.NSMakeSize(self.MIN_WIDTH, self.MIN_HEIGHT))
-        window.setFrameAutosaveName_("HeadmouseMainWindow")
-        window.center()
 
         root = AppKit.NSVisualEffectView.alloc().initWithFrame_(rect)
         root.setMaterial_(AppKit.NSVisualEffectMaterialWindowBackground)
@@ -345,8 +343,8 @@ class MainWindowController(Foundation.NSObject):
         )
         content.setOrientation_(AppKit.NSUserInterfaceLayoutOrientationVertical)
         content.setAlignment_(AppKit.NSLayoutAttributeLeading)
-        content.setSpacing_(12.0)
-        content.setEdgeInsets_(AppKit.NSEdgeInsetsMake(20.0, 24.0, 20.0, 24.0))
+        content.setSpacing_(10.0)
+        content.setEdgeInsets_(AppKit.NSEdgeInsetsMake(16.0, 24.0, 16.0, 24.0))
         scroll.setDocumentView_(content)
         self._content_stack = content
 
@@ -356,7 +354,7 @@ class MainWindowController(Foundation.NSObject):
         self._add_permissions_section(content)
         self._add_footer(content)
         self._window = window
-        self._layout_scroll_content()
+        self._fit_window_to_content(window, root)
 
     # ------------------------------------------------------------------ layout helpers
     @objc.python_method
@@ -478,7 +476,7 @@ class MainWindowController(Foundation.NSObject):
     @objc.python_method
     def _build_status_row(self, key: str, title: str) -> tuple[Any, Any, Any, Any]:
         row = _hstack(8.0)
-        row.heightAnchor().constraintGreaterThanOrEqualToConstant_(28.0).setActive_(True)
+        row.heightAnchor().constraintGreaterThanOrEqualToConstant_(26.0).setActive_(True)
         icon = _make_icon_view("circle", 18.0, tint=AppKit.NSColor.secondaryLabelColor())
         row.addArrangedSubview_(icon)
         title_label = _make_label(
@@ -504,7 +502,7 @@ class MainWindowController(Foundation.NSObject):
         self, key: str, title: str, caption: str, tooltip: str | None = None
     ) -> tuple[Any, Any, Any]:
         row = _hstack(8.0)
-        row.heightAnchor().constraintGreaterThanOrEqualToConstant_(38.0).setActive_(True)
+        row.heightAnchor().constraintGreaterThanOrEqualToConstant_(36.0).setActive_(True)
         icon = _make_icon_view(
             "pin" if key == "magnet" else "hand.point.up.left",
             18.0,
@@ -536,7 +534,7 @@ class MainWindowController(Foundation.NSObject):
         self, key: str, symbol: str, title: str, caption: str, tooltip: str | None = None
     ) -> Any:
         row = _hstack(8.0)
-        row.heightAnchor().constraintGreaterThanOrEqualToConstant_(38.0).setActive_(True)
+        row.heightAnchor().constraintGreaterThanOrEqualToConstant_(36.0).setActive_(True)
         icon = _make_icon_view(symbol, 18.0, tint=AppKit.NSColor.secondaryLabelColor())
         row.addArrangedSubview_(icon)
         text_stack = _vstack(1.0)
@@ -616,7 +614,7 @@ class MainWindowController(Foundation.NSObject):
     @objc.python_method
     def _build_permission_row(self, key: str, title: str, detail: str, symbol: str) -> Any:
         row = _hstack(8.0)
-        row.heightAnchor().constraintGreaterThanOrEqualToConstant_(38.0).setActive_(True)
+        row.heightAnchor().constraintGreaterThanOrEqualToConstant_(36.0).setActive_(True)
         icon = _make_icon_view(symbol, 18.0, tint=AppKit.NSColor.secondaryLabelColor())
         row.addArrangedSubview_(icon)
         text_stack = _vstack(1.0)
@@ -721,25 +719,56 @@ class MainWindowController(Foundation.NSObject):
 
     # ------------------------------------------------------------------ sizing
     @objc.python_method
+    def _prepare_content_width(self, width: float) -> None:
+        # Wrapping labels need a preferred width before their height is measured.
+        text_width = max(240.0, width - 48.0 - 72.0 - 16.0 - 150.0 - 16.0)
+        if self._header_detail is not None:
+            self._header_detail.setPreferredMaxLayoutWidth_(text_width)
+        if self._permission_hint is not None:
+            self._permission_hint.setPreferredMaxLayoutWidth_(max(260.0, width - 48.0 - 32.0))
+
+    @objc.python_method
+    def _fitting_content_height(self, width: float) -> float:
+        content = self._content_stack
+        self._prepare_content_width(width)
+        content.setFrameSize_(AppKit.NSMakeSize(width, max(10.0, content.frame().size.height)))
+        content.layoutSubtreeIfNeeded()
+        return float(content.fittingSize().height)
+
+    @objc.python_method
+    def _fit_window_to_content(self, window: Any, root: Any) -> None:
+        """Size the fixed window to its content, capped to the visible screen height."""
+        try:
+            content_height = self._fitting_content_height(self.WIDTH)
+            titlebar = max(0.0, float(window.frame().size.height) - float(root.frame().size.height))
+            visible = AppKit.NSScreen.mainScreen()
+            visible_height = (
+                float(visible.visibleFrame().size.height) if visible is not None else 1000.0
+            )
+            max_frame_height = min(
+                self.MAX_HEIGHT, max(self.MIN_HEIGHT + titlebar, visible_height - 40.0)
+            )
+            max_content_height = max(self.MIN_HEIGHT, max_frame_height - titlebar)
+            final_height = min(max(content_height, self.MIN_HEIGHT), max_content_height)
+            window.setContentSize_(AppKit.NSMakeSize(self.WIDTH, final_height))
+            window.setMaxSize_(AppKit.NSMakeSize(self.WIDTH, final_height + titlebar))
+            window.center()
+            self._layout_scroll_content()
+        except Exception:
+            log.debug("could not fit main window to content", exc_info=True)
+
+    @objc.python_method
     def _layout_scroll_content(self) -> None:
         if self._window is None or self._scroll is None or self._content_stack is None:
             return
         try:
             clip = self._scroll.contentView()
-            clip_size = clip.bounds().size
-            width = max(self.MIN_WIDTH, float(clip_size.width))
-            height = float(clip_size.height)
+            width = max(320.0, float(clip.bounds().size.width))
             content = self._content_stack
-            # Wrapping labels need a preferred width to report the right height.
-            text_width = max(240.0, width - 48.0 - 72.0 - 16.0 - 150.0 - 16.0)
-            if self._header_detail is not None:
-                self._header_detail.setPreferredMaxLayoutWidth_(text_width)
-            if self._permission_hint is not None:
-                self._permission_hint.setPreferredMaxLayoutWidth_(max(260.0, width - 48.0 - 32.0))
-            content.setFrameSize_(AppKit.NSMakeSize(width, max(10.0, content.frame().size.height)))
-            content.layoutSubtreeIfNeeded()
-            fitting_height = float(content.fittingSize().height)
-            content.setFrameSize_(AppKit.NSMakeSize(width, max(height, fitting_height)))
+            # The document view is exactly as tall as its content: extra window height
+            # must stay empty below the content, never as a gap inside the stack.
+            fitted = self._fitting_content_height(width)
+            content.setFrameSize_(AppKit.NSMakeSize(width, max(1.0, fitted)))
             content.layoutSubtreeIfNeeded()
         except Exception:
             log.debug("could not lay out main window content", exc_info=True)

@@ -38,7 +38,14 @@ from .cornix import (
 )
 from .cursor import QuartzCursor, ScreenRect, VirtualCursor, primary_display_rect
 from .input_guard import InputGuardMonitor
-from .ipc import CONTROL_SOCKET_PATH, TRIGGER_ACTIONS, ControlError, ControlServer, send_trigger
+from .ipc import (
+    CONTROL_SOCKET_PATH,
+    TRIGGER_ACTIONS,
+    ControlError,
+    ControlServer,
+    activate_running_instance,
+    send_trigger,
+)
 from .magnet import MacOSAXProvider, NoopAXProvider
 from .runner import TrackingLoop
 
@@ -225,18 +232,37 @@ def _make_loader(path: Path, overrides: Overrides):
 
 
 def _hotkey_summary(config: Config) -> str:
-    hk = config.hotkeys
+    specs = config.hotkeys.to_action_specs()
+    names = {
+        "simple-calibrate": "simple calibrate",
+        "recenter": "recenter",
+        "toggle-pause": "pause",
+        "toggle-magnet": "magnet",
+        "fine-mode": "fine",
+        "calibrate": "full calibrate",
+        "toggle-guard": "guard",
+        "pause": "pause (command)",
+        "resume": "resume (command)",
+        "magnet-on": "magnet on",
+        "magnet-off": "magnet off",
+        "guard-on": "guard on",
+        "guard-off": "guard off",
+        "fine-on": "fine on",
+        "fine-off": "fine off",
+        "toggle-fine": "toggle fine",
+    }
+    order = (
+        "simple-calibrate",
+        "recenter",
+        "toggle-pause",
+        "toggle-magnet",
+        "fine-mode",
+    )
     parts = []
-    if hk.simple_calibrate:
-        parts.append(f"{hk.simple_calibrate} simple calibrate")
-    if hk.recenter:
-        parts.append(f"{hk.recenter} recenter")
-    if hk.pause:
-        parts.append(f"{hk.pause} pause")
-    if hk.magnet_toggle:
-        parts.append(f"{hk.magnet_toggle} magnet")
-    if hk.fine_mode:
-        parts.append(f"{hk.fine_mode} fine")
+    for action_id in order + tuple(aid for aid in specs if aid not in order):
+        label = specs.get(action_id, "")
+        if label:
+            parts.append(f"{label} {names.get(action_id, action_id)}")
     return ", ".join(parts) if parts else "hotkeys disabled"
 
 
@@ -244,24 +270,24 @@ def _startup_message(args: argparse.Namespace, config: Config, has_saved: bool) 
     keys = _hotkey_summary(config)
     if args.calibrate:
         return (
-            "headmouse is running in the menu bar (HM). 5-point calibration starts now: "
-            "follow the spoken prompts (center, left, right, up, down)."
+            "headmouse is running (menu bar icon + Headmouse window). 5-point calibration "
+            "starts now: follow the spoken prompts (center, left, right, up, down)."
         )
     if args.simple_calibrate:
         return (
-            "headmouse is running in the menu bar (HM). Simple calibration (center only) "
-            f"starts now: look at the center of the screen. ({keys})"
+            "headmouse is running (menu bar icon + Headmouse window). Simple calibration "
+            f"(center only) starts now: look at the center of the screen. ({keys})"
         )
     if args.auto_recenter:
         return (
-            "headmouse is running in the menu bar (HM). Auto-recenter will prompt 'center' "
-            f"(1.5s) once your face is stable. ({keys})"
+            "headmouse is running (menu bar icon + Headmouse window). Auto-recenter will prompt "
+            f"'center' (1.5s) once your face is stable. ({keys})"
         )
     if has_saved:
-        return f"headmouse is running in the menu bar (HM) using saved calibration. ({keys})"
+        return f"headmouse is running using saved calibration. ({keys})"
     return (
-        "headmouse is running in the menu bar (HM) with default range (neutral set from first "
-        f"stable face). ({keys})"
+        "headmouse is running with default range (neutral set from first stable face). "
+        f"({keys})"
     )
 
 
@@ -504,6 +530,14 @@ def main(argv: list[str] | None = None) -> int:
         cursor = VirtualCursor(rect)
         ax_provider = NoopAXProvider()
     else:
+        # Launching the GUI while another instance already owns the control socket
+        # should bring that instance's main window to the front instead of running twice.
+        if not args.no_menubar and activate_running_instance(args.socket):
+            print(
+                "headmouse is already running; focused the existing instance "
+                "(an older instance without a main window may still be running)."
+            )
+            return 0
         cursor = QuartzCursor()
         ax_provider = MacOSAXProvider()
 
@@ -534,8 +568,10 @@ def main(argv: list[str] | None = None) -> int:
 
     from .app import HeadMouseApp
 
-    ipc_server = ControlServer(controller, args.socket)
     app = HeadMouseApp(controller, loop, args.config, load)
+    ipc_server = ControlServer(
+        controller, args.socket, on_activate=app.request_show_window
+    )
     loop.on_event = app.on_loop_event
     print(_startup_message(args, config, has_saved))
     ipc_server.start()

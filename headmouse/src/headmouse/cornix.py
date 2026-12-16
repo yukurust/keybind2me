@@ -6,6 +6,8 @@ SWITCH_MATRIX_STATE request returns one bitmask byte per matrix row (bit = colum
 Vial firmware can lock the VIA command set; when locked, the monitor first asks
 the Vial unlock status, starts the unlock flow, and polls for the A+S combo while
 leaving the matrix unpressed.
+The interface is opened through IOKit with kIOHIDOptionsTypeNone (non-exclusive),
+so KeyOverlay, CornixShow and headmouse can share the same Raw HID interface.
 Polling runs on a background daemon thread so the 30 fps tracking loop never blocks
 on BLE latency. Missing BLE connection, denied permissions, timeouts and malformed
 replies only disable Cornix monitoring (with a one-time warning); the rest of
@@ -14,9 +16,12 @@ headmouse keeps working.
 
 from __future__ import annotations
 
+import ctypes
 import logging
+import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -34,8 +39,6 @@ MATRIX_RESPONSE_HEADER = b"\x02\x03"
 MAX_MATRIX_ROWS = REPORT_SIZE - len(MATRIX_REQUEST_HEADER)  # 30 matrix bytes
 MAX_MATRIX_COLS = 8
 MATRIX_REQUEST = MATRIX_REQUEST_HEADER + bytes(REPORT_SIZE - len(MATRIX_REQUEST_HEADER))
-# hidapi's macOS backend expects report ID 0 as the first byte of the write buffer.
-HID_WRITE_PAYLOAD = b"\x00" + MATRIX_REQUEST
 VIAL_COMMAND_PREFIX = 0xFE
 VIAL_CMD_GET_UNLOCK_STATUS = 0x05
 VIAL_CMD_UNLOCK_START = 0x06
@@ -48,17 +51,39 @@ DEFAULT_CORNIX_HOLD_MS = 40.0
 DEFAULT_CORNIX_ROW = 7
 DEFAULT_CORNIX_COL = 5
 HID_READ_TIMEOUT_MS = 120
-# hidapi 0.16.0 on macOS blocks forever for read(timeout_ms=0), so drain reads must use a
-# small positive timeout instead of 0.
+# Drain reads must use a small positive timeout (never an infinite/blocking wait).
 DRAIN_READ_TIMEOUT_MS = 1
 INITIAL_RECONNECT_DELAY_SECONDS = 0.1
 MAX_RECONNECT_DELAY_SECONDS = 1.0
 RECONNECT_DELAY_SECONDS = INITIAL_RECONNECT_DELAY_SECONDS
 MAX_CONSECUTIVE_NO_RESPONSES = 3
+MAX_QUEUED_REPORTS = 256
+
+# IOKit / CoreFoundation constants (see IOKit/hid/IOHIDKeys.h and IOReturn.h).
+_IOKIT_PATH = "/System/Library/Frameworks/IOKit.framework/IOKit"
+_CORE_FOUNDATION_PATH = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+_CF_STRING_ENCODING_UTF8 = 0x08000100
+_CF_NUMBER_SINT32_TYPE = 3
+_IOHID_REPORT_TYPE_OUTPUT = 1
+# kIOHIDOptionsTypeNone (0) opens the interface non-exclusively so other apps
+# (KeyOverlay, CornixShow, ...) can keep using the same Raw HID interface.
+# kIOHIDOptionsTypeSeizeDevice (1), which hidapi used by default, locks them out.
+IOKIT_HID_OPEN_OPTIONS_NONE = 0x00
+IOKIT_HID_MANAGER_MATCHING: tuple[tuple[str, int], ...] = (
+    ("DeviceUsagePage", CORNIX_USAGE_PAGE),
+    ("DeviceUsage", CORNIX_USAGE),
+    ("VendorID", CORNIX_VENDOR_ID),
+    ("ProductID", CORNIX_PRODUCT_ID),
+)
 
 
 class CornixError(RuntimeError):
     """Raw HID access to the Cornix LP failed."""
+
+
+def cornix_hid_matching_criteria() -> dict[str, int]:
+    """IOKit HIDManager matching keys/values for the Cornix LP Vial Raw HID."""
+    return dict(IOKIT_HID_MANAGER_MATCHING)
 
 
 @dataclass(frozen=True)
@@ -216,74 +241,565 @@ class CornixTransport(Protocol):
     def close(self) -> None: ...
 
 
+_IOHID_DEVICE_CALLBACK = ctypes.CFUNCTYPE(
+    None, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p
+)
+_IOHID_REPORT_CALLBACK = ctypes.CFUNCTYPE(
+    None,
+    ctypes.c_void_p,
+    ctypes.c_int,
+    ctypes.c_void_p,
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+    ctypes.POINTER(ctypes.c_uint8),
+    ctypes.c_long,
+)
+
+
+@dataclass(frozen=True)
+class IOKitHIDAPI:
+    """Loaded IOKit / CoreFoundation functions and constants."""
+
+    iokit: Any
+    cf: Any
+    common_modes: Any
+    key_callbacks: Any
+    value_callbacks: Any
+
+
+def _load_iokit_hid() -> IOKitHIDAPI:
+    """Load IOKit HID and CoreFoundation and configure ctypes signatures."""
+    if sys.platform != "darwin":
+        raise CornixError("IOKit raw HID is only available on macOS")
+    try:
+        iokit = ctypes.CDLL(_IOKIT_PATH)
+        cf = ctypes.CDLL(_CORE_FOUNDATION_PATH)
+    except OSError as e:
+        raise CornixError(f"IOKit/CoreFoundation unavailable: {e}") from e
+
+    cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+    cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+    cf.CFNumberCreate.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+    cf.CFNumberCreate.restype = ctypes.c_void_p
+    cf.CFDictionaryCreate.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_ulong,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    cf.CFDictionaryCreate.restype = ctypes.c_void_p
+    cf.CFSetGetCount.argtypes = [ctypes.c_void_p]
+    cf.CFSetGetCount.restype = ctypes.c_ulong
+    cf.CFSetGetValues.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    cf.CFSetGetValues.restype = None
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    cf.CFRelease.restype = None
+    cf.CFRunLoopGetCurrent.argtypes = []
+    cf.CFRunLoopGetCurrent.restype = ctypes.c_void_p
+    cf.CFRunLoopRun.argtypes = []
+    cf.CFRunLoopRun.restype = None
+    cf.CFRunLoopStop.argtypes = [ctypes.c_void_p]
+    cf.CFRunLoopStop.restype = None
+    cf.CFRunLoopWakeUp.argtypes = [ctypes.c_void_p]
+    cf.CFRunLoopWakeUp.restype = None
+
+    iokit.IOHIDManagerCreate.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    iokit.IOHIDManagerCreate.restype = ctypes.c_void_p
+    iokit.IOHIDManagerSetDeviceMatching.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    iokit.IOHIDManagerSetDeviceMatching.restype = None
+    iokit.IOHIDManagerRegisterDeviceMatchingCallback.argtypes = [
+        ctypes.c_void_p,
+        _IOHID_DEVICE_CALLBACK,
+        ctypes.c_void_p,
+    ]
+    iokit.IOHIDManagerRegisterDeviceMatchingCallback.restype = None
+    iokit.IOHIDManagerRegisterDeviceRemovalCallback.argtypes = [
+        ctypes.c_void_p,
+        _IOHID_DEVICE_CALLBACK,
+        ctypes.c_void_p,
+    ]
+    iokit.IOHIDManagerRegisterDeviceRemovalCallback.restype = None
+    iokit.IOHIDManagerRegisterInputReportCallback.argtypes = [
+        ctypes.c_void_p,
+        _IOHID_REPORT_CALLBACK,
+        ctypes.c_void_p,
+    ]
+    iokit.IOHIDManagerRegisterInputReportCallback.restype = None
+    iokit.IOHIDManagerScheduleWithRunLoop.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    iokit.IOHIDManagerScheduleWithRunLoop.restype = None
+    iokit.IOHIDManagerUnscheduleFromRunLoop.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    iokit.IOHIDManagerUnscheduleFromRunLoop.restype = None
+    iokit.IOHIDManagerOpen.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    iokit.IOHIDManagerOpen.restype = ctypes.c_int
+    iokit.IOHIDManagerClose.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    iokit.IOHIDManagerClose.restype = ctypes.c_int
+    iokit.IOHIDManagerCopyDevices.argtypes = [ctypes.c_void_p]
+    iokit.IOHIDManagerCopyDevices.restype = ctypes.c_void_p
+    iokit.IOHIDDeviceSetReport.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_long,
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.c_long,
+    ]
+    iokit.IOHIDDeviceSetReport.restype = ctypes.c_int
+
+    key_callbacks = ctypes.addressof(
+        ctypes.c_char.in_dll(cf, "kCFTypeDictionaryKeyCallBacks")
+    )
+    value_callbacks = ctypes.addressof(
+        ctypes.c_char.in_dll(cf, "kCFTypeDictionaryValueCallBacks")
+    )
+    common_modes = ctypes.c_void_p.in_dll(cf, "kCFRunLoopCommonModes").value
+    if not common_modes:
+        raise CornixError("cannot resolve CFRunLoop common modes")
+    return IOKitHIDAPI(
+        iokit=iokit,
+        cf=cf,
+        common_modes=common_modes,
+        key_callbacks=key_callbacks,
+        value_callbacks=value_callbacks,
+    )
+
+
+class RawHIDDevice(Protocol):
+    """Non-exclusive raw HID device (injectable for unit tests)."""
+
+    def open(self) -> None: ...
+
+    def write(self, payload: bytes) -> None: ...
+
+    def read(self, size: int, *, timeout_ms: int) -> bytes | None: ...
+
+    def close(self) -> None: ...
+
+
+class IOKitRawHIDDevice:
+    """Non-exclusive IOKit raw HID access on a dedicated run-loop thread.
+
+    Opens the Cornix LP Vial interface with ``kIOHIDOptionsTypeNone`` (not
+    ``kIOHIDOptionsTypeSeizeDevice``) so KeyOverlay, CornixShow and headmouse
+    can share the same Raw HID interface. Input reports arrive on the run-loop
+    thread callback and are queued for the polling thread; no main-thread run
+    loop or AppKit state is used.
+    """
+
+    OPEN_TIMEOUT_SECONDS = 2.0
+    STOP_TIMEOUT_SECONDS = 2.0
+
+    def __init__(self) -> None:
+        self._io_lock = threading.Lock()
+        self._cond = threading.Condition(threading.Lock())
+        self._reports: deque[bytes] = deque()
+        self._api: IOKitHIDAPI | None = None
+        self._manager: Any | None = None
+        self._device: Any | None = None
+        self._run_loop: Any | None = None
+        self._loop_thread: threading.Thread | None = None
+        self._ready = threading.Event()
+        self._open_error: str | None = None
+        self._opened = False
+        self._removed = False
+        self._closing = False
+        self._callbacks: tuple[Any, ...] = ()
+        self._cf_objects: list[Any] = []
+
+    # ------------------------------------------------------------------ lifecycle
+    def open(self) -> None:
+        with self._cond:
+            if self._opened:
+                return
+            self._reports.clear()
+            self._removed = False
+            self._closing = False
+            self._open_error = None
+            self._opened = False
+            self._ready.clear()
+        thread = threading.Thread(
+            target=self._loop_main, name="headmouse-cornix-hid", daemon=True
+        )
+        self._loop_thread = thread
+        thread.start()
+        if not self._ready.wait(timeout=self.OPEN_TIMEOUT_SECONDS):
+            self.close()
+            raise CornixError("timed out opening Cornix LP raw HID")
+        with self._cond:
+            error = self._open_error
+            opened = self._opened
+            removed = self._removed
+        if error is not None:
+            self.close()
+            raise CornixError(error)
+        if not opened:
+            self.close()
+            if removed:
+                raise CornixError("Cornix LP raw HID disconnected")
+            raise CornixError(
+                "Cornix LP raw HID interface not found (is the BLE connection up?)"
+            )
+
+    def close(self) -> None:
+        with self._cond:
+            self._closing = True
+            self._cond.notify_all()
+            api = self._api
+            run_loop = self._run_loop
+            thread = self._loop_thread
+        if run_loop and api is not None:
+            try:
+                api.cf.CFRunLoopStop(run_loop)
+                api.cf.CFRunLoopWakeUp(run_loop)
+            except Exception:  # pragma: no cover - defensive
+                log.debug("could not stop Cornix HID run loop", exc_info=True)
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=self.STOP_TIMEOUT_SECONDS)
+            if thread.is_alive():  # pragma: no cover - defensive
+                log.warning(
+                    "Cornix HID run loop did not stop within %.1fs",
+                    self.STOP_TIMEOUT_SECONDS,
+                )
+        with self._cond:
+            if self._loop_thread is thread:
+                self._loop_thread = None
+            self._reports.clear()
+            self._device = None
+            self._manager = None
+            self._opened = False
+            self._cond.notify_all()
+        if thread is None or not thread.is_alive():
+            with self._cond:
+                self._api = None
+                self._run_loop = None
+
+    # ------------------------------------------------------------------ I/O
+    def write(self, payload: bytes) -> None:
+        data = bytes(payload)
+        with self._io_lock:
+            with self._cond:
+                if self._removed:
+                    raise CornixError("Cornix LP raw HID disconnected")
+                if not self._opened or self._device is None or self._api is None:
+                    raise CornixError("Cornix raw HID device is not open")
+                device = self._device
+                api = self._api
+            if not data:
+                raise CornixError("raw HID write failed: empty report")
+            buf = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
+            kr = api.iokit.IOHIDDeviceSetReport(
+                device,
+                _IOHID_REPORT_TYPE_OUTPUT,
+                0,
+                buf,
+                len(data),
+            )
+            if kr != 0:
+                raise CornixError(
+                    f"raw HID write failed: IOReturn {kr} (0x{kr & 0xFFFFFFFF:08x})"
+                )
+
+    def read(self, size: int, *, timeout_ms: int) -> bytes | None:
+        deadline = time.monotonic() + max(0.0, float(timeout_ms) / 1000.0)
+        with self._cond:
+            while True:
+                if self._reports:
+                    data = self._reports.popleft()
+                    return data[:size] if size > 0 else data
+                if self._removed:
+                    raise CornixError("Cornix LP raw HID disconnected")
+                if self._closing or not self._opened:
+                    raise CornixError("Cornix raw HID device is not open")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._cond.wait(timeout=remaining)
+
+    # ------------------------------------------------------------------ run loop thread
+    def _loop_main(self) -> None:
+        api: IOKitHIDAPI | None = None
+        manager: Any | None = None
+        run_loop: Any | None = None
+        try:
+            api = _load_iokit_hid()
+            self._api = api
+            run_loop = api.cf.CFRunLoopGetCurrent()
+            with self._cond:
+                self._run_loop = run_loop
+            manager = api.iokit.IOHIDManagerCreate(None, IOKIT_HID_OPEN_OPTIONS_NONE)
+            if not manager:
+                raise CornixError("cannot create IOKit HID manager")
+            matching = self._build_matching_dict(api)
+            api.iokit.IOHIDManagerSetDeviceMatching(manager, matching)
+            callbacks = self._make_callbacks(api)
+            self._callbacks = callbacks
+            match_cb, remove_cb, report_cb = callbacks
+            api.iokit.IOHIDManagerRegisterDeviceMatchingCallback(manager, match_cb, None)
+            api.iokit.IOHIDManagerRegisterDeviceRemovalCallback(manager, remove_cb, None)
+            api.iokit.IOHIDManagerRegisterInputReportCallback(manager, report_cb, None)
+            api.iokit.IOHIDManagerScheduleWithRunLoop(
+                manager, run_loop, api.common_modes
+            )
+            kr = api.iokit.IOHIDManagerOpen(manager, IOKIT_HID_OPEN_OPTIONS_NONE)
+            if kr != 0:
+                raise CornixError(
+                    "cannot open Cornix LP raw HID (Input Monitoring permission?): "
+                    f"IOReturn {kr} (0x{kr & 0xFFFFFFFF:08x})"
+                )
+            device = self._copy_first_device(api, manager)
+            if device is None:
+                raise CornixError(
+                    "Cornix LP raw HID interface not found (is the BLE connection up?)"
+                )
+            with self._cond:
+                self._device = device
+                self._manager = manager
+                self._opened = True
+            self._ready.set()
+            api.cf.CFRunLoopRun()
+        except Exception as e:
+            with self._cond:
+                self._open_error = str(e) or type(e).__name__
+        finally:
+            # Tear down IOKit handles before waking threads that might read/write.
+            with self._io_lock:
+                with self._cond:
+                    self._opened = False
+                    self._device = None
+                    self._manager = None
+                if api is not None and manager is not None:
+                    if run_loop is not None and getattr(api, "common_modes", None):
+                        try:
+                            api.iokit.IOHIDManagerUnscheduleFromRunLoop(
+                                manager, run_loop, api.common_modes
+                            )
+                        except Exception:  # pragma: no cover - defensive
+                            log.debug("could not unschedule Cornix HID manager", exc_info=True)
+                    try:
+                        api.iokit.IOHIDManagerClose(manager, IOKIT_HID_OPEN_OPTIONS_NONE)
+                    except Exception:  # pragma: no cover - defensive
+                        log.debug("could not close Cornix HID manager", exc_info=True)
+                if api is not None:
+                    for obj in self._cf_objects:
+                        try:
+                            api.cf.CFRelease(obj)
+                        except Exception:  # pragma: no cover - defensive
+                            pass
+                    if manager is not None:
+                        try:
+                            api.cf.CFRelease(manager)
+                        except Exception:  # pragma: no cover - defensive
+                            pass
+            self._cf_objects.clear()
+            self._callbacks = ()
+            with self._cond:
+                self._run_loop = None
+                self._api = None
+                self._ready.set()
+                self._cond.notify_all()
+
+    def _build_matching_dict(self, api: IOKitHIDAPI) -> Any:
+        cf = api.cf
+        criteria = cornix_hid_matching_criteria()
+        keys: list[Any] = []
+        values: list[Any] = []
+        for key, value in criteria.items():
+            cf_key = cf.CFStringCreateWithCString(
+                None, key.encode("utf-8"), _CF_STRING_ENCODING_UTF8
+            )
+            if not cf_key:
+                raise CornixError("cannot create HID matching key")
+            self._cf_objects.append(cf_key)
+            raw_value = ctypes.c_int(int(value))
+            cf_value = cf.CFNumberCreate(
+                None, _CF_NUMBER_SINT32_TYPE, ctypes.byref(raw_value)
+            )
+            if not cf_value:
+                raise CornixError("cannot create HID matching value")
+            self._cf_objects.append(cf_value)
+            keys.append(cf_key)
+            values.append(cf_value)
+        key_arr = (ctypes.c_void_p * len(keys))(*keys)
+        value_arr = (ctypes.c_void_p * len(values))(*values)
+        matching = cf.CFDictionaryCreate(
+            None,
+            key_arr,
+            value_arr,
+            len(keys),
+            api.key_callbacks,
+            api.value_callbacks,
+        )
+        if not matching:
+            raise CornixError("cannot create HID matching dictionary")
+        self._cf_objects.append(matching)
+        return matching
+
+    @staticmethod
+    def _copy_first_device(api: IOKitHIDAPI, manager: Any) -> Any | None:
+        devices = api.iokit.IOHIDManagerCopyDevices(manager)
+        if not devices:
+            return None
+        try:
+            count = int(api.cf.CFSetGetCount(devices))
+            if count <= 0:
+                return None
+            arr = (ctypes.c_void_p * count)()
+            api.cf.CFSetGetValues(devices, arr)
+            return arr[0] or None
+        finally:
+            api.cf.CFRelease(devices)
+
+    def _make_callbacks(self, api: IOKitHIDAPI) -> tuple[Any, Any, Any]:
+        def on_match(context: Any, result: int, sender: Any, device: Any) -> None:
+            try:
+                if result != 0 or not device:
+                    return
+                with self._cond:
+                    if self._device is None and not self._closing:
+                        self._device = device
+            except Exception:  # pragma: no cover - callback must never raise
+                log.debug("Cornix HID match callback failed", exc_info=True)
+
+        def on_remove(context: Any, result: int, sender: Any, device: Any) -> None:
+            try:
+                with self._cond:
+                    current = self._device
+                    if current is not None and device:
+                        try:
+                            if int(device) != int(current):
+                                return
+                        except (TypeError, ValueError):
+                            pass
+                    self._removed = True
+                    self._cond.notify_all()
+                    run_loop = self._run_loop
+                if run_loop:
+                    api.cf.CFRunLoopStop(run_loop)
+            except Exception:  # pragma: no cover - callback must never raise
+                log.debug("Cornix HID removal callback failed", exc_info=True)
+
+        def on_report(
+            context: Any,
+            result: int,
+            sender: Any,
+            report_type: int,
+            report_id: int,
+            report: Any,
+            report_length: int,
+        ) -> None:
+            try:
+                if result != 0 or not report or report_length <= 0:
+                    return
+                length = min(int(report_length), 4096)
+                data = bytes(report[:length])
+                # Some IOKit paths include the report ID byte for report 0.
+                if report_id == 0 and len(data) == REPORT_SIZE + 1 and data[0] == 0:
+                    data = data[1:]
+                with self._cond:
+                    if self._closing:
+                        return
+                    self._reports.append(data)
+                    while len(self._reports) > MAX_QUEUED_REPORTS:
+                        self._reports.popleft()
+                    self._cond.notify_all()
+            except Exception:  # pragma: no cover - callback must never raise
+                log.debug("Cornix HID input report callback failed", exc_info=True)
+
+        return (
+            _IOHID_DEVICE_CALLBACK(on_match),
+            _IOHID_DEVICE_CALLBACK(on_remove),
+            _IOHID_REPORT_CALLBACK(on_report),
+        )
+
+
 class HidCornixTransport:
-    """macOS IOKit HID access through hidapi (``hidapi`` Python package)."""
+    """Cornix LP Vial Raw HID transport (non-exclusive IOKit by default)."""
 
     def __init__(
         self,
         *,
         timeout_ms: int = HID_READ_TIMEOUT_MS,
-        hid_module: Any | None = None,
+        device_factory: Callable[[], RawHIDDevice] | None = None,
     ):
         self._timeout_ms = timeout_ms
-        self._hid_module = hid_module
-        self._device: Any | None = None
+        self._device_factory = device_factory or IOKitRawHIDDevice
+        self._device: RawHIDDevice | None = None
 
     def open(self) -> None:
-        hid = self._hid_module
-        if hid is None:
+        device = self._device_factory()
+        try:
+            device.open()
+        except Exception as e:
             try:
-                import hid as hid_module
-            except Exception as e:  # pragma: no cover - dependency is declared
-                raise CornixError(f"hidapi is unavailable: {e}") from e
-            hid = hid_module
-            self._hid_module = hid
-        try:
-            infos = hid.enumerate(CORNIX_VENDOR_ID, CORNIX_PRODUCT_ID)
-        except Exception as e:
-            raise CornixError(f"cannot enumerate HID devices: {e}") from e
-        match = next(
-            (
-                info
-                for info in infos or ()
-                if info.get("usage_page") == CORNIX_USAGE_PAGE
-                and info.get("usage") == CORNIX_USAGE
-            ),
-            None,
-        )
-        if match is None:
-            raise CornixError(
-                "Cornix LP raw HID interface not found (is the BLE connection up?)"
-            )
-        device = hid.device()
-        try:
-            device.open_path(match["path"])
-        except Exception as e:
+                device.close()
+            except Exception:  # pragma: no cover - defensive
+                pass
+            if isinstance(e, CornixError):
+                raise
             raise CornixError(
                 f"cannot open Cornix LP raw HID (Input Monitoring permission?): {e}"
             ) from e
         self._device = device
 
     def _send_report(self, payload: bytes) -> None:
-        if self._device is None:
+        device = self._device
+        if device is None:
             raise CornixError("Cornix raw HID device is not open")
         try:
-            written = self._device.write(b"\x00" + payload)
+            device.write(payload)
+        except CornixError:
+            raise
         except Exception as e:
             raise CornixError(f"raw HID write failed: {e}") from e
-        if written is None or written < 0:
-            detail = ""
-            try:
-                detail = str(self._device.error())
-            except Exception:  # pragma: no cover - defensive
-                pass
-            raise CornixError(f"raw HID write failed: {detail or 'unknown error'}")
+
+    def _read_report(self, timeout_ms: int) -> bytes | None:
+        device = self._device
+        if device is None:
+            raise CornixError("Cornix raw HID device is not open")
+        try:
+            return device.read(REPORT_SIZE, timeout_ms=timeout_ms)
+        except CornixError:
+            raise
+        except Exception as e:
+            raise CornixError(f"raw HID read failed: {e}") from e
+
+    @staticmethod
+    def _is_other_via_response(raw: bytes, command: int) -> bool:
+        """Whether a report looks like another client's VIA/Vial command reply."""
+        if raw.startswith(MATRIX_RESPONSE_HEADER):
+            return True
+        if not raw:
+            return False
+        first = raw[0]
+        # VIA GET_LAYER_COUNT (0x11) / KEYMAP_GET_BUFFER (0x12) replies.
+        if first in (0x11, 0x12):
+            return True
+        # VIAL_CMD_* replies other than unlock-status/poll start with the prefix.
+        if first == VIAL_COMMAND_PREFIX:
+            return True
+        # VIA GET_PROTOCOL_VERSION (0x01) replies have version >= 0x08 in byte 1;
+        # Vial unlock replies start with a 0/1 unlocked flag, so only skip the
+        # protocol-version shape to avoid confusing unlocked=1 with version 1.
+        if first == 0x01 and len(raw) >= 2 and raw[1] >= 0x08:
+            return True
+        # Other GET_KEYBOARD_VALUE sub-commands (0x02 followed by non-0x03).
+        if first == 0x02 and not raw.startswith(MATRIX_RESPONSE_HEADER):
+            return True
+        return False
 
     def read_matrix(self) -> bytes | None:
         if self._device is None:
             raise CornixError("Cornix raw HID device is not open")
-        # Reports from another client (for example CornixShow) may still be queued.
-        # Discard anything that is already waiting before sending a new request.
+        # Reports from another client (for example CornixShow or KeyOverlay) may
+        # still be queued. Discard anything waiting before sending a new request.
         self._drain_pending()
         self._send_report(MATRIX_REQUEST)
         deadline = time.monotonic() + max(0.001, self._timeout_ms / 1000.0)
@@ -293,24 +809,18 @@ class HidCornixTransport:
             if remaining <= 0:
                 return None
             wait_ms = max(1, int(max(0.0, remaining) * 1000))
-            try:
-                data = self._device.read(REPORT_SIZE, timeout_ms=wait_ms)
-            except Exception as e:
-                raise CornixError(f"raw HID read failed: {e}") from e
+            data = self._read_report(wait_ms)
             if not data:
                 return None
             matrix = parse_matrix_response(data)
             if matrix is not None:
                 latest = matrix
-            # A reply for another Vial command (or a malformed report): ignore it and
-            # keep waiting briefly for our SWITCH_MATRIX_STATE response.
-        # Multiple matrix replies may be queued (for example our request and one from
-        # CornixShow). Consume the rest of the queue and keep the newest state.
+            # A reply for another VIA/Vial command (or a malformed report):
+            # ignore it and keep waiting briefly for our SWITCH_MATRIX_STATE reply.
+        # Multiple matrix replies may be queued (for example our request and one
+        # from CornixShow). Consume the queue and keep the newest matrix state.
         while True:
-            try:
-                data = self._device.read(REPORT_SIZE, timeout_ms=DRAIN_READ_TIMEOUT_MS)
-            except Exception as e:
-                raise CornixError(f"raw HID read failed: {e}") from e
+            data = self._read_report(DRAIN_READ_TIMEOUT_MS)
             if not data:
                 return latest
             matrix = parse_matrix_response(data)
@@ -332,32 +842,22 @@ class HidCornixTransport:
             if remaining <= 0:
                 return None
             wait_ms = max(1, int(max(0.0, remaining) * 1000))
-            try:
-                data = self._device.read(REPORT_SIZE, timeout_ms=wait_ms)
-            except Exception as e:
-                raise CornixError(f"raw HID read failed: {e}") from e
+            data = self._read_report(wait_ms)
             if not data:
                 return None
             raw = bytes(data)
-            if raw.startswith(MATRIX_RESPONSE_HEADER):
-                # Another client's SWITCH_MATRIX_STATE broadcast; keep waiting for Vial.
+            if self._is_other_via_response(raw, command):
                 continue
             response = raw
         # Clear any extra replies so they do not leak into the next request.
         while True:
-            try:
-                data = self._device.read(REPORT_SIZE, timeout_ms=DRAIN_READ_TIMEOUT_MS)
-            except Exception as e:
-                raise CornixError(f"raw HID read failed: {e}") from e
+            data = self._read_report(DRAIN_READ_TIMEOUT_MS)
             if not data:
                 return response
 
     def _drain_pending(self) -> None:
         while True:
-            try:
-                data = self._device.read(REPORT_SIZE, timeout_ms=DRAIN_READ_TIMEOUT_MS)
-            except Exception as e:
-                raise CornixError(f"raw HID read failed: {e}") from e
+            data = self._read_report(DRAIN_READ_TIMEOUT_MS)
             if not data:
                 return
 

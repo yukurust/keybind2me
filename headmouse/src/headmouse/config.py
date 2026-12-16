@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import tempfile
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -27,12 +28,10 @@ from .cornix import (
     CornixSettings,
 )
 from .hotkey import (
-    DEFAULT_FINE_MODE_BINDING,
-    DEFAULT_MAGNET_TOGGLE_BINDING,
-    DEFAULT_PAUSE_BINDING,
-    DEFAULT_RECENTER_BINDING,
-    DEFAULT_SIMPLE_CALIBRATE_BINDING,
     FINE_MODE_HOTKEY_LABEL,
+    HOTKEY_ACTION_IDS,
+    HOTKEY_ACTIONS,
+    LEGACY_HOTKEY_KEYS,
     MAGNET_TOGGLE_HOTKEY_LABEL,
     PAUSE_HOTKEY_LABEL,
     RECENTER_HOTKEY_LABEL,
@@ -41,6 +40,14 @@ from .hotkey import (
     HotkeyBindings,
     HotkeyError,
     parse_hotkey,
+)
+from .input_device import (
+    DeviceExclusionError,
+    ExcludedDevice,
+    excluded_device_from_config,
+    excluded_devices_from_config,
+    exclusion_key,
+    normalize_excluded_devices,
 )
 from .input_guard import DEFAULT_TIMEOUT_MS as DEFAULT_INPUT_GUARD_TIMEOUT_MS
 from .input_guard import InputGuardSettings
@@ -95,36 +102,118 @@ class FineModeConfig:
 
 @dataclass(frozen=True)
 class HotkeyConfig:
+    # The five original fields keep their names so existing code and tests keep working.
+    # New actions use their own fields; the one-shot ``pause`` command is ``pause_once``
+    # because the legacy ``pause`` attribute means the pause/resume toggle action.
     pause: str = PAUSE_HOTKEY_LABEL
     recenter: str = RECENTER_HOTKEY_LABEL
     simple_calibrate: str = SIMPLE_CALIBRATE_HOTKEY_LABEL
     magnet_toggle: str = MAGNET_TOGGLE_HOTKEY_LABEL
     fine_mode: str = FINE_MODE_HOTKEY_LABEL
+    calibrate: str = ""
+    pause_once: str = ""
+    resume: str = ""
+    magnet_on: str = ""
+    magnet_off: str = ""
+    guard_on: str = ""
+    guard_off: str = ""
+    toggle_guard: str = ""
+    fine_on: str = ""
+    fine_off: str = ""
+    toggle_fine: str = ""
     warnings: tuple[str, ...] = field(default=(), compare=False, repr=False)
 
-    def to_dict(self) -> dict[str, str]:
+    def to_action_specs(self) -> dict[str, str]:
         return {
-            "pause": self.pause,
-            "recenter": self.recenter,
-            "simple_calibrate": self.simple_calibrate,
-            "magnet_toggle": self.magnet_toggle,
-            "fine_mode": self.fine_mode,
+            action_id: getattr(self, _HOTKEY_FIELD_BY_ACTION[action_id])
+            for action_id in HOTKEY_ACTION_IDS
         }
 
-    def bindings(self) -> HotkeyBindings:
-        def _safe(spec: str, fallback: HotkeyBinding) -> HotkeyBinding | None:
-            try:
-                return parse_hotkey(spec)
-            except HotkeyError:
-                return fallback
+    def to_dict(self) -> dict[str, Any]:
+        return {"bindings": self.to_action_specs()}
 
-        return HotkeyBindings(
-            pause=_safe(self.pause, DEFAULT_PAUSE_BINDING),
-            recenter=_safe(self.recenter, DEFAULT_RECENTER_BINDING),
-            simple_calibrate=_safe(self.simple_calibrate, DEFAULT_SIMPLE_CALIBRATE_BINDING),
-            magnet_toggle=_safe(self.magnet_toggle, DEFAULT_MAGNET_TOGGLE_BINDING),
-            fine_mode=_safe(self.fine_mode, DEFAULT_FINE_MODE_BINDING),
+    @classmethod
+    def from_action_specs(cls, specs: Mapping[str, str]) -> HotkeyConfig:
+        """Validate and normalize all action specs; missing actions take their defaults."""
+        unknown = sorted(set(specs) - set(HOTKEY_ACTION_IDS))
+        if unknown:
+            raise ConfigError(f"unknown hotkey action: {unknown[0]!r}")
+        values: dict[str, str] = {}
+        seen: dict[tuple[int, int], str] = {}
+        for action in HOTKEY_ACTIONS:
+            default_spec = action.default.label if action.default is not None else ""
+            spec = specs.get(action.action_id, default_spec)
+            if spec is None:
+                spec = ""
+            if not isinstance(spec, str):
+                raise ConfigError(
+                    f"hotkeys.{action.action_id}: must be a string or null, got {spec!r}"
+                )
+            try:
+                binding = parse_hotkey(spec)
+            except HotkeyError as e:
+                raise ConfigError(f"hotkeys.{action.action_id}: {e}") from e
+            if binding is None:
+                values[action.action_id] = ""
+                continue
+            signature = (binding.keycode, binding.modifiers)
+            if signature in seen:
+                raise ConfigError(
+                    f"hotkeys.{action.action_id} ({binding.label}) conflicts with "
+                    f"{seen[signature]}"
+                )
+            seen[signature] = action.action_id
+            values[action.action_id] = binding.label
+        return cls(
+            **{
+                _HOTKEY_FIELD_BY_ACTION[action_id]: values[action_id]
+                for action_id in HOTKEY_ACTION_IDS
+            }
         )
+
+    def spec_for(self, action_id: str) -> str:
+        if action_id not in _HOTKEY_FIELD_BY_ACTION:
+            raise KeyError(action_id)
+        return str(getattr(self, _HOTKEY_FIELD_BY_ACTION[action_id]))
+
+    @property
+    def toggle_pause(self) -> str:
+        return self.pause
+
+    @property
+    def toggle_magnet(self) -> str:
+        return self.magnet_toggle
+
+    def bindings(self) -> HotkeyBindings:
+        values: dict[str, HotkeyBinding | None] = {}
+        for action in HOTKEY_ACTIONS:
+            spec = getattr(self, _HOTKEY_FIELD_BY_ACTION[action.action_id])
+            try:
+                binding = parse_hotkey(spec)
+            except HotkeyError:
+                binding = action.default
+            values[action.action_id] = binding
+        return HotkeyBindings(bindings=values)
+
+
+_HOTKEY_FIELD_BY_ACTION: dict[str, str] = {
+    "toggle-pause": "pause",
+    "simple-calibrate": "simple_calibrate",
+    "recenter": "recenter",
+    "calibrate": "calibrate",
+    "toggle-magnet": "magnet_toggle",
+    "toggle-guard": "toggle_guard",
+    "fine-mode": "fine_mode",
+    "pause": "pause_once",
+    "resume": "resume",
+    "magnet-on": "magnet_on",
+    "magnet-off": "magnet_off",
+    "guard-on": "guard_on",
+    "guard-off": "guard_off",
+    "fine-on": "fine_on",
+    "fine-off": "fine_off",
+    "toggle-fine": "toggle_fine",
+}
 
 
 @dataclass(frozen=True)
@@ -189,6 +278,10 @@ class Config:
             "input_guard": {
                 "enabled": self.input_guard.enabled,
                 "timeout_ms": self.input_guard.timeout_ms,
+                "excluded_devices": [
+                    device.to_config_entry()
+                    for device in self.input_guard.excluded_devices
+                ],
             },
             "hotkeys": self.hotkeys.to_dict(),
             "voice_prompts": self.voice_prompts,
@@ -212,7 +305,13 @@ def _section(data: dict[str, Any], key: str) -> dict[str, Any]:
 
 
 def _hotkeys_from_dict(data: dict[str, Any]) -> HotkeyConfig:
-    """Parse ``hotkeys`` resiliently: invalid values warn and fall back instead of crashing."""
+    """Parse ``hotkeys`` resiliently: invalid values warn and fall back instead of crashing.
+
+    The canonical format is ``{"hotkeys": {"bindings": {action_id: shortcut}}}``. Flat action
+    IDs directly under ``hotkeys`` are also accepted, and the original flat keys (``pause``,
+    ``recenter``, ``simple_calibrate``, ``magnet_toggle``, ``fine_mode``) are read for
+    backwards compatibility. Explicit bindings win over untouched defaults on collisions.
+    """
     if "hotkeys" not in data or data["hotkeys"] is None:
         return HotkeyConfig()
     raw = data["hotkeys"]
@@ -221,61 +320,97 @@ def _hotkeys_from_dict(data: dict[str, Any]) -> HotkeyConfig:
         log.warning("hotkey config: %s", msg)
         return HotkeyConfig(warnings=(msg,))
 
-    defaults: dict[str, HotkeyBinding] = {
-        "pause": DEFAULT_PAUSE_BINDING,
-        "recenter": DEFAULT_RECENTER_BINDING,
-        "simple_calibrate": DEFAULT_SIMPLE_CALIBRATE_BINDING,
-        "magnet_toggle": DEFAULT_MAGNET_TOGGLE_BINDING,
-        "fine_mode": DEFAULT_FINE_MODE_BINDING,
-    }
     warnings: list[str] = []
-    for unknown in sorted(set(raw) - set(defaults)):
+
+    nested = raw.get("bindings")
+    nested_entries: dict[str, Any] = {}
+    if nested is not None:
+        if isinstance(nested, dict):
+            nested_entries = dict(nested)
+            for unknown in sorted(set(nested_entries) - set(HOTKEY_ACTION_IDS)):
+                msg = f"hotkeys.bindings.{unknown}: unknown hotkey action (ignored)"
+                log.warning("hotkey config: %s", msg)
+                warnings.append(msg)
+        else:
+            msg = (
+                f"'hotkeys.bindings' must be an object, got {type(nested).__name__}; "
+                "ignored"
+            )
+            log.warning("hotkey config: %s", msg)
+            warnings.append(msg)
+
+    known_section_keys = set(LEGACY_HOTKEY_KEYS) | set(HOTKEY_ACTION_IDS) | {"bindings"}
+    for unknown in sorted(set(raw) - known_section_keys):
         msg = f"hotkeys.{unknown}: unknown hotkey action (ignored)"
         log.warning("hotkey config: %s", msg)
         warnings.append(msg)
 
+    # Flat action IDs are accepted as well, except names that are legacy aliases
+    # (notably "pause", which in the old format means the pause/resume toggle).
+    flat_entries = {
+        key: value
+        for key, value in raw.items()
+        if key in HOTKEY_ACTION_IDS and key not in LEGACY_HOTKEY_KEYS
+    }
+    legacy_entries = {
+        action_id: raw[legacy_name]
+        for legacy_name, action_id in LEGACY_HOTKEY_KEYS.items()
+        if legacy_name in raw
+    }
+    explicit_raw: dict[str, Any] = {}
+    explicit_raw.update(legacy_entries)
+    explicit_raw.update(flat_entries)
+    explicit_raw.update(nested_entries)
+
     parsed: dict[str, tuple[HotkeyBinding | None, bool]] = {}
-    for name, default_binding in defaults.items():
-        if name not in raw:
-            parsed[name] = (default_binding, False)
+    for action in HOTKEY_ACTIONS:
+        action_id = action.action_id
+        default_binding = action.default
+        if action_id not in explicit_raw:
+            parsed[action_id] = (default_binding, False)
             continue
-        val = raw[name]
+        val = explicit_raw[action_id]
         try:
             binding = parse_hotkey(val)
-            parsed[name] = (binding, True)
+            parsed[action_id] = (binding, True)
         except HotkeyError as e:
-            msg = f"hotkeys.{name}: {e}; using default {default_binding.label}"
+            if default_binding is not None:
+                msg = f"hotkeys.{action_id}: {e}; using default {default_binding.label}"
+            else:
+                msg = f"hotkeys.{action_id}: {e}; leaving unassigned"
             log.warning("hotkey config: %s", msg)
             warnings.append(msg)
-            parsed[name] = (default_binding, False)
+            parsed[action_id] = (default_binding, False)
 
     # Check collisions: explicit user bindings take priority over untouched defaults.
     used: dict[tuple[int, int], str] = {}
     resolved: dict[str, str] = {}
-    # Process explicit entries first, then defaults, preserving action order within each group.
-    order = [k for k in defaults if parsed[k][1]] + [k for k in defaults if not parsed[k][1]]
-    for name in order:
-        binding, _explicit = parsed[name]
+    order = [action.action_id for action in HOTKEY_ACTIONS if parsed[action.action_id][1]]
+    order += [action.action_id for action in HOTKEY_ACTIONS if not parsed[action.action_id][1]]
+    for action_id in order:
+        binding, _explicit = parsed[action_id]
         if binding is None:
-            resolved[name] = ""
+            resolved[action_id] = ""
             continue
         sig = (binding.keycode, binding.modifiers)
         if sig in used:
             other = used[sig]
-            msg = f"hotkeys.{name} ({binding.label}) conflicts with {other}; disabled {name} hotkey"
+            msg = (
+                f"hotkeys.{action_id} ({binding.label}) conflicts with {other}; "
+                f"disabled {action_id} hotkey"
+            )
             log.warning("hotkey config: %s", msg)
             warnings.append(msg)
-            resolved[name] = ""
+            resolved[action_id] = ""
         else:
-            used[sig] = name
-            resolved[name] = binding.label
+            used[sig] = action_id
+            resolved[action_id] = binding.label
 
     return HotkeyConfig(
-        pause=resolved["pause"],
-        recenter=resolved["recenter"],
-        simple_calibrate=resolved["simple_calibrate"],
-        magnet_toggle=resolved["magnet_toggle"],
-        fine_mode=resolved["fine_mode"],
+        **{
+            _HOTKEY_FIELD_BY_ACTION[action_id]: resolved[action_id]
+            for action_id in HOTKEY_ACTION_IDS
+        },
         warnings=tuple(warnings),
     )
 
@@ -357,7 +492,15 @@ def _input_guard_from_dict(data: dict[str, Any]) -> InputGuardConfig:
         raise ConfigError(
             f"'input_guard.timeout_ms' must be > 0, got {timeout_raw!r}"
         )
-    return InputGuardConfig(enabled=enabled, timeout_ms=float(timeout_raw))
+    try:
+        excluded_devices = excluded_devices_from_config(raw.get("excluded_devices", []))
+    except DeviceExclusionError as e:
+        raise ConfigError(f"'input_guard.excluded_devices': {e}") from e
+    return InputGuardConfig(
+        enabled=enabled,
+        timeout_ms=float(timeout_raw),
+        excluded_devices=excluded_devices,
+    )
 
 
 def _cornix_cell_from_dict(entry: Any, index: int) -> CornixCell:
@@ -546,6 +689,111 @@ def save_calibration(calibration: Calibration, path: Path = CONFIG_PATH) -> None
         raise ConfigError(f"{path} is not valid JSON ({e}); not overwriting it") from e
     data["calibration"] = calibration.as_dict()
     _atomic_write(path, json.dumps(data, indent=2) + "\n")
+
+
+def save_hotkeys(config: HotkeyConfig, path: Path = CONFIG_PATH) -> None:
+    """Atomically store the shortcut bindings under ``hotkeys.bindings``.
+
+    Everything else in the file (including unknown fields) is kept as the user wrote it.
+    Legacy hotkey keys are migrated to the new format. The resulting config is validated
+    before writing, and a broken/non-object file is never overwritten.
+    """
+    path = Path(path)
+    normalized = HotkeyConfig.from_action_specs(config.to_action_specs())
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ConfigError(f"{path}: top level is not an object; not overwriting it")
+    except FileNotFoundError:
+        data = Config().to_dict()
+        del data["calibration"]
+    except json.JSONDecodeError as e:
+        raise ConfigError(f"{path} is not valid JSON ({e}); not overwriting it") from e
+
+    raw_section = data.get("hotkeys")
+    section: dict[str, Any] = dict(raw_section) if isinstance(raw_section, dict) else {}
+    # Migrate away from the old flat keys / flat action IDs so there is one source of truth.
+    for legacy_name in LEGACY_HOTKEY_KEYS:
+        section.pop(legacy_name, None)
+    for action_id in HOTKEY_ACTION_IDS:
+        section.pop(action_id, None)
+    existing_bindings = section.get("bindings")
+    bindings_section = (
+        dict(existing_bindings) if isinstance(existing_bindings, dict) else {}
+    )
+    bindings_section.update(normalized.to_action_specs())
+    section["bindings"] = bindings_section
+    data["hotkeys"] = section
+    try:
+        config_from_dict(data)
+    except ConfigError as e:
+        raise ConfigError(f"refusing to save invalid config: {e}") from e
+    _atomic_write(path, json.dumps(data, indent=2) + "\n")
+
+
+def save_input_guard_exclusions(
+    excluded_devices: Iterable[ExcludedDevice],
+    path: Path = CONFIG_PATH,
+) -> tuple[ExcludedDevice, ...]:
+    """Atomically store only ``input_guard.excluded_devices`` in the config file.
+
+    Other ``input_guard`` fields (enabled / timeout_ms), unknown fields and every other
+    section are kept exactly as the user wrote them. A missing file is created from the
+    defaults (without a calibration); a broken or invalid file is never overwritten.
+    """
+    path = Path(path)
+    normalized = normalize_excluded_devices(excluded_devices)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ConfigError(f"{path}: top level is not an object; not overwriting it")
+    except FileNotFoundError:
+        data = Config().to_dict()
+        del data["calibration"]
+    except json.JSONDecodeError as e:
+        raise ConfigError(f"{path} is not valid JSON ({e}); not overwriting it") from e
+
+    raw_section = data.get("input_guard")
+    raw_excluded: Any = None
+    if raw_section is None:
+        section: dict[str, Any] = {}
+    elif isinstance(raw_section, dict):
+        section = dict(raw_section)
+        raw_excluded = section.get("excluded_devices")
+    else:
+        raise ConfigError(
+            f"'input_guard' must be an object, got {raw_section!r}; not overwriting it"
+        )
+    # Preserve unknown fields attached to existing entries with the same condition.
+    extras_by_key: dict[tuple[int | None, int | None, str], dict[str, Any]] = {}
+    if isinstance(raw_excluded, list):
+        for raw_entry in raw_excluded:
+            if not isinstance(raw_entry, dict):
+                continue
+            try:
+                parsed = excluded_device_from_config(raw_entry)
+            except DeviceExclusionError:
+                continue
+            extras = {
+                key: value
+                for key, value in raw_entry.items()
+                if key not in ("name", "vendor_id", "product_id")
+            }
+            if extras:
+                extras_by_key[exclusion_key(parsed)] = extras
+    entries: list[dict[str, Any]] = []
+    for device in normalized:
+        entry = dict(extras_by_key.get(exclusion_key(device), {}))
+        entry.update(device.to_config_entry())
+        entries.append(entry)
+    section["excluded_devices"] = entries
+    data["input_guard"] = section
+    try:
+        config_from_dict(data)
+    except ConfigError as e:
+        raise ConfigError(f"refusing to save invalid config: {e}") from e
+    _atomic_write(path, json.dumps(data, indent=2) + "\n")
+    return normalized
 
 
 def save_cornix_fine_keys(

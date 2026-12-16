@@ -1,35 +1,40 @@
-"""Menu bar app (rumps). Runs on the main thread; tracking runs in a worker thread."""
+"""Menu bar app (rumps) + native main window (AppKit). Runs on the main thread.
+
+Tracking runs in a worker thread. The menu bar status item uses a native template SF Symbol
+(no text) and the main window is a standard macOS window with native controls.
+"""
 
 from __future__ import annotations
 
 import logging
 import signal
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 import rumps
 
-from .config import Config, ConfigError
+from . import permissions, resources
+from .config import (
+    Config,
+    ConfigError,
+    HotkeyConfig,
+    save_hotkeys,
+    save_input_guard_exclusions,
+)
 from .controller import Controller, State
 from .cornix import format_unlock_combo
 from .cursor import accessibility_trusted
 from .hotkey import GlobalHotkey
+from .input_device import ExcludedDevice
+from .input_device import list_hid_devices as discover_hid_devices
+from .ipc import dispatch_command
+from .permissions import PermissionSnapshot
 from .runner import TrackingLoop
+from .ui_model import WindowActions, build_window_snapshot, menu_bar_symbol
 
 log = logging.getLogger(__name__)
-
-_TITLES = {
-    State.CALIBRATING: "HM 🎯",
-    State.SIMPLE_CALIBRATING: "HM 🎯",
-    State.RECENTERING: "HM 🎯",
-    State.RUNNING: "HM ●",
-    State.PAUSED: "HM ⏸",
-    State.DARK_PAUSED: "HM ⏸",
-    State.INPUT_GUARDED: "HM ⏸",
-    State.FACE_LOST: "HM ◌",
-}
 
 
 def _with_hotkey(title: str, hotkey_label: str) -> str:
@@ -37,11 +42,11 @@ def _with_hotkey(title: str, hotkey_label: str) -> str:
 
 
 class _CornixLockPrompt:
-    """Small floating, non-activating panel asking the user to unlock the Cornix LP."""
+    """Floating, non-activating HUD panel asking the user to unlock the Cornix LP."""
 
     FADE_SECONDS = 0.3
     WIDTH = 440.0
-    HEIGHT = 128.0
+    HEIGHT = 150.0
     TITLE = "Cornix のロックを解除してください"
 
     def __init__(self) -> None:
@@ -56,7 +61,6 @@ class _CornixLockPrompt:
         if self._panel is not None:
             return
         import AppKit
-        import Quartz
 
         screen = AppKit.NSScreen.mainScreen()
         if screen is None:
@@ -91,23 +95,56 @@ class _CornixLockPrompt:
         panel.setCollectionBehavior_(behavior)
         panel.setAlphaValue_(0.0)
 
-        view = AppKit.NSView.alloc().initWithFrame_(AppKit.NSMakeRect(0, 0, width, height))
-        view.setWantsLayer_(True)
-        layer = view.layer()
-        if layer is not None:
-            layer.setCornerRadius_(18.0)
-            layer.setMasksToBounds_(True)
-            layer.setBackgroundColor_(
-                Quartz.CGColorCreateGenericRGB(
-                    0.08,
-                    0.08,
-                    0.10,
-                    0.90,
+        effect = AppKit.NSVisualEffectView.alloc().initWithFrame_(
+            AppKit.NSMakeRect(0.0, 0.0, width, height)
+        )
+        material = getattr(
+            AppKit,
+            "NSVisualEffectMaterialHUDWindow",
+            getattr(AppKit, "NSVisualEffectMaterialPopover", 6),
+        )
+        effect.setMaterial_(material)
+        effect.setBlendingMode_(
+            getattr(AppKit, "NSVisualEffectBlendingModeBehindWindow", 0)
+        )
+        effect.setState_(getattr(AppKit, "NSVisualEffectStateActive", 1))
+        try:
+            effect.setWantsLayer_(True)
+            layer = effect.layer()
+            if layer is not None:
+                layer.setCornerRadius_(16.0)
+                layer.setMasksToBounds_(True)
+        except Exception:
+            log.debug("could not configure HUD panel rounding", exc_info=True)
+
+        icon_size = 22.0
+        icon = AppKit.NSImageView.alloc().initWithFrame_(
+            AppKit.NSMakeRect((width - icon_size) / 2.0, height - 48.0, icon_size, icon_size)
+        )
+        image = AppKit.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
+            "lock.fill", None
+        )
+        if image is not None:
+            try:
+                config = AppKit.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
+                    19.0, getattr(AppKit, "NSFontWeightMedium", 0.23)
                 )
-            )
+                if config is not None:
+                    configured = image.imageWithSymbolConfiguration_(config)
+                    if configured is not None:
+                        image = configured
+            except Exception:
+                log.debug("could not configure HUD symbol", exc_info=True)
+            icon.setImage_(image)
+            icon.setImageScaling_(getattr(AppKit, "NSImageScaleProportionallyUpOrDown", 3))
+            try:
+                icon.setContentTintColor_(AppKit.NSColor.labelColor())
+            except Exception:
+                pass
+        effect.addSubview_(icon)
 
         title = AppKit.NSTextField.alloc().initWithFrame_(
-            AppKit.NSMakeRect(20.0, 68.0, width - 40.0, 30.0)
+            AppKit.NSMakeRect(20.0, 66.0, width - 40.0, 28.0)
         )
         title.setStringValue_(self.TITLE)
         title.setBezeled_(False)
@@ -115,11 +152,16 @@ class _CornixLockPrompt:
         title.setEditable_(False)
         title.setSelectable_(False)
         title.setAlignment_(getattr(AppKit, "NSTextAlignmentCenter", 1))
-        title.setFont_(AppKit.NSFont.boldSystemFontOfSize_(18.0))
-        title.setTextColor_(AppKit.NSColor.whiteColor())
+        title.setFont_(
+            AppKit.NSFont.systemFontOfSize_weight_(
+                17.0, getattr(AppKit, "NSFontWeightSemibold", 0.30)
+            )
+        )
+        title.setTextColor_(AppKit.NSColor.labelColor())
+        title.setLineBreakMode_(getattr(AppKit, "NSLineBreakByTruncatingTail", 4))
 
         hint = AppKit.NSTextField.alloc().initWithFrame_(
-            AppKit.NSMakeRect(20.0, 32.0, width - 40.0, 24.0)
+            AppKit.NSMakeRect(20.0, 36.0, width - 40.0, 22.0)
         )
         hint.setStringValue_("A と S を同時に押し続けてください")
         hint.setBezeled_(False)
@@ -127,12 +169,13 @@ class _CornixLockPrompt:
         hint.setEditable_(False)
         hint.setSelectable_(False)
         hint.setAlignment_(getattr(AppKit, "NSTextAlignmentCenter", 1))
-        hint.setFont_(AppKit.NSFont.systemFontOfSize_(13.5))
-        hint.setTextColor_(AppKit.NSColor.colorWithCalibratedWhite_alpha_(0.86, 1.0))
+        hint.setFont_(AppKit.NSFont.systemFontOfSize_(13.0))
+        hint.setTextColor_(AppKit.NSColor.secondaryLabelColor())
+        hint.setLineBreakMode_(getattr(AppKit, "NSLineBreakByTruncatingTail", 4))
 
-        view.addSubview_(title)
-        view.addSubview_(hint)
-        panel.setContentView_(view)
+        effect.addSubview_(title)
+        effect.addSubview_(hint)
+        panel.setContentView_(effect)
         self._panel = panel
         self._title_label = title
         self._hint_label = hint
@@ -206,8 +249,18 @@ class HeadMouseApp(rumps.App):
         loop: TrackingLoop,
         config_path: Path,
         reload_config: Callable[[], Config | tuple[Config, bool]],
+        *,
+        window_factory: Callable[[WindowActions], Any] | None = None,
+        permission_provider: Callable[[], PermissionSnapshot] | None = None,
     ):
-        super().__init__("HM", quit_button=None)
+        menubar_icon = resources.find_resource("assets", "menubar-icon.png")
+        super().__init__(
+            "Headmouse",
+            title=None,
+            icon=str(menubar_icon) if menubar_icon is not None else None,
+            template=True if menubar_icon is not None else None,
+            quit_button=None,
+        )
         self._controller = controller
         self._loop = loop
         self._config_path = config_path
@@ -216,15 +269,25 @@ class HeadMouseApp(rumps.App):
         self._notice: str | None = None  # transient problem to show in the status line
         self._lock_prompt: _CornixLockPrompt | None = None
         self._hotkey = GlobalHotkey(
-            self._on_hotkey,
-            self._on_recenter_hotkey,
-            self._on_simple_calibrate_hotkey,
-            self._on_magnet_toggle_hotkey,
-            on_fine_mode=self._on_fine_mode_hotkey,
+            on_action=self._on_hotkey_action,
+            hold_handlers={"fine-mode": self._on_fine_mode_hotkey},
             bindings=controller.config.hotkeys.bindings(),
         )
+        self._window_factory = window_factory
+        self._permission_provider = permission_provider or permissions.query_permissions
+        self._window: Any | None = None
+        self._permissions: PermissionSnapshot | None = None
+        self._tick_count = 0
+        self._pending_show_window = False
+        self._state_key = controller.state.value
+        self._menu_bar_symbol_name = "cursorarrow.rays"
+        self._main_menu_refs: dict[str, Any] | None = None
+        self._delegate_bridge: Any | None = None
 
         hk = controller.config.hotkeys
+        self._open_item = rumps.MenuItem(
+            "Open Headmouse", callback=self._on_open_window, key="o"
+        )
         self._status_item = rumps.MenuItem("Starting…")
         self._cal_status_item = rumps.MenuItem(self._controller.calibration_status)
         self._magnet_status_item = rumps.MenuItem(self._controller.magnet_status)
@@ -239,6 +302,7 @@ class HeadMouseApp(rumps.App):
         self._magnet_item = rumps.MenuItem(
             _with_hotkey("Magnet snap", hk.magnet_toggle), callback=self._on_toggle_magnet
         )
+        self._guard_item = rumps.MenuItem("Input guard", callback=self._on_toggle_guard)
         self._simple_cal_item = rumps.MenuItem(
             _with_hotkey("Simple calibration (center only)", hk.simple_calibrate),
             callback=self._on_simple_calibrate,
@@ -248,6 +312,8 @@ class HeadMouseApp(rumps.App):
             callback=self._on_recenter,
         )
         self.menu = [
+            self._open_item,
+            None,
             self._status_item,
             self._cal_status_item,
             self._magnet_status_item,
@@ -259,6 +325,7 @@ class HeadMouseApp(rumps.App):
             None,
             self._pause_item,
             self._magnet_item,
+            self._guard_item,
             self._simple_cal_item,
             self._recenter_item,
             rumps.MenuItem("Full calibration", callback=self._on_recalibrate),
@@ -271,12 +338,26 @@ class HeadMouseApp(rumps.App):
         self._timer = rumps.Timer(self._tick, 0.25)
         self._first_tick = True
 
+    # ------------------------------------------------------------------ read-only state
+    @property
+    def state_key(self) -> str:
+        """Current normalized state key (also used to pick the menu bar symbol)."""
+        return self._state_key
+
+    @property
+    def menu_bar_symbol(self) -> str:
+        return menu_bar_symbol(
+            self._state_key, fatal=bool(self._fatal), notice=bool(self._notice)
+        )
+
+    # ------------------------------------------------------------------ menu labels
     def _sync_hotkey_labels(self) -> None:
         hk = self._controller.config.hotkeys
         verb = "Resume" if self._controller.state == State.PAUSED else "Pause"
         self._pause_item.title = _with_hotkey(verb, hk.pause)
         self._magnet_item.title = _with_hotkey("Magnet snap", hk.magnet_toggle)
         self._magnet_item.state = 1 if self._controller.magnet_enabled else 0
+        self._guard_item.state = 1 if self._controller.config.input_guard.enabled else 0
         self._simple_cal_item.title = _with_hotkey(
             "Simple calibration (center only)", hk.simple_calibrate
         )
@@ -302,20 +383,188 @@ class HeadMouseApp(rumps.App):
 
     # ------------------------------------------------------------------ main thread
     def run(self, **options) -> None:  # type: ignore[override]
-        # No Dock icon / app switcher entry for the python process.
         try:
             import AppKit
 
-            AppKit.NSApplication.sharedApplication().setActivationPolicy_(
-                AppKit.NSApplicationActivationPolicyAccessory
-            )
+            nsapp = AppKit.NSApplication.sharedApplication()
+            # A regular app: Dock icon, application menu, and a standard main window.
+            nsapp.setActivationPolicy_(getattr(AppKit, "NSApplicationActivationPolicyRegular", 0))
         except Exception:
-            log.debug("could not set accessory activation policy", exc_info=True)
+            log.debug("could not set regular activation policy", exc_info=True)
         # Install the global pointer monitor on the main thread before the event loop runs.
         self._controller.start_input_guard()
         signal.signal(signal.SIGTERM, lambda *_: self._quit())
+        try:
+            from rumps.rumps import events as rumps_events
+
+            rumps_events.before_start.register(self._on_before_start)
+        except Exception:
+            log.debug("could not register rumps before_start handler", exc_info=True)
         self._timer.start()
         super().run(**options)
+
+    def _on_before_start(self) -> None:
+        try:
+            self._install_menu_and_icon()
+        except Exception:
+            log.exception("could not install the application menu or menu bar icon")
+        try:
+            self.show_main_window()
+        except Exception:
+            log.exception("could not show the main window")
+
+    def _install_menu_and_icon(self) -> None:
+        import AppKit
+
+        from .app_menus import (
+            install_app_delegate_bridge,
+            install_standard_main_menu,
+            set_dev_app_icon,
+        )
+
+        nsapp = AppKit.NSApplication.sharedApplication()
+        set_dev_app_icon()
+        self._main_menu_refs = install_standard_main_menu(
+            nsapp, on_open_window=self._on_open_window, on_quit=self._quit
+        )
+        self._delegate_bridge = install_app_delegate_bridge(
+            nsapp, nsapp.delegate(), self._on_open_window
+        )
+        self._apply_menu_bar_icon(force=True)
+
+    def _apply_menu_bar_icon(self, *, force: bool = False) -> None:
+        symbol = self.menu_bar_symbol
+        if not force and symbol == self._menu_bar_symbol_name:
+            self._update_menu_bar_tooltip()
+            return
+        self._menu_bar_symbol_name = symbol
+        try:
+            import AppKit
+
+            nsapp = getattr(self, "_nsapp", None)
+            status_item = getattr(nsapp, "nsstatusitem", None) if nsapp is not None else None
+            if status_item is None:
+                return
+            button = status_item.button()
+            if button is None:
+                return
+            image = AppKit.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
+                symbol, "Headmouse"
+            )
+            if image is not None:
+                try:
+                    config = AppKit.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
+                        16.0, getattr(AppKit, "NSFontWeightMedium", 0.23)
+                    )
+                    if config is not None:
+                        configured = image.imageWithSymbolConfiguration_(config)
+                        if configured is not None:
+                            image = configured
+                except Exception:
+                    log.debug("could not configure menu bar symbol", exc_info=True)
+                try:
+                    image.setTemplate_(True)
+                except Exception:
+                    pass
+                button.setImage_(image)
+            button.setTitle_("")
+            try:
+                button.setAccessibilityLabel_("Headmouse")
+            except Exception:
+                pass
+            self._update_menu_bar_tooltip()
+        except Exception:
+            log.debug("could not update menu bar icon", exc_info=True)
+
+    def _update_menu_bar_tooltip(self) -> None:
+        try:
+            nsapp = getattr(self, "_nsapp", None)
+            status_item = getattr(nsapp, "nsstatusitem", None) if nsapp is not None else None
+            if status_item is None:
+                return
+            button = status_item.button()
+            if button is None:
+                return
+            snapshot = self._current_snapshot()
+            button.setToolTip_(f"Headmouse — {snapshot.header.title}")
+        except Exception:
+            log.debug("could not update menu bar tooltip", exc_info=True)
+
+    # ------------------------------------------------------------------ main window
+    def _current_snapshot(self):
+        if self._permissions is None:
+            self._refresh_permissions(force=True)
+        return build_window_snapshot(
+            self._controller,
+            fatal=self._fatal,
+            notice=self._notice,
+            permissions=self._permissions,
+        )
+
+    def _refresh_permissions(self, *, force: bool = False) -> None:
+        if not force and self._permissions is not None:
+            return
+        try:
+            self._permissions = self._permission_provider()
+        except Exception:
+            log.debug("could not query permissions", exc_info=True)
+            self._permissions = PermissionSnapshot()
+
+    def _window_actions(self) -> WindowActions:
+        return WindowActions(
+            toggle_pause=self._on_pause,
+            set_magnet=self._set_magnet,
+            set_guard=self._set_guard,
+            set_fine_mode=self._set_fine_mode,
+            simple_calibrate=self._on_simple_calibrate,
+            recenter=self._on_recenter,
+            full_calibrate=self._on_recalibrate,
+            reload_config=self._on_reload,
+            open_config=self._on_open_config,
+            quit=self._on_quit,
+            open_privacy_settings=self._open_privacy_settings,
+            open_project=self._open_project,
+            save_shortcuts=self._save_shortcuts,
+            save_guard_exclusions=self._save_guard_exclusions,
+            list_hid_devices=self._list_hid_devices,
+        )
+
+    def _default_window_factory(self, actions: WindowActions) -> Any:
+        from .main_window import create_main_window
+
+        return create_main_window(actions)
+
+    def show_main_window(self) -> bool:
+        """Create (if needed) and bring the main window to the front. Never raises."""
+        try:
+            if self._window is None:
+                factory = self._window_factory or self._default_window_factory
+                self._window = factory(self._window_actions())
+            self._refresh_permissions(force=self._permissions is None)
+            self._window.apply(self._current_snapshot())
+            self._window.show()
+            return True
+        except Exception:
+            log.exception("could not show the main window; continuing with the menu bar")
+            self._window = None
+            return False
+
+    def request_show_window(self) -> None:
+        """Thread-safe request (IPC thread) handled on the main thread by the timer."""
+        self._pending_show_window = True
+
+    def _refresh_window(self, *, refresh_permissions: bool = False) -> None:
+        if self._window is None:
+            return
+        try:
+            if refresh_permissions:
+                self._refresh_permissions(force=True)
+            self._window.apply(self._current_snapshot())
+        except Exception:
+            log.exception("could not update the main window")
+
+    def _on_open_window(self, _item: Any = None) -> None:
+        self.show_main_window()
 
     def _tick(self, _timer: rumps.Timer) -> None:
         if self._first_tick:
@@ -326,23 +575,14 @@ class HeadMouseApp(rumps.App):
                 from PyObjCTools import MachSignals
 
                 MachSignals.signal(signal.SIGINT, lambda _signum: self._quit())
+                MachSignals.signal(signal.SIGTERM, lambda _signum: self._quit())
             except Exception:
-                log.debug("could not install the SIGINT handler", exc_info=True)
+                log.debug("could not install the SIGINT/SIGTERM handlers", exc_info=True)
             if not self._hotkey.install():
                 log.warning("global hotkey unavailable; use the menu bar or 'headmouse trigger'")
             if accessibility_trusted() is False:
                 hk = self._controller.config.hotkeys
-                active = " / ".join(
-                    label
-                    for label in (
-                        hk.pause,
-                        hk.recenter,
-                        hk.simple_calibrate,
-                        hk.magnet_toggle,
-                        hk.fine_mode,
-                    )
-                    if label
-                )
+                active = " / ".join(label for label in hk.to_action_specs().values() if label)
                 log.warning(
                     "Accessibility permission is missing for this app/terminal. Cursor movement, "
                     "AX magnet snap, and global hotkeys (%s) may not work; see the README.",
@@ -361,15 +601,30 @@ class HeadMouseApp(rumps.App):
         self._sync_hotkey_labels()
         if self._fatal:
             self._close_cornix_lock_prompt()
-            self.title = "HM ⚠️"
+            self._state_key = "stopped"
             self._status_item.title = f"Stopped: {self._fatal.splitlines()[0]}"
+            self._apply_menu_bar_icon()
+            self._refresh_window()
+            if self._pending_show_window:
+                self._pending_show_window = False
+                self.show_main_window()
             return
         self._sync_cornix_lock_prompt()
-        self.title = "HM ⚠️" if self._notice else _TITLES[state]
+        self._state_key = state.value
         status_text = self._notice or self._controller.status
         if self._controller.fine_active:
             status_text = f"{status_text} ({self._controller.fine_status})"
         self._status_item.title = status_text
+        self._apply_menu_bar_icon()
+        self._tick_count += 1
+        if self._window is not None:
+            refresh = self._permissions is None or (self._tick_count % 8 == 0)
+            self._refresh_window(refresh_permissions=refresh)
+        else:
+            self._update_menu_bar_tooltip()
+        if self._pending_show_window:
+            self._pending_show_window = False
+            self.show_main_window()
 
     def _sync_cornix_lock_prompt(self) -> None:
         if self._controller.cornix_locked:
@@ -394,37 +649,88 @@ class HeadMouseApp(rumps.App):
         except Exception:
             log.debug("could not close Cornix lock prompt", exc_info=True)
 
-    def _on_hotkey(self) -> None:
-        self._controller.request_toggle_pause()
-
-    def _on_recenter_hotkey(self) -> None:
-        self._controller.request_recenter()
-
-    def _on_simple_calibrate_hotkey(self) -> None:
-        self._controller.request_simple_calibrate()
-
-    def _on_magnet_toggle_hotkey(self) -> None:
-        self._controller.request_toggle_magnet()
+    # ------------------------------------------------------------------ callbacks
+    def _on_hotkey_action(self, action_id: str) -> None:
+        """Run a bound shortcut action through the same dispatcher as `headmouse trigger`."""
+        reply = dispatch_command(self._controller, action_id)
+        if reply.startswith("error:"):
+            log.warning("hotkey action %r failed: %s", action_id, reply)
 
     def _on_fine_mode_hotkey(self, active: bool) -> None:
+        # Hold-to-slow: active while the key is down, released on key up.
         self._controller.request_set_fine_mode(active)
 
-    def _on_pause(self, _item: rumps.MenuItem) -> None:
+    def _save_shortcuts(self, specs: Mapping[str, str]) -> str | None:
+        """Persist shortcut bindings from the GUI, then apply them to the live app.
+
+        Returns ``None`` on success or a user-facing Japanese error message.
+        """
+        try:
+            hotkeys = HotkeyConfig.from_action_specs(specs)
+            save_hotkeys(hotkeys, self._config_path)
+        except ConfigError as e:
+            log.warning("could not save shortcuts: %s", e)
+            return f"ショートカットを保存できませんでした: {e}"
+        except OSError as e:
+            log.warning("could not write %s: %s", self._config_path, e)
+            return f"設定ファイルに書き込めませんでした: {e}"
+        self._controller.request_set_hotkeys(hotkeys)
+        self._hotkey.set_bindings(hotkeys.bindings())
+        self._sync_hotkey_labels()
+        return None
+
+    def _save_guard_exclusions(
+        self, excluded_devices: tuple[ExcludedDevice, ...]
+    ) -> str | None:
+        """Persist input-guard device exclusions and apply them to the live guard."""
+        try:
+            normalized = save_input_guard_exclusions(
+                tuple(excluded_devices), self._config_path
+            )
+        except ConfigError as e:
+            log.warning("could not save input guard exclusions: %s", e)
+            return f"除外機器を保存できませんでした: {e}"
+        except OSError as e:
+            log.warning("could not write %s: %s", self._config_path, e)
+            return f"設定ファイルに書き込めませんでした: {e}"
+        self._controller.request_set_guard_exclusions(normalized)
+        return None
+
+    def _list_hid_devices(self) -> list[Any]:
+        try:
+            return list(discover_hid_devices())
+        except Exception:
+            log.debug("could not enumerate HID devices", exc_info=True)
+            return []
+
+    def _on_pause(self, _item: Any = None) -> None:
         self._controller.request_toggle_pause()
 
-    def _on_toggle_magnet(self, _item: rumps.MenuItem) -> None:
+    def _on_toggle_magnet(self, _item: Any = None) -> None:
         self._controller.request_toggle_magnet()
 
-    def _on_simple_calibrate(self, _item: rumps.MenuItem) -> None:
+    def _set_magnet(self, enabled: bool) -> None:
+        self._controller.request_set_magnet(bool(enabled))
+
+    def _on_toggle_guard(self, _item: Any = None) -> None:
+        self._controller.request_toggle_input_guard()
+
+    def _set_guard(self, enabled: bool) -> None:
+        self._controller.request_set_input_guard(bool(enabled))
+
+    def _set_fine_mode(self, enabled: bool) -> None:
+        self._controller.request_set_fine_mode(bool(enabled))
+
+    def _on_simple_calibrate(self, _item: Any = None) -> None:
         self._controller.request_simple_calibrate()
 
-    def _on_recenter(self, _item: rumps.MenuItem) -> None:
+    def _on_recenter(self, _item: Any = None) -> None:
         self._controller.request_recenter()
 
-    def _on_recalibrate(self, _item: rumps.MenuItem) -> None:
+    def _on_recalibrate(self, _item: Any = None) -> None:
         self._controller.request_recalibrate()
 
-    def _on_reload(self, _item: rumps.MenuItem) -> None:
+    def _on_reload(self, _item: Any = None) -> None:
         try:
             loaded = self._reload_config()
         except ConfigError as e:
@@ -439,15 +745,29 @@ class HeadMouseApp(rumps.App):
             self._controller.request_reload(config)
         self._hotkey.set_bindings(config.hotkeys.bindings())
 
-    def _on_open_config(self, _item: rumps.MenuItem) -> None:
+    def _on_open_config(self, _item: Any = None) -> None:
         subprocess.Popen(["open", "-t", str(self._config_path)])
 
-    def _on_quit(self, _item: rumps.MenuItem) -> None:
+    def _open_privacy_settings(self, key: str) -> bool:
+        return permissions.open_privacy_settings(key)
+
+    def _open_project(self) -> None:
+        try:
+            subprocess.Popen(["/usr/bin/open", "https://github.com/yukurust/keybind2me"])
+        except OSError:
+            log.debug("could not open the project URL", exc_info=True)
+
+    def _on_quit(self, _item: Any = None) -> None:
         self._quit()
 
     def _quit(self) -> None:
         # Stop touching the cursor first, then tear down.
         self._close_cornix_lock_prompt()
+        if self._window is not None:
+            try:
+                self._window.hide()
+            except Exception:
+                log.debug("could not hide the main window on quit", exc_info=True)
         self._controller.stop()
         self._hotkey.uninstall()
         self._loop.stop()

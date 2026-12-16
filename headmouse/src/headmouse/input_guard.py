@@ -25,6 +25,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from .input_device import (
+    ExcludedDevice,
+    HIDDeviceInfo,
+    IOKitEventDeviceResolver,
+    is_device_excluded,
+)
+
 log = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT_MS = 2000.0
@@ -84,6 +91,7 @@ _MASK_NAMES = (
 class InputGuardSettings:
     enabled: bool = True
     timeout_ms: float = DEFAULT_TIMEOUT_MS
+    excluded_devices: tuple[ExcludedDevice, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -168,10 +176,13 @@ class InputGuardMonitor:
         *,
         on_input: Callable[[], None] | None = None,
         clock: Callable[[], float] | None = None,
+        device_resolver: Any | None = None,
     ):
         self._settings = settings or InputGuardSettings()
         self._on_input = on_input
         self._clock = clock or time.monotonic
+        self._device_resolver = device_resolver
+        self._default_resolver: IOKitEventDeviceResolver | None = None
         self._lock = threading.Lock()
         self._last_input_at: float | None = None
         self._last_kind: str | None = None
@@ -215,6 +226,22 @@ class InputGuardMonitor:
     def set_on_input(self, callback: Callable[[], None] | None) -> None:
         with self._lock:
             self._on_input = callback
+
+    def _resolve_device(self, event: Any) -> HIDDeviceInfo | None:
+        resolver = self._device_resolver
+        if resolver is None:
+            if self._default_resolver is None:
+                self._default_resolver = IOKitEventDeviceResolver()
+            resolver = self._default_resolver
+        try:
+            method = getattr(resolver, "device_for_event", None)
+            if callable(method):
+                return method(event)
+            if callable(resolver):
+                return resolver(event)
+        except Exception:
+            log.debug("input guard device resolution failed", exc_info=True)
+        return None
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -260,6 +287,7 @@ class InputGuardMonitor:
         with self._lock:
             if not self._settings.enabled:
                 return False
+            exclusions = self._settings.excluded_devices
         try:
             event_type = int(event.type())
         except Exception:
@@ -279,6 +307,16 @@ class InputGuardMonitor:
         pointer = PointerEvent(kind, delta_x, delta_y)
         if not is_external_input(pointer):
             return False
+        if exclusions:
+            device = self._resolve_device(event)
+            if device is not None and is_device_excluded(device, exclusions):
+                log.debug(
+                    "input guard ignored event from excluded device %s (%s/%s)",
+                    device.name or "?",
+                    device.vendor_id,
+                    device.product_id,
+                )
+                return False
         self._record_input(pointer)
         return True
 

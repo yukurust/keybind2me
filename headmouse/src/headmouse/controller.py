@@ -33,10 +33,11 @@ from .calibration import (
     PoseStabilizer,
     RecenterSession,
 )
-from .config import Config
+from .config import Config, HotkeyConfig
 from .cornix import CornixCell, CornixMonitor, format_unlock_combo
 from .cursor import Cursor, accessibility_trusted
 from .filters import OneEuroFilter
+from .input_device import ExcludedDevice
 from .input_guard import InputGuardMonitor, format_guard_status
 from .magnet import AXProvider, MagnetSnapper
 from .mapping import (
@@ -137,6 +138,7 @@ class Controller:
         self._halt = True  # True: never touch the cursor. Guarded by _lock.
         self._user_paused = False  # Guarded by _lock.
         self._magnet_requested = config.magnet.enabled  # Guarded by _lock.
+        self._guard_requested = config.input_guard.enabled  # Guarded by _lock.
         self._fine_requested = False  # Guarded by _lock.
         self._stopped = False
 
@@ -406,6 +408,37 @@ class Controller:
             self._magnet_requested = val
             self._commands.append(("set_magnet", val))
 
+    def request_set_input_guard(self, enabled: bool) -> None:
+        """Runtime toggle for other-input pause (in-memory; Reload config restores the file)."""
+        with self._lock:
+            val = bool(enabled)
+            self._guard_requested = val
+            self._commands.append(("set_input_guard", val))
+
+    def request_toggle_input_guard(self) -> None:
+        with self._lock:
+            val = not self._guard_requested
+            self._guard_requested = val
+            self._commands.append(("set_input_guard", val))
+
+    def request_set_guard_exclusions(
+        self, excluded_devices: tuple[ExcludedDevice, ...]
+    ) -> None:
+        """Apply saved input-guard device exclusions immediately (no reload needed)."""
+        with self._lock:
+            settings = replace(
+                self.config.input_guard,
+                excluded_devices=tuple(excluded_devices),
+            )
+            self.config = replace(self.config, input_guard=settings)
+            monitor = self._input_guard
+            self._commands.append(("set_guard_exclusions", tuple(excluded_devices)))
+        if monitor is not None:
+            try:
+                monitor.configure(settings)
+            except Exception:
+                log.debug("could not apply guard exclusions to monitor", exc_info=True)
+
     def request_set_fine_mode(self, active: bool) -> None:
         """Hold-to-slow fine mode on/off (pressed/released hotkey or IPC)."""
         with self._lock:
@@ -447,6 +480,12 @@ class Controller:
         with self._lock:
             self._magnet_requested = config.magnet.enabled
             self._commands.append(("reload", (config, has_saved_calibration)))
+
+    def request_set_hotkeys(self, hotkeys: HotkeyConfig) -> None:
+        """Apply saved shortcut bindings immediately (no restart or full config reload)."""
+        with self._lock:
+            self.config = replace(self.config, hotkeys=hotkeys)
+            self._commands.append(("set_hotkeys", hotkeys))
 
     def stop(self) -> None:
         """Permanently stop moving the cursor (quit)."""
@@ -964,6 +1003,37 @@ class Controller:
                 self._magnet.set_enabled(enabled)
                 self.config = replace(self.config, magnet=self._magnet.settings)
                 log.info("magnet snap: %s", "on" if enabled else "off")
+            elif name == "set_input_guard":
+                enabled = bool(arg)
+                with self._lock:
+                    self._guard_requested = enabled
+                settings = replace(self.config.input_guard, enabled=enabled)
+                self.config = replace(self.config, input_guard=settings)
+                if self._input_guard is not None:
+                    try:
+                        self._input_guard.configure(settings)
+                    except Exception:
+                        log.debug(
+                            "could not configure input guard monitor", exc_info=True
+                        )
+                if not enabled:
+                    self._guard_active = False
+                self._update_status()
+                log.info("input guard: %s", "on" if enabled else "off")
+            elif name == "set_guard_exclusions":
+                assert isinstance(arg, tuple)
+                settings = replace(
+                    self.config.input_guard, excluded_devices=tuple(arg)
+                )
+                self.config = replace(self.config, input_guard=settings)
+                if self._input_guard is not None:
+                    try:
+                        self._input_guard.configure(settings)
+                    except Exception:
+                        log.debug(
+                            "could not configure input guard exclusions", exc_info=True
+                        )
+                self._update_status()
             elif name == "set_fine":
                 requested = bool(arg)
                 if requested and (
@@ -985,6 +1055,8 @@ class Controller:
                 new_cfg, has_saved = arg
                 assert isinstance(new_cfg, Config)
                 previous_cornix = self.config.cornix
+                with self._lock:
+                    self._guard_requested = new_cfg.input_guard.enabled
                 in_session = self.state in _SAMPLING_STATES
                 if in_session or not has_saved:
                     self.config = replace(new_cfg, calibration=self.config.calibration)
@@ -1028,6 +1100,9 @@ class Controller:
                         )
                 self._update_status()
                 log.info("config reloaded")
+            elif name == "set_hotkeys":
+                assert isinstance(arg, HotkeyConfig)
+                self.config = replace(self.config, hotkeys=arg)
 
     def _track(self, pose: Pose, now: float) -> FrameResult:
         raw = self.mapper.normalized(pose.yaw, pose.pitch)

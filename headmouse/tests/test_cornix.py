@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
+import threading
 import time
 from dataclasses import replace
 
 import pytest
 
 from conftest import DT, SCREEN
+from headmouse import cornix as cornix_module
 from headmouse.config import (
     Config,
     ConfigError,
@@ -23,6 +26,7 @@ from headmouse.controller import FACE_LOST_TIMEOUT, State
 from headmouse.cornix import (
     DRAIN_READ_TIMEOUT_MS,
     HID_READ_TIMEOUT_MS,
+    IOKIT_HID_OPEN_OPTIONS_NONE,
     VIAL_CMD_GET_UNLOCK_STATUS,
     VIAL_CMD_UNLOCK_POLL,
     VIAL_CMD_UNLOCK_START,
@@ -31,9 +35,12 @@ from headmouse.cornix import (
     CornixMonitor,
     CornixSettings,
     HidCornixTransport,
+    IOKitHIDAPI,
+    IOKitRawHIDDevice,
     VialUnlockStatus,
     build_matrix_request,
     build_vial_request,
+    cornix_hid_matching_criteria,
     format_unlock_combo,
     is_cell_pressed,
     is_fine_key_pressed,
@@ -347,113 +354,113 @@ def test_cell_press_detection_and_multiple_fine_keys():
 # --- raw HID transport -------------------------------------------------------
 
 
-class FakeHidDevice:
-    def __init__(self, reads, *, write_ret=33, stale=None):
+class FakeRawHIDDevice:
+    def __init__(
+        self,
+        reads=(),
+        *,
+        stale=None,
+        write_error: BaseException | None = None,
+        open_error: BaseException | None = None,
+    ):
         self.stale = list(stale or [])
         self.reads = list(reads)
-        self.write_ret = write_ret
+        self.write_error = write_error
+        self.open_error = open_error
         self.written: list[bytes] = []
         self.read_log: list[tuple[int, int]] = []  # (timeout_ms, writes so far)
+        self.opened = 0
         self.closed = False
-        self.opened_path = None
 
-    def open_path(self, path):
-        self.opened_path = path
+    def open(self):
+        self.opened += 1
+        if self.open_error is not None:
+            raise self.open_error
 
     def write(self, payload):
+        if self.write_error is not None:
+            raise self.write_error
         self.written.append(bytes(payload))
-        return self.write_ret
 
-    def read(self, size, timeout_ms=0):
+    def read(self, size, *, timeout_ms=0):
         self.read_log.append((timeout_ms, len(self.written)))
         if not self.written:
             if self.stale:
                 return self.stale.pop(0)
-            return []
+            return None
         if self.reads:
             return self.reads.pop(0)
-        return []
-
-    def error(self):
-        return "simulated error"
+        return None
 
     def close(self):
         self.closed = True
 
 
-class FakeHidModule:
-    def __init__(self, infos, device):
-        self.infos = infos
-        self._device = device
-
-    def enumerate(self, vendor_id, product_id):
-        assert (vendor_id, product_id) == (0xE118, 0x0001)
-        return list(self.infos)
-
-    def device(self):
-        return self._device
+def _raw_transport(device, *, timeout_ms=HID_READ_TIMEOUT_MS):
+    return HidCornixTransport(timeout_ms=timeout_ms, device_factory=lambda: device)
 
 
-def test_hid_transport_filters_usage_page_writes_33_byte_report_and_parses_reply():
+def test_hid_transport_writes_32_byte_report_and_parses_reply():
     matrix = matrix_with((7, 5))
-    device = FakeHidDevice([list(b"\x02\x03" + matrix)])
-    info = {"path": b"/raw", "usage_page": 0xFF60, "usage": 0x61}
-    hid = FakeHidModule([{"path": b"/other", "usage_page": 1, "usage": 6}, info], device)
-    transport = HidCornixTransport(hid_module=hid)
+    device = FakeRawHIDDevice([list(b"\x02\x03" + matrix)])
+    transport = _raw_transport(device)
     transport.open()
     assert transport.read_matrix() == matrix
-    assert device.opened_path == b"/raw"
-    assert device.written == [b"\x00\x02\x03" + bytes(30)]
-    assert len(device.written[0]) == 33
+    assert device.opened == 1
+    assert device.written == [build_matrix_request()]
+    assert len(device.written[0]) == 32
     transport.close()
     assert device.closed
 
 
 def test_hid_transport_skips_unrelated_reports_until_matrix_response_or_timeout():
     matrix = matrix_with((0, 0))
-    device = FakeHidDevice(
+    device = FakeRawHIDDevice(
         [[0x01, 0x02, 0x03], [0x02, 0x03] + list(matrix)]
     )
-    info = {"path": b"/raw", "usage_page": 0xFF60, "usage": 0x61}
-    transport = HidCornixTransport(hid_module=FakeHidModule([info], device), timeout_ms=500)
+    transport = _raw_transport(device, timeout_ms=500)
     transport.open()
     assert transport.read_matrix() == matrix
 
     # All replies are unrelated / invalid: return None instead of a wrong matrix.
-    bad_device = FakeHidDevice([[0x09, 0x09, 0x09], [0x02, 0x04, 0x00]])
-    bad = HidCornixTransport(
-        hid_module=FakeHidModule([info], bad_device), timeout_ms=1
-    )
+    bad_device = FakeRawHIDDevice([[0x09, 0x09, 0x09], [0x02, 0x04, 0x00]])
+    bad = _raw_transport(bad_device, timeout_ms=1)
     bad.open()
     assert bad.read_matrix() is None
 
 
 def test_hid_transport_reports_missing_device_write_failure_and_no_response():
-    device = FakeHidDevice([])
-    no_device = HidCornixTransport(hid_module=FakeHidModule([], device))
+    missing = FakeRawHIDDevice(
+        [], open_error=CornixError("Cornix LP raw HID interface not found")
+    )
+    no_device = HidCornixTransport(device_factory=lambda: missing)
     with pytest.raises(CornixError, match="not found"):
         no_device.open()
+    assert missing.closed
 
-    info = {"path": b"/raw", "usage_page": 0xFF60, "usage": 0x61}
-    failing = HidCornixTransport(
-        hid_module=FakeHidModule([info], FakeHidDevice([], write_ret=-1))
+    denied = FakeRawHIDDevice([], open_error=OSError("permission denied"))
+    with pytest.raises(CornixError, match="cannot open"):
+        HidCornixTransport(device_factory=lambda: denied).open()
+    assert denied.closed
+
+    failing = _raw_transport(
+        FakeRawHIDDevice([], write_error=OSError("simulated error"))
     )
     failing.open()
     with pytest.raises(CornixError, match="write failed"):
         failing.read_matrix()
 
-    silent = HidCornixTransport(hid_module=FakeHidModule([info], FakeHidDevice([])))
+    silent = _raw_transport(FakeRawHIDDevice([]))
     silent.open()
     assert silent.read_matrix() is None
 
 
 def test_hid_transport_drains_stale_reports_and_adopts_latest_response():
-    info = {"path": b"/raw", "usage_page": 0xFF60, "usage": 0x61}
     stale_1 = list(b"\x02\x03" + matrix_with((0, 0)))
     stale_2 = list(b"\x02\x03" + matrix_with((1, 1)))
     old = matrix_with((7, 5))
     newest = matrix_with((7, 5), (0, 1))
-    device = FakeHidDevice(
+    device = FakeRawHIDDevice(
         [
             list(b"\x02\x03" + old),
             [0x09, 0x09, 0x09],  # unrelated/malformed report: ignore it
@@ -461,7 +468,7 @@ def test_hid_transport_drains_stale_reports_and_adopts_latest_response():
         ],
         stale=[stale_1, stale_2],
     )
-    transport = HidCornixTransport(hid_module=FakeHidModule([info], device))
+    transport = _raw_transport(device)
     transport.open()
 
     assert transport.read_matrix() == newest
@@ -480,10 +487,9 @@ def test_hid_transport_drains_stale_reports_and_adopts_latest_response():
 
 
 def test_hid_transport_drain_reads_positive_timeout_until_queue_is_empty():
-    info = {"path": b"/raw", "usage_page": 0xFF60, "usage": 0x61}
     stale = [list(b"\x02\x03" + matrix_with((0, 0))), list(b"\x02\x03" + matrix_with((1, 1)))]
-    device = FakeHidDevice([], stale=stale)
-    transport = HidCornixTransport(hid_module=FakeHidModule([info], device))
+    device = FakeRawHIDDevice([], stale=stale)
+    transport = _raw_transport(device)
     transport.open()
     transport._drain_pending()
     assert device.stale == []
@@ -500,9 +506,8 @@ def test_hid_transport_default_wait_timeout_is_short():
 
 
 def test_hid_transport_vial_command_skips_matrix_reports_and_drains_positive_timeouts():
-    info = {"path": b"/raw", "usage_page": 0xFF60, "usage": 0x61}
     status = vial_status_bytes(False)
-    device = FakeHidDevice(
+    device = FakeRawHIDDevice(
         [
             list(b"\x02\x03" + matrix_with((7, 5))),  # CornixShow matrix broadcast
             list(status),
@@ -510,13 +515,13 @@ def test_hid_transport_vial_command_skips_matrix_reports_and_drains_positive_tim
             list(b"\x02\x03" + matrix_with((0, 0))),  # another queued matrix broadcast
         ]
     )
-    transport = HidCornixTransport(hid_module=FakeHidModule([info], device))
+    transport = _raw_transport(device)
     transport.open()
 
     response = transport.vial_command(VIAL_CMD_GET_UNLOCK_STATUS)
     assert response == status
-    assert device.written == [b"\x00" + b"\xfe\x05" + bytes(30)]
-    assert len(device.written[0]) == 33
+    assert device.written == [build_vial_request(VIAL_CMD_GET_UNLOCK_STATUS)]
+    assert len(device.written[0]) == 32
     assert all(timeout > 0 for timeout, _ in device.read_log)
     post_write = [(timeout, writes) for timeout, writes in device.read_log if writes == 1]
     assert post_write[0][0] > 0
@@ -524,17 +529,259 @@ def test_hid_transport_vial_command_skips_matrix_reports_and_drains_positive_tim
     assert all(timeout == DRAIN_READ_TIMEOUT_MS for timeout, _ in post_write[2:])
 
 
+def test_hid_transport_vial_command_skips_other_clients_via_responses():
+    status = vial_status_bytes(False)
+    device = FakeRawHIDDevice(
+        [
+            list(b"\x02\x03" + matrix_with((7, 5))),  # matrix broadcast
+            bytes([0x11, 0x03]) + bytes(30),  # VIA_GET_LAYER_COUNT reply
+            bytes([0x12, 0x00, 0x00, 0x0A]) + bytes(28),  # VIA_KEYMAP_GET_BUFFER
+            bytes([0x01, 0x0C]) + bytes(30),  # VIA_GET_PROTOCOL_VERSION reply
+            bytes([0xFE, 0x00]) + bytes(30),  # another Vial command reply
+            list(status),  # our Vial unlock status reply
+            [0x09, 0x09],  # unrelated malformed report
+        ]
+    )
+    transport = _raw_transport(device)
+    transport.open()
+
+    response = transport.vial_command(VIAL_CMD_GET_UNLOCK_STATUS)
+    assert response == status
+    assert device.written == [build_vial_request(VIAL_CMD_GET_UNLOCK_STATUS)]
+
+
 def test_hid_transport_vial_command_can_send_without_waiting():
-    info = {"path": b"/raw", "usage_page": 0xFF60, "usage": 0x61}
-    device = FakeHidDevice([list(b"\x02\x03" + matrix_with((7, 5)))])
-    transport = HidCornixTransport(hid_module=FakeHidModule([info], device))
+    device = FakeRawHIDDevice([list(b"\x02\x03" + matrix_with((7, 5)))])
+    transport = _raw_transport(device)
     transport.open()
     assert (
         transport.vial_command(VIAL_CMD_UNLOCK_START, wait_for_response=False) is None
     )
-    assert device.written == [b"\x00" + b"\xfe\x06" + bytes(30)]
+    assert device.written == [build_vial_request(VIAL_CMD_UNLOCK_START)]
     assert all(writes == 0 for _, writes in device.read_log)
     assert device.reads  # queued reply is left for the next drain
+
+
+def test_iokit_raw_hid_uses_nonexclusive_open_and_exact_matching_criteria():
+    assert IOKIT_HID_OPEN_OPTIONS_NONE == 0
+    assert cornix_hid_matching_criteria() == {
+        "DeviceUsagePage": 0xFF60,
+        "DeviceUsage": 0x61,
+        "VendorID": 0xE118,
+        "ProductID": 0x0001,
+    }
+    assert HidCornixTransport()._device_factory is IOKitRawHIDDevice
+
+
+class FakeCoreFoundation:
+    def __init__(self, devices=(0xD0,)):
+        self.objects = {}
+        self.released = []
+        self.devices = list(devices)
+        self.next_handle = 0x1000
+        self.common_modes = 0xC0
+        self.runloop_stop = threading.Event()
+        self.runloop_running = threading.Event()
+
+    def _new(self, obj):
+        handle = self.next_handle
+        self.next_handle += 1
+        self.objects[handle] = obj
+        return handle
+
+    def CFStringCreateWithCString(self, allocator, value, encoding):
+        return self._new(("string", value.decode("utf-8")))
+
+    def CFNumberCreate(self, allocator, number_type, value_ptr):
+        value = ctypes.cast(
+            value_ptr, ctypes.POINTER(ctypes.c_int)
+        ).contents.value
+        return self._new(("number", value))
+
+    def CFDictionaryCreate(self, allocator, keys, values, count, key_cb, value_cb):
+        result = {}
+        for i in range(count):
+            key = self.objects[int(keys[i])][1]
+            value = self.objects[int(values[i])][1]
+            result[key] = value
+        return self._new(("dict", result))
+
+    def CFSetGetCount(self, cf_set):
+        return len(self.devices)
+
+    def CFSetGetValues(self, cf_set, values):
+        for i, device in enumerate(self.devices):
+            values[i] = int(device)
+
+    def CFRelease(self, obj):
+        self.released.append(obj)
+
+    def CFRunLoopGetCurrent(self):
+        return 0x1111
+
+    def CFRunLoopRun(self):
+        self.runloop_running.set()
+        self.runloop_stop.wait(timeout=2.0)
+
+    def CFRunLoopStop(self, run_loop):
+        self.runloop_stop.set()
+
+    def CFRunLoopWakeUp(self, run_loop):
+        pass
+
+
+class FakeIOKitHID:
+    def __init__(
+        self,
+        cf,
+        *,
+        open_result=0,
+        devices=(0xD0,),
+        set_report_result=0,
+    ):
+        self.cf = cf
+        self.open_result = open_result
+        self.devices = list(devices)
+        self.set_report_result = set_report_result
+        self.manager_options = None
+        self.open_options = None
+        self.matching = None
+        self.scheduled = None
+        self.unscheduled = None
+        self.closed = None
+        self.reports = []
+        self.callbacks = {}
+        self.next_handle = 0x2000
+
+    def _new(self):
+        handle = self.next_handle
+        self.next_handle += 1
+        return handle
+
+    def IOHIDManagerCreate(self, allocator, options):
+        self.manager_options = options
+        return self._new()
+
+    def IOHIDManagerSetDeviceMatching(self, manager, matching):
+        self.matching = dict(self.cf.objects[int(matching)][1])
+
+    def IOHIDManagerRegisterDeviceMatchingCallback(self, manager, callback, context):
+        self.callbacks["match"] = callback
+
+    def IOHIDManagerRegisterDeviceRemovalCallback(self, manager, callback, context):
+        self.callbacks["remove"] = callback
+
+    def IOHIDManagerRegisterInputReportCallback(self, manager, callback, context):
+        self.callbacks["report"] = callback
+
+    def IOHIDManagerScheduleWithRunLoop(self, manager, run_loop, mode):
+        self.scheduled = (manager, run_loop, mode)
+
+    def IOHIDManagerUnscheduleFromRunLoop(self, manager, run_loop, mode):
+        self.unscheduled = (manager, run_loop, mode)
+
+    def IOHIDManagerOpen(self, manager, options):
+        self.open_options = options
+        return self.open_result
+
+    def IOHIDManagerClose(self, manager, options):
+        self.closed = (manager, options)
+        return 0
+
+    def IOHIDManagerCopyDevices(self, manager):
+        if not self.devices:
+            return 0
+        return 0x3000
+
+    def IOHIDDeviceSetReport(self, device, report_type, report_id, report, length):
+        self.reports.append(
+            (device, report_type, report_id, bytes(report[:length]))
+        )
+        return self.set_report_result
+
+
+def _fake_iokit_api(monkeypatch, **kwargs):
+    cf = FakeCoreFoundation(devices=kwargs.pop("devices", (0xD0,)))
+    iokit = FakeIOKitHID(cf, **kwargs)
+    api = IOKitHIDAPI(
+        iokit=iokit,
+        cf=cf,
+        common_modes=cf.common_modes,
+        key_callbacks=0,
+        value_callbacks=0,
+    )
+    monkeypatch.setattr(cornix_module, "_load_iokit_hid", lambda: api)
+    return api, cf, iokit
+
+
+def test_iokit_raw_hid_device_opens_nonexclusive_receives_reports_and_closes(monkeypatch):
+    api, cf, iokit = _fake_iokit_api(monkeypatch)
+    device = IOKitRawHIDDevice()
+    try:
+        device.open()
+        assert iokit.manager_options == 0
+        assert iokit.open_options == 0
+        assert iokit.matching == {
+            "DeviceUsagePage": 0xFF60,
+            "DeviceUsage": 0x61,
+            "VendorID": 0xE118,
+            "ProductID": 0x0001,
+        }
+        assert iokit.scheduled == (0x2000, 0x1111, 0xC0)
+        assert set(iokit.callbacks) == {"match", "remove", "report"}
+
+        report = bytes([0x02, 0x03]) + bytes(30)
+        report_buf = (ctypes.c_uint8 * 32).from_buffer_copy(report)
+        iokit.callbacks["report"](None, 0, None, 0, 0, report_buf, 32)
+        assert device.read(32, timeout_ms=50) == report
+        assert device.read(32, timeout_ms=1) is None
+
+        # A report buffer that includes the report ID byte 0 is normalized.
+        report_buf_33 = (ctypes.c_uint8 * 33)(0, *report)
+        iokit.callbacks["report"](None, 0, None, 0, 0, report_buf_33, 33)
+        assert device.read(32, timeout_ms=50) == report
+
+        payload = bytes([0xFE, 0x05]) + bytes(30)
+        device.write(payload)
+        assert iokit.reports == [(0xD0, 1, 0, payload)]
+        assert device.read(32, timeout_ms=1) is None
+    finally:
+        device.close()
+    assert iokit.unscheduled == (0x2000, 0x1111, 0xC0)
+    assert iokit.closed == (0x2000, 0)
+    assert iokit.open_options == 0
+    assert cf.released  # matching dictionary/values, device set, manager released
+
+
+def test_iokit_raw_hid_device_reports_open_failure_and_cleans_up(monkeypatch):
+    api, cf, iokit = _fake_iokit_api(monkeypatch, open_result=-536870174)
+    device = IOKitRawHIDDevice()
+    with pytest.raises(CornixError, match="IOReturn"):
+        device.open()
+    assert iokit.open_options == 0
+    assert iokit.closed == (0x2000, 0)
+    assert cf.released
+
+
+def test_iokit_raw_hid_device_reports_missing_device_and_cleans_up(monkeypatch):
+    api, cf, iokit = _fake_iokit_api(monkeypatch, devices=())
+    device = IOKitRawHIDDevice()
+    with pytest.raises(CornixError, match="not found"):
+        device.open()
+    assert iokit.open_options == 0
+    assert iokit.closed == (0x2000, 0)
+    assert cf.released
+
+
+def test_iokit_raw_hid_device_write_failure_raises_cornix_error(monkeypatch):
+    api, cf, iokit = _fake_iokit_api(monkeypatch, set_report_result=-536870195)
+    device = IOKitRawHIDDevice()
+    try:
+        device.open()
+        with pytest.raises(CornixError, match="write failed"):
+            device.write(build_matrix_request())
+    finally:
+        device.close()
 
 
 # --- monitor behavior --------------------------------------------------------

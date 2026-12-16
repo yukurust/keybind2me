@@ -366,24 +366,24 @@ def test_menubar_items_and_calibration_status_display(tmp_path):
     app._on_simple_calibrate(None)
     ctrl.process(Pose(0.1, -0.02), 100.0)
     app._tick(None)
-    assert app.title == "HM 🎯"
+    assert app.state_key == "simple_calibrating"
 
     for i in range(1, 45):
         ctrl.process(Pose(0.1, -0.02), 100.0 + i / 30)
     app._tick(None)
-    assert app.title == "HM ●"
+    assert app.state_key == "running"
     assert app._cal_status_item.title == "Calibration: last simple 12:34:56"
 
     # Triggering menu Recenter switches to RECENTERING and then shows "last recenter <time>".
     app._on_recenter(None)
     ctrl.process(Pose(0.1, -0.02), 200.0)
     app._tick(None)
-    assert app.title == "HM 🎯"
+    assert app.state_key == "recentering"
 
     for i in range(1, 40):
         ctrl.process(Pose(0.1, -0.02), 200.0 + i / 30)
     app._tick(None)
-    assert app.title == "HM ●"
+    assert app.state_key == "running"
     assert app._cal_status_item.title == "Calibration: last recenter 12:34:56"
 
 

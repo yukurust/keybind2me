@@ -21,6 +21,7 @@ from headmouse.config import (
 )
 from headmouse.controller import FACE_LOST_TIMEOUT, State
 from headmouse.cornix import (
+    DRAIN_READ_TIMEOUT_MS,
     HID_READ_TIMEOUT_MS,
     CornixCell,
     CornixError,
@@ -352,14 +353,36 @@ def test_hid_transport_drains_stale_reports_and_adopts_latest_response():
     assert transport.read_matrix() == newest
     assert device.stale == []
     pre_write = [(timeout, writes) for timeout, writes in device.read_log if writes == 0]
-    assert pre_write == [(0, 0), (0, 0), (0, 0)]
+    assert pre_write == [
+        (DRAIN_READ_TIMEOUT_MS, 0),
+        (DRAIN_READ_TIMEOUT_MS, 0),
+        (DRAIN_READ_TIMEOUT_MS, 0),
+    ]
     post_write = [(timeout, writes) for timeout, writes in device.read_log if writes == 1]
     assert post_write[0][0] > 0  # wait for the first matching response
-    assert all(timeout == 0 for timeout, _ in post_write[1:])  # drain the rest
+    assert all(timeout == DRAIN_READ_TIMEOUT_MS for timeout, _ in post_write[1:])
+    assert DRAIN_READ_TIMEOUT_MS > 0
+    assert all(timeout > 0 for timeout, _ in device.read_log)
+
+
+def test_hid_transport_drain_reads_positive_timeout_until_queue_is_empty():
+    info = {"path": b"/raw", "usage_page": 0xFF60, "usage": 0x61}
+    stale = [list(b"\x02\x03" + matrix_with((0, 0))), list(b"\x02\x03" + matrix_with((1, 1)))]
+    device = FakeHidDevice([], stale=stale)
+    transport = HidCornixTransport(hid_module=FakeHidModule([info], device))
+    transport.open()
+    transport._drain_pending()
+    assert device.stale == []
+    assert device.read_log == [
+        (DRAIN_READ_TIMEOUT_MS, 0),
+        (DRAIN_READ_TIMEOUT_MS, 0),
+        (DRAIN_READ_TIMEOUT_MS, 0),
+    ]
+    assert all(timeout > 0 for timeout, _ in device.read_log)
 
 
 def test_hid_transport_default_wait_timeout_is_short():
-    assert 50 <= HID_READ_TIMEOUT_MS <= 100
+    assert 50 <= HID_READ_TIMEOUT_MS <= 120
 
 
 # --- monitor behavior --------------------------------------------------------

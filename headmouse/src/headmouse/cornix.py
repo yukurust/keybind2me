@@ -38,7 +38,10 @@ DEFAULT_CORNIX_POLL_MS = 25.0
 DEFAULT_CORNIX_HOLD_MS = 40.0
 DEFAULT_CORNIX_ROW = 7
 DEFAULT_CORNIX_COL = 5
-HID_READ_TIMEOUT_MS = 60
+HID_READ_TIMEOUT_MS = 120
+# hidapi 0.16.0 on macOS blocks forever for read(timeout_ms=0), so drain reads must use a
+# small positive timeout instead of 0.
+DRAIN_READ_TIMEOUT_MS = 1
 INITIAL_RECONNECT_DELAY_SECONDS = 0.1
 MAX_RECONNECT_DELAY_SECONDS = 1.0
 RECONNECT_DELAY_SECONDS = INITIAL_RECONNECT_DELAY_SECONDS
@@ -214,10 +217,10 @@ class HidCornixTransport:
             # A reply for another Vial command (or a malformed report): ignore it and
             # keep waiting briefly for our SWITCH_MATRIX_STATE response.
         # Multiple matrix replies may be queued (for example our request and one from
-        # CornixShow). Consume everything immediately readable and keep the newest state.
+        # CornixShow). Consume the rest of the queue and keep the newest state.
         while True:
             try:
-                data = self._device.read(REPORT_SIZE, timeout_ms=0)
+                data = self._device.read(REPORT_SIZE, timeout_ms=DRAIN_READ_TIMEOUT_MS)
             except Exception as e:
                 raise CornixError(f"raw HID read failed: {e}") from e
             if not data:
@@ -229,7 +232,7 @@ class HidCornixTransport:
     def _drain_pending(self) -> None:
         while True:
             try:
-                data = self._device.read(REPORT_SIZE, timeout_ms=0)
+                data = self._device.read(REPORT_SIZE, timeout_ms=DRAIN_READ_TIMEOUT_MS)
             except Exception as e:
                 raise CornixError(f"raw HID read failed: {e}") from e
             if not data:

@@ -57,10 +57,10 @@ class StatusRow:
 STATUS_DESCRIPTIONS: dict[str, str] = {
     "calibration": "頭の向きと画面位置の対応づけ",
     "light": "暗いときに自動で一時停止",
-    "cornix": "右手スペースの fine mode 連携",
+    "cornix": "右手スペースの微調整モード連携",
     "fine": "押している間だけゆっくり動かす",
-    "guard": "他の入力で一時停止",
-    "magnet": "近くの押せる要素に吸着",
+    "guard": "マウスやトラックパッド操作で一時停止",
+    "magnet": "近くのボタンやリンクに吸着",
     "camera": "カメラと顔の検出状態",
 }
 
@@ -77,72 +77,72 @@ class SidebarCategory:
 
 SIDEBAR_CATEGORIES: tuple[SidebarCategory, ...] = (
     SidebarCategory(
-        "general",
-        "一般",
-        "gearshape",
+        "home",
+        "ホーム",
+        "house",
         (
-            "設定",
+            "ホーム",
             "状態",
+            "設定",
+            "ようこそ",
+            "使い始める",
+            "準備",
             "一時停止",
             "再開",
             "pause",
             "resume",
-            "reload",
-            "config",
-            "設定ファイル",
-            "終了",
-            "quit",
-            "calibration",
-            "light",
-            "cornix",
-            "fine",
-            "guard",
-            "magnet",
-            "camera",
-            "face",
             "headmouse",
         ),
     ),
     SidebarCategory(
-        "controls",
-        "操作",
-        "cursorarrow.rays",
+        "motion",
+        "動き",
+        "cursorarrow.motionlines",
         (
-            "入力",
+            "動き",
             "操作",
-            "マグネット",
+            "ボタン",
             "吸着",
+            "マグネット",
             "magnet",
+            "マウス",
+            "トラックパッド",
+            "一時停止",
             "入力ガード",
             "guard",
-            "fine",
             "微調整",
+            "fine",
             "fine mode",
             "ポインタ",
         ),
     ),
     SidebarCategory(
-        "calibration",
-        "キャリブレーション",
+        "alignment",
+        "位置合わせ",
         "scope",
         (
+            "位置合わせ",
             "キャリブレーション",
             "calibration",
+            "かんたん",
+            "中央",
             "リセンター",
             "recenter",
-            "simple",
-            "full",
             "5点",
             "5 点",
-            "中央",
             "測定",
+            "ずれ",
+            "座り直し",
+            "simple",
+            "full",
         ),
     ),
     SidebarCategory(
-        "permissions",
-        "権限",
-        "lock.shield",
+        "preparation",
+        "準備",
+        "checkmark.shield",
         (
+            "準備",
             "権限",
             "許可",
             "カメラ",
@@ -153,6 +153,8 @@ SIDEBAR_CATEGORIES: tuple[SidebarCategory, ...] = (
             "input monitoring",
             "プライバシー",
             "システム設定",
+            "使い始める",
+            "ようこそ",
         ),
     ),
     SidebarCategory(
@@ -161,6 +163,7 @@ SIDEBAR_CATEGORIES: tuple[SidebarCategory, ...] = (
         "info.circle",
         (
             "このアプリについて",
+            "アプリについて",
             "about",
             "バージョン",
             "version",
@@ -170,6 +173,10 @@ SIDEBAR_CATEGORIES: tuple[SidebarCategory, ...] = (
             "model",
             "github",
             "著作権",
+            "詳しい設定",
+            "設定ファイル",
+            "再読み込み",
+            "終了",
             "headmouse",
         ),
     ),
@@ -212,8 +219,11 @@ class WindowSnapshot:
     guard_caption: str
     fine_mode_on: bool
     fine_hotkey: str
+    fine_caption: str
     simple_hotkey: str
     recenter_hotkey: str
+    alignment_status: str
+    setup_complete: bool
     can_control: bool
 
 
@@ -315,7 +325,7 @@ def header_info(
         first_line = fatal.strip().splitlines()[0] if fatal.strip() else fatal
         return HeaderInfo(
             title="停止しました",
-            detail=f"エラー: {first_line}",
+            detail=f"問題が起きたため停止しました（{first_line}）。「このアプリについて」の詳しい情報もご確認ください。",
             symbol="exclamationmark.triangle.fill",
             tone=TONE_ERROR,
             state_key="stopped",
@@ -328,49 +338,47 @@ def header_info(
     state_key = state.value
     if state == State.RUNNING:
         if controller.status == "Waiting for stable face…":
-            title = "顔を検出中"
-            detail = "顔が安定するのを待っています"
+            title = "顔を確認しています"
+            detail = "顔が安定するまで、少しお待ちください。"
             symbol = "person.crop.circle"
             tone = TONE_ACTIVE
         else:
-            title = "動作中"
-            detail = "頭の向きに合わせてカーソルを動かしています"
+            title = "動いています"
+            detail = "頭の向きに合わせて、カーソルをやさしく動かしています。"
             symbol = "checkmark.circle.fill"
             tone = TONE_NORMAL
     elif state == State.PAUSED:
-        title = "一時停止"
-        detail = "手動で一時停止しています（⌃⌥⌘H で再開）"
+        title = "一時停止中です"
+        detail = "「再開」を押すと、元の位置から続きを動かします。"
         symbol = "pause.circle.fill"
         tone = TONE_WARNING
     elif state == State.DARK_PAUSED:
-        title = "暗いため一時停止"
-        lux = _dark_lux(controller.status)
-        suffix = f"（{lux}）" if lux else ""
-        detail = f"照度が低いため自動で一時停止しています{suffix}。明るくなると再開します。"
+        title = "画面が暗いため休んでいます"
+        detail = "明るくなると自動で再開します。"
         symbol = "moon.fill"
         tone = TONE_WARNING
     elif state == State.INPUT_GUARDED:
-        title = "他入力で一時停止"
-        detail = "トラックパッドやマウスの入力を受けて一時停止しています。止めると再開します。"
+        title = "操作を検知して一時停止中です"
+        detail = "マウスやトラックパッドから手を離すと、自動で再開します。"
         symbol = "hand.point.up.left.fill"
         tone = TONE_WARNING
     elif state == State.FACE_LOST:
         title = "顔が見つかりません"
-        detail = "顔をカメラに映すと、続きから動かします。"
+        detail = "カメラに顔が映るようにすると、続きから動かします。"
         symbol = "person.crop.circle.badge.questionmark"
         tone = TONE_WARNING
     elif state == State.CALIBRATING:
-        title = "キャリブレーション中"
+        title = "位置合わせ中です"
         detail = translate_calibration_status(controller.status)
         symbol = "viewfinder"
         tone = TONE_ACTIVE
     elif state == State.SIMPLE_CALIBRATING:
-        title = "キャリブレーション中"
+        title = "位置合わせ中です"
         detail = translate_calibration_status(controller.status)
         symbol = "viewfinder"
         tone = TONE_ACTIVE
     elif state == State.RECENTERING:
-        title = "キャリブレーション中"
+        title = "位置合わせ中です"
         detail = translate_calibration_status(controller.status)
         symbol = "viewfinder"
         tone = TONE_ACTIVE
@@ -382,7 +390,7 @@ def header_info(
 
     if notice:
         translated = translate_camera_notice(notice)
-        if title == "動作中":
+        if title == "動いています":
             detail = f"{translated}。{detail}"
         else:
             detail = translated
@@ -428,71 +436,73 @@ def _calibration_row(controller: Controller) -> StatusRow:
     if raw == "Calibration: saved":
         value = "保存済み"
     elif raw == "Calibration: default":
-        value = "既定の範囲"
+        value = "未設定"
     elif raw.startswith("Calibration: last simple "):
-        value = f"前回の簡易 {raw.removeprefix('Calibration: last simple ')}"
+        value = f"かんたん位置合わせ（{raw.removeprefix('Calibration: last simple ')}）"
     elif raw.startswith("Calibration: last recenter "):
-        value = f"前回のリセンター {raw.removeprefix('Calibration: last recenter ')}"
+        value = f"中央に戻す（{raw.removeprefix('Calibration: last recenter ')}）"
     else:
         value = raw
-    return StatusRow("calibration", "キャリブレーション", value, "scope", TONE_NORMAL)
+    return StatusRow("calibration", "位置合わせ", value, "scope", TONE_NORMAL)
 
 
 def _light_row(controller: Controller) -> StatusRow:
     raw = controller.light_status
     if raw == "Light: off":
-        return StatusRow("light", "照度", "オフ", "sun.max", TONE_MUTED)
+        return StatusRow("light", "明るさ", "オフ", "sun.max", TONE_MUTED)
     reason = _warning_reason(raw, "⚠️ Light: unavailable")
     if reason is not None:
         return StatusRow(
-            "light", "照度", f"利用できません（{reason}）", "sun.max", TONE_WARNING
+            "light", "明るさ", f"利用できません（{reason}）", "sun.max", TONE_WARNING
         )
     if raw == "Light: starting…":
-        return StatusRow("light", "照度", "計測中…", "sun.max", TONE_NORMAL)
+        return StatusRow("light", "明るさ", "計測中…", "sun.max", TONE_NORMAL)
     match = _LUX_RE.match(raw)
     if match:
         lux, kind, resume = match.groups()
         if kind == "too dark":
-            return StatusRow("light", "照度", f"{lux} lux（暗い）", "sun.max", TONE_WARNING)
+            return StatusRow("light", "明るさ", f"{lux} lux（暗い）", "sun.max", TONE_WARNING)
         if resume:
             return StatusRow(
                 "light",
-                "照度",
+                "明るさ",
                 f"{lux} lux（{resume} lux で再開）",
                 "sun.max",
                 TONE_WARNING,
             )
-        return StatusRow("light", "照度", f"{lux} lux", "sun.max", TONE_NORMAL)
-    return StatusRow("light", "照度", raw, "sun.max", TONE_NORMAL)
+        return StatusRow("light", "明るさ", f"{lux} lux", "sun.max", TONE_NORMAL)
+    return StatusRow("light", "明るさ", raw, "sun.max", TONE_NORMAL)
 
 
 def _cornix_row(controller: Controller) -> StatusRow:
     raw = controller.cornix_status
     if raw == "Cornix: off":
-        return StatusRow("cornix", "Cornix", "オフ", "keyboard", TONE_MUTED)
+        return StatusRow("cornix", "Cornix キーボード", "オフ", "keyboard", TONE_MUTED)
     reason = _warning_reason(raw, "⚠️ Cornix: on")
     if reason is not None:
         if reason == "not connected":
             value = "未接続（再接続中）"
         else:
             value = f"利用できません（{reason}）"
-        return StatusRow("cornix", "Cornix", value, "keyboard", TONE_WARNING)
+        return StatusRow("cornix", "Cornix キーボード", value, "keyboard", TONE_WARNING)
     if raw == "Cornix: locked":
         hint = controller.cornix_unlock_hint
         value = f"ロック中（{hint} で解除）" if hint else "ロック中（解除待ち）"
-        return StatusRow("cornix", "Cornix", value, "keyboard", TONE_WARNING)
+        return StatusRow("cornix", "Cornix キーボード", value, "keyboard", TONE_WARNING)
     if raw == "Cornix: on (fine key pressed)":
-        return StatusRow("cornix", "Cornix", "接続中（fine キー押下）", "keyboard", TONE_ACTIVE)
+        return StatusRow(
+            "cornix", "Cornix キーボード", "接続中（微調整キー押下）", "keyboard", TONE_ACTIVE
+        )
     if raw == "Cornix: on":
-        return StatusRow("cornix", "Cornix", "接続中", "keyboard", TONE_NORMAL)
-    return StatusRow("cornix", "Cornix", raw, "keyboard", TONE_NORMAL)
+        return StatusRow("cornix", "Cornix キーボード", "接続中", "keyboard", TONE_NORMAL)
+    return StatusRow("cornix", "Cornix キーボード", raw, "keyboard", TONE_NORMAL)
 
 
 def _fine_row(controller: Controller) -> StatusRow:
     active = controller.fine_status == "Fine: on"
     return StatusRow(
         "fine",
-        "fine mode",
+        "微調整モード",
         "オン" if active else "オフ",
         "tortoise",
         TONE_ACTIVE if active else TONE_MUTED,
@@ -501,32 +511,34 @@ def _fine_row(controller: Controller) -> StatusRow:
 
 def _guard_row(controller: Controller) -> StatusRow:
     raw = controller.input_guard_status
+    title = "他の操作で一時停止"
     if raw == "Guard: off":
-        return StatusRow("guard", "入力ガード", "オフ", "hand.point.up.left", TONE_MUTED)
+        return StatusRow("guard", title, "オフ", "hand.point.up.left", TONE_MUTED)
     reason = _warning_reason(raw, "⚠️ Guard: unavailable")
     if reason is not None:
         return StatusRow(
-            "guard", "入力ガード", f"利用できません（{reason}）", "hand.point.up.left", TONE_WARNING
+            "guard", title, f"利用できません（{reason}）", "hand.point.up.left", TONE_WARNING
         )
     match = _PAUSE_SECONDS_RE.search(raw)
     secs = match.group(1) if match else ""
     if raw.startswith("Guard: active"):
         value = f"作動中（{secs}）" if secs else "作動中"
-        return StatusRow("guard", "入力ガード", value, "hand.point.up.left", TONE_WARNING)
+        return StatusRow("guard", title, value, "hand.point.up.left", TONE_WARNING)
     if raw.startswith("Guard: on"):
         value = f"オン（{secs}）" if secs else "オン"
-        return StatusRow("guard", "入力ガード", value, "hand.point.up.left", TONE_NORMAL)
-    return StatusRow("guard", "入力ガード", raw, "hand.point.up.left", TONE_NORMAL)
+        return StatusRow("guard", title, value, "hand.point.up.left", TONE_NORMAL)
+    return StatusRow("guard", title, raw, "hand.point.up.left", TONE_NORMAL)
 
 
 def _magnet_row(controller: Controller) -> StatusRow:
     raw = controller.magnet_status
+    title = "ボタンに吸着"
     if raw == "Magnet: off":
-        return StatusRow("magnet", "マグネット吸着", "オフ", "pin", TONE_MUTED)
+        return StatusRow("magnet", title, "オフ", "pin", TONE_MUTED)
     if "no Accessibility permission" in raw:
         return StatusRow(
             "magnet",
-            "マグネット吸着",
+            title,
             "アクセシビリティの許可が必要です",
             "pin",
             TONE_WARNING,
@@ -535,7 +547,7 @@ def _magnet_row(controller: Controller) -> StatusRow:
     if snapped:
         return StatusRow(
             "magnet",
-            "マグネット吸着",
+            title,
             f"吸着中（近くに {snapped.group(1)} 件）",
             "pin",
             TONE_ACTIVE,
@@ -543,17 +555,18 @@ def _magnet_row(controller: Controller) -> StatusRow:
     nearby = _MAGNET_ON_RE.match(raw)
     if nearby:
         return StatusRow(
-            "magnet", "マグネット吸着", f"オン（近くに {nearby.group(1)} 件）", "pin", TONE_NORMAL
+            "magnet", title, f"オン（近くに {nearby.group(1)} 件）", "pin", TONE_NORMAL
         )
     if raw.startswith("⚠️ "):
-        return StatusRow("magnet", "マグネット吸着", raw.removeprefix("⚠️ "), "pin", TONE_WARNING)
-    return StatusRow("magnet", "マグネット吸着", raw, "pin", TONE_NORMAL)
+        return StatusRow("magnet", title, raw.removeprefix("⚠️ "), "pin", TONE_WARNING)
+    return StatusRow("magnet", title, raw, "pin", TONE_NORMAL)
 
 
 def _camera_face_row(controller: Controller, fatal: str | None, notice: str | None) -> StatusRow:
     state = controller.state
+    title = "カメラ / 顔"
     if fatal:
-        return StatusRow("camera", "カメラ / 顔", "停止しました", "video", TONE_ERROR)
+        return StatusRow("camera", title, "停止しました", "video", TONE_ERROR)
     if notice:
         text = notice.strip().splitlines()[0] if notice.strip() else ""
         if text.startswith("cannot open camera "):
@@ -562,16 +575,16 @@ def _camera_face_row(controller: Controller, fatal: str | None, notice: str | No
             value = "映像が届きません"
         else:
             value = "問題あり（詳細は上部）"
-        return StatusRow("camera", "カメラ / 顔", value, "video", TONE_WARNING)
+        return StatusRow("camera", title, value, "video", TONE_WARNING)
     if state in (State.PAUSED, State.DARK_PAUSED):
-        return StatusRow("camera", "カメラ / 顔", "一時停止中", "video", TONE_MUTED)
+        return StatusRow("camera", title, "一時停止中", "video", TONE_MUTED)
     if state in (State.CALIBRATING, State.SIMPLE_CALIBRATING, State.RECENTERING):
-        return StatusRow("camera", "カメラ / 顔", "キャリブレーション中", "video", TONE_MUTED)
+        return StatusRow("camera", title, "位置合わせ中", "video", TONE_MUTED)
     if state == State.FACE_LOST:
-        return StatusRow("camera", "カメラ / 顔", "顔が見つかりません", "video", TONE_WARNING)
+        return StatusRow("camera", title, "顔が見つかりません", "video", TONE_WARNING)
     if controller.status == "Waiting for stable face…":
-        return StatusRow("camera", "カメラ / 顔", "顔を探しています", "video", TONE_NORMAL)
-    return StatusRow("camera", "カメラ / 顔", "正常", "video", TONE_NORMAL)
+        return StatusRow("camera", title, "顔を探しています", "video", TONE_NORMAL)
+    return StatusRow("camera", title, "正常", "video", TONE_NORMAL)
 
 
 def status_rows(
@@ -597,17 +610,17 @@ def status_rows(
 _PERMISSION_META = {
     "camera": (
         "カメラ",
-        "頭の向きの推定に使用します",
+        "頭の向きを読み取るために使います",
         "camera",
     ),
     "accessibility": (
         "アクセシビリティ",
-        "カーソル移動・ホットキー・マグネット吸着に必要です",
+        "カーソルを動かしたり、ショートカットを使うために必要です",
         "lock.shield.fill",
     ),
     "input_monitoring": (
-        "入力監視",
-        "Cornix のキー監視と、他の入力の検出に必要です",
+        "入力監視（任意）",
+        "Cornix のキーで微調整モードを使う場合に必要です（任意）",
         "keyboard.fill",
     ),
 }
@@ -622,7 +635,7 @@ def _camera_permission(snapshot: PermissionSnapshot) -> tuple[str, str, bool | N
     if status == "restricted":
         return "制限されています", TONE_WARNING, False
     if status == "not_determined":
-        return "未設定（初回起動時に確認）", TONE_WARNING, None
+        return "未設定", TONE_WARNING, None
     return "確認できません", TONE_MUTED, None
 
 
@@ -663,6 +676,22 @@ def format_seconds(ms: float) -> str:
     return f"{seconds:g} 秒"
 
 
+def alignment_status_text(controller: Controller) -> str:
+    """Friendly alignment summary for the alignment page (no raw config labels)."""
+    raw = controller.calibration_status
+    if raw == "Calibration: saved":
+        return "位置合わせは完了しています"
+    if raw == "Calibration: default":
+        return "まだ位置合わせをしていません（仮の設定で動いています）"
+    if raw.startswith("Calibration: last simple "):
+        stamp = raw.removeprefix("Calibration: last simple ")
+        return f"前回の位置合わせ: かんたん位置合わせ（{stamp}）"
+    if raw.startswith("Calibration: last recenter "):
+        stamp = raw.removeprefix("Calibration: last recenter ")
+        return f"前回の位置合わせ: 中央に戻す（{stamp}）"
+    return "位置合わせは完了しています"
+
+
 def build_window_snapshot(
     controller: Controller,
     *,
@@ -672,23 +701,33 @@ def build_window_snapshot(
 ) -> WindowSnapshot:
     header = header_info(controller, fatal=fatal, notice=notice)
     ctx = controller.config
-    magnet_hotkey = ctx.hotkeys.magnet_toggle
-    if magnet_hotkey:
-        magnet_caption = f"近くの押せる要素に吸着（{magnet_hotkey}）"
-    else:
-        magnet_caption = "近くの押せる要素に吸着"
-    guard_caption = f"他の入力で一時停止（{format_seconds(ctx.input_guard.timeout_ms)}）"
+    permission_snapshot = permissions or PermissionSnapshot()
+    magnet_caption = "近くのボタンやリンクにカーソルを合わせやすくします"
+    guard_caption = (
+        f"マウスやトラックパッドを操作したとき、{format_seconds(ctx.input_guard.timeout_ms)}"
+        "間カーソルを止めます"
+    )
+    fine_hotkey = ctx.hotkeys.fine_mode
+    fine_caption = "キーを押している間、ゆっくり動かします"
+    if fine_hotkey:
+        fine_caption = f"{fine_caption}（{fine_hotkey}）"
+    setup_complete = (
+        permission_snapshot.camera == "authorized" and permission_snapshot.accessibility is True
+    )
     return WindowSnapshot(
         header=header,
         rows=status_rows(controller, fatal=fatal, notice=notice),
-        permissions=permission_rows(permissions or PermissionSnapshot()),
+        permissions=permission_rows(permission_snapshot),
         magnet_enabled=bool(controller.magnet_enabled),
         magnet_caption=magnet_caption,
         guard_enabled=bool(ctx.input_guard.enabled),
         guard_caption=guard_caption,
         fine_mode_on=bool(getattr(controller, "fine_requested", False)),
-        fine_hotkey=ctx.hotkeys.fine_mode,
+        fine_hotkey=fine_hotkey,
+        fine_caption=fine_caption,
         simple_hotkey=ctx.hotkeys.simple_calibrate,
         recenter_hotkey=ctx.hotkeys.recenter,
+        alignment_status=alignment_status_text(controller),
+        setup_complete=setup_complete,
         can_control=not fatal,
     )

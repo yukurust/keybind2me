@@ -117,7 +117,7 @@ def test_app_creates_window_lazily_and_updates_snapshots(tmp_path, make):
     assert window.shown == 1
     assert len(window.snapshots) == 1
     snapshot = window.snapshots[-1]
-    assert snapshot.header.title == "動作中"
+    assert snapshot.header.title == "動いています"
     assert snapshot.header.state_key == "running"
     assert [row.key for row in snapshot.rows] == [
         "calibration",
@@ -432,7 +432,7 @@ def test_menu_bar_icon_is_template_symbol_without_text(tmp_path, make):
     assert button.image.isTemplate() is True
     assert button.accessibility == "Headmouse"
     assert app._menu_bar_symbol_name == "cursorarrow.rays"
-    assert button.tooltip == "Headmouse — 動作中"
+    assert button.tooltip == "Headmouse — 動いています"
 
     ctrl.request_toggle_pause()
     sim.frame(Pose(0.0, 0.0))

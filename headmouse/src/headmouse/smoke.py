@@ -64,13 +64,13 @@ def main() -> int:
         raise RuntimeError("main window was not created")
     window.contentView().layoutSubtreeIfNeeded()
     window_controller._layout_scroll_content()
-    pages = ("general", "controls", "calibration", "permissions", "about")
+    pages = ("home", "motion", "alignment", "preparation", "about")
     for page_key in pages:
         window_controller.select_page(page_key)
         page_height = window_controller._pages[page_key].frame().size.height
         if page_height <= 10.0:
             raise RuntimeError(f"settings page {page_key} did not lay out")
-    window_controller.select_page("general")
+    window_controller.select_page("home")
 
     refs = app_menus.install_standard_main_menu(app, on_open_window=noop, on_quit=noop)
     if not refs or refs.get("main_menu") is None:

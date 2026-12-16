@@ -2,15 +2,16 @@
 
 The window follows the macOS Settings layout: a translucent sidebar with search and
 category rows on the left, and a scrollable detail pane with a page heading and rounded
-card rows on the right. Everything is built with standard AppKit controls, system fonts,
-SF Symbols, system colors and NSVisualEffectView materials; light and dark appearances
-work automatically. Imported lazily only when the GUI is created, so controller, CLI and
-tests run headless.
+card rows on the right. Toggle switches are a custom capsule control (52x30 track, white
+knob, Headmouse-blue ON state, slide animation, hover/press feedback and VoiceOver
+support). Everything uses AppKit controls, system fonts, SF Symbols, system colors and
+NSVisualEffectView materials, so light and dark appearances work automatically.
 """
 
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 import AppKit
@@ -41,15 +42,36 @@ _PROJECT_URL = "https://github.com/yukurust/keybind2me"
 
 _STATUS_KEYS = ("calibration", "light", "cornix", "fine", "guard", "magnet", "camera")
 _STATUS_TITLES = {
-    "calibration": "キャリブレーション",
-    "light": "照度",
-    "cornix": "Cornix",
-    "fine": "fine mode",
-    "guard": "入力ガード",
-    "magnet": "マグネット吸着",
+    "calibration": "位置合わせ",
+    "light": "明るさ",
+    "cornix": "Cornix キーボード",
+    "fine": "微調整モード",
+    "guard": "他の操作で一時停止",
+    "magnet": "ボタンに吸着",
     "camera": "カメラ / 顔",
 }
 _PERMISSION_KEYS = ("camera", "accessibility", "input_monitoring")
+_PERMISSION_STEPS = {
+    "camera": "1.circle.fill",
+    "accessibility": "2.circle.fill",
+    "input_monitoring": "3.circle.fill",
+}
+
+
+def _headmouse_blue(dark: bool = False) -> Any:
+    if dark:
+        return AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(0.20, 0.56, 1.0, 1.0)
+    return AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(0.08, 0.47, 0.96, 1.0)
+
+
+def _toggle_on_color(dark: bool) -> Any:
+    return _headmouse_blue(dark)
+
+
+def _toggle_off_color(dark: bool) -> Any:
+    if dark:
+        return AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(0.33, 0.33, 0.36, 1.0)
+    return AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(0.80, 0.81, 0.84, 1.0)
 
 
 class _FlippedStackView(AppKit.NSStackView):
@@ -67,6 +89,582 @@ class _HairlineView(AppKit.NSView):
         AppKit.NSRectFill(self.bounds())
 
 
+class ToggleSwitchView(AppKit.NSControl):
+    """A large capsule toggle switch with a white knob, animation and VoiceOver support."""
+
+    TRACK_WIDTH = 52.0
+    TRACK_HEIGHT = 30.0
+    KNOB_DIAMETER = 26.0
+    HIT_WIDTH = 64.0
+    HIT_HEIGHT = 40.0
+    ANIMATION_SECONDS = 0.18
+
+    @objc.python_method
+    def configure(self, label: str, help_text: str = "") -> None:
+        self._label_text = str(label)
+        self._help_text = str(help_text)
+        self._on = False
+        self._progress = 0.0
+        self._hovered = False
+        self._pressed = False
+        self._anim_timer: Any = None
+        self._anim_from = 0.0
+        self._anim_to = 0.0
+        self._anim_start = 0.0
+        self._tracking_area: Any = None
+        self.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        self.widthAnchor().constraintEqualToConstant_(self.HIT_WIDTH).setActive_(True)
+        self.heightAnchor().constraintEqualToConstant_(self.HIT_HEIGHT).setActive_(True)
+        try:
+            self.setAccessibilityElement_(True)
+            self.setAccessibilityRole_(AppKit.NSAccessibilityCheckBoxRole)
+            self.setAccessibilityLabel_(self._label_text)
+            self.setAccessibilityHelp_(self._help_text or self._label_text)
+            self.setAccessibilityValue_(0)
+            self.setAccessibilityEnabled_(True)
+        except Exception:
+            log.debug("could not configure toggle accessibility", exc_info=True)
+        self.setToolTip_(self._label_text)
+        try:
+            self.setFocusRingType_(getattr(AppKit, "NSFocusRingTypeExterior", 2))
+        except Exception:
+            pass
+        self.setNeedsDisplay_(True)
+
+    @objc.python_method
+    def _update_accessibility(self) -> None:
+        try:
+            self.setAccessibilityLabel_(self._label_text)
+            self.setAccessibilityHelp_(self._help_text or self._label_text)
+            self.setAccessibilityValue_(1 if self._on else 0)
+            self.setAccessibilityEnabled_(bool(self.isEnabled()))
+        except Exception:
+            pass
+
+    @objc.python_method
+    def set_help_text(self, help_text: str) -> None:
+        self._help_text = str(help_text)
+        self._update_accessibility()
+
+    @objc.python_method
+    def is_on(self) -> bool:
+        return bool(getattr(self, "_on", False))
+
+    @objc.python_method
+    def set_on(self, on: bool, animated: bool = False) -> bool:
+        target_on = bool(on)
+        target = 1.0 if target_on else 0.0
+        if target_on == self._on:
+            if self._anim_timer is not None:
+                return False
+            if abs(self._progress - target) < 0.001:
+                return False
+            self._progress = target
+            self.setNeedsDisplay_(True)
+            return False
+        self._on = target_on
+        self._update_accessibility()
+        animate = bool(animated)
+        if animate:
+            try:
+                window = self.window()
+                animate = bool(window is not None and window.isVisible())
+            except Exception:
+                animate = False
+        if animate:
+            self._animate_to(target)
+        else:
+            self._stop_animation()
+            self._progress = target
+            self.setNeedsDisplay_(True)
+        return True
+
+    @objc.python_method
+    def _stop_animation(self) -> None:
+        timer = getattr(self, "_anim_timer", None)
+        if timer is not None:
+            try:
+                timer.invalidate()
+            except Exception:
+                pass
+        self._anim_timer = None
+
+    @objc.python_method
+    def _animate_to(self, target: float) -> None:
+        self._stop_animation()
+        if abs(target - self._progress) < 0.001:
+            self._progress = target
+            self.setNeedsDisplay_(True)
+            return
+        self._anim_from = self._progress
+        self._anim_to = target
+        self._anim_start = time.monotonic()
+        try:
+            self._anim_timer = (
+                AppKit.NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+                    1.0 / 120.0, self, "animateTick:", None, True
+                )
+            )
+        except Exception:
+            log.debug("could not start toggle animation", exc_info=True)
+            self._anim_timer = None
+            self._progress = target
+            self.setNeedsDisplay_(True)
+
+    def animateTick_(self, _timer: Any) -> None:  # pragma: no cover - timer callback
+        elapsed = time.monotonic() - self._anim_start
+        t = min(1.0, max(0.0, elapsed / self.ANIMATION_SECONDS))
+        eased = 1.0 - (1.0 - t) ** 3
+        self._progress = self._anim_from + (self._anim_to - self._anim_from) * eased
+        self.setNeedsDisplay_(True)
+        if t >= 1.0:
+            self._progress = self._anim_to
+            self._stop_animation()
+            self.setNeedsDisplay_(True)
+
+    @objc.python_method
+    def _send_action(self) -> None:
+        try:
+            action = self.action()
+            if action:
+                AppKit.NSApplication.sharedApplication().sendAction_to_from_(
+                    action, self.target(), self
+                )
+        except Exception:
+            log.debug("could not send toggle action", exc_info=True)
+
+    @objc.python_method
+    def _user_toggle(self) -> None:
+        if not self.isEnabled():
+            return
+        self.set_on(not self._on, animated=True)
+        self._send_action()
+
+    def performClick_(self, _sender: Any) -> None:
+        self._user_toggle()
+
+    def mouseDown_(self, event: Any) -> None:
+        if not self.isEnabled():
+            return
+        self._pressed = True
+        self.setNeedsDisplay_(True)
+        window = self.window()
+        if window is None:
+            self._pressed = False
+            self._user_toggle()
+            return
+        try:
+            while True:
+                next_event = window.nextEventMatchingMask_untilDate_inMode_dequeue_(
+                    AppKit.NSEventMaskLeftMouseDragged | AppKit.NSEventMaskLeftMouseUp,
+                    Foundation.NSDate.distantFuture(),
+                    Foundation.NSDefaultRunLoopMode,
+                    True,
+                )
+                if next_event is None:
+                    break
+                if next_event.type() == AppKit.NSEventTypeLeftMouseUp:
+                    point = self.convertPoint_fromView_(next_event.locationInWindow(), None)
+                    inside = AppKit.NSPointInRect(point, self.bounds())
+                    self._pressed = False
+                    self.setNeedsDisplay_(True)
+                    if inside:
+                        self._user_toggle()
+                    break
+        finally:
+            if self._pressed:
+                self._pressed = False
+                self.setNeedsDisplay_(True)
+
+    def updateTrackingAreas(self) -> None:
+        try:
+            objc.super(ToggleSwitchView, self).updateTrackingAreas()
+        except Exception:
+            pass
+        area = getattr(self, "_tracking_area", None)
+        if area is not None:
+            try:
+                self.removeTrackingArea_(area)
+            except Exception:
+                pass
+        options = (
+            AppKit.NSTrackingMouseEnteredAndExited
+            | AppKit.NSTrackingActiveInKeyWindow
+            | AppKit.NSTrackingInVisibleRect
+        )
+        area = AppKit.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
+            self.bounds(), options, self, None
+        )
+        self._tracking_area = area
+        self.addTrackingArea_(area)
+
+    def mouseEntered_(self, _event: Any) -> None:
+        self._hovered = True
+        self.setNeedsDisplay_(True)
+
+    def mouseExited_(self, _event: Any) -> None:
+        self._hovered = False
+        self._pressed = False
+        self.setNeedsDisplay_(True)
+
+    def acceptsFirstResponder(self) -> bool:
+        return True
+
+    def acceptsFirstMouse_(self, _event: Any) -> bool:
+        return True
+
+    def keyDown_(self, event: Any) -> None:
+        try:
+            if int(event.keyCode()) in (49, 36):
+                self._user_toggle()
+                return
+        except Exception:
+            pass
+        try:
+            objc.super(ToggleSwitchView, self).keyDown_(event)
+        except Exception:
+            pass
+
+    def accessibilityPerformPress(self) -> bool:
+        self._user_toggle()
+        return True
+
+    @objc.python_method
+    def _is_dark(self) -> bool:
+        try:
+            match = self.effectiveAppearance().bestMatchFromAppearancesWithNames_(
+                [AppKit.NSAppearanceNameDarkAqua, AppKit.NSAppearanceNameAqua]
+            )
+            return str(match) == "NSAppearanceNameDarkAqua"
+        except Exception:
+            return False
+
+    def drawRect_(self, _dirty_rect: Any) -> None:  # pragma: no cover - AppKit callback
+        try:
+            bounds = self.bounds()
+            hit_w = float(bounds.size.width)
+            hit_h = float(bounds.size.height)
+            track_w = self.TRACK_WIDTH
+            track_h = self.TRACK_HEIGHT
+            track_x = (hit_w - track_w) / 2.0
+            track_y = (hit_h - track_h) / 2.0
+            track_rect = AppKit.NSMakeRect(track_x, track_y, track_w, track_h)
+            dark = self._is_dark()
+            on_color = _toggle_on_color(dark)
+            off_color = _toggle_off_color(dark)
+            enabled = bool(self.isEnabled())
+            progress = max(0.0, min(1.0, float(getattr(self, "_progress", 0.0))))
+            hovered = bool(getattr(self, "_hovered", False))
+            pressed = bool(getattr(self, "_pressed", False))
+            if hovered and enabled:
+                ring_rect = AppKit.NSInsetRect(track_rect, -3.5, -3.5)
+                ring_color = (on_color if progress >= 0.5 else off_color).colorWithAlphaComponent_(
+                    0.28 if pressed else 0.16
+                )
+                ring_color.setFill()
+                AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+                    ring_rect, ring_rect.size.height / 2.0, ring_rect.size.height / 2.0
+                ).fill()
+            track_color = off_color.blendedColorWithFraction_ofColor_(progress, on_color)
+            if not enabled:
+                track_color = track_color.colorWithAlphaComponent_(0.45)
+            track_color.setFill()
+            AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+                track_rect, track_h / 2.0, track_h / 2.0
+            ).fill()
+            if dark:
+                border_color = AppKit.NSColor.whiteColor().colorWithAlphaComponent_(0.14)
+            else:
+                border_color = AppKit.NSColor.blackColor().colorWithAlphaComponent_(0.10)
+            if progress > 0.5:
+                border_color = on_color.colorWithAlphaComponent_(0.35)
+            if not enabled:
+                border_color = border_color.colorWithAlphaComponent_(0.4)
+            border_color.setStroke()
+            border_path = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+                AppKit.NSInsetRect(track_rect, 0.5, 0.5), track_h / 2.0 - 0.5, track_h / 2.0 - 0.5
+            )
+            border_path.setLineWidth_(1.0)
+            border_path.stroke()
+            knob_d = self.KNOB_DIAMETER
+            if pressed and enabled:
+                knob_d *= 0.94
+            inset = 2.0
+            off_x = track_x + inset
+            on_x = track_x + track_w - inset - knob_d
+            knob_x = off_x + (on_x - off_x) * progress
+            knob_y = track_y + (track_h - knob_d) / 2.0
+            knob_rect = AppKit.NSMakeRect(knob_x, knob_y, knob_d, knob_d)
+            AppKit.NSGraphicsContext.saveGraphicsState()
+            shadow = AppKit.NSShadow.alloc().init()
+            shadow.setShadowBlurRadius_(4.0 if progress > 0.5 else 2.5)
+            shadow.setShadowOffset_(AppKit.NSMakeSize(0.0, -1.0))
+            shadow.setShadowColor_(
+                AppKit.NSColor.blackColor().colorWithAlphaComponent_(0.34 if dark else 0.24)
+            )
+            shadow.set()
+            knob_color = AppKit.NSColor.whiteColor()
+            if not enabled:
+                knob_color = knob_color.colorWithAlphaComponent_(0.75)
+            knob_color.setFill()
+            AppKit.NSBezierPath.bezierPathWithOvalInRect_(knob_rect).fill()
+            AppKit.NSGraphicsContext.restoreGraphicsState()
+            AppKit.NSColor.blackColor().colorWithAlphaComponent_(0.06).setStroke()
+            knob_border = AppKit.NSBezierPath.bezierPathWithOvalInRect_(
+                AppKit.NSInsetRect(knob_rect, 0.5, 0.5)
+            )
+            knob_border.setLineWidth_(1.0)
+            knob_border.stroke()
+        except Exception:
+            log.debug("could not draw toggle switch", exc_info=True)
+
+
+class _BadgeView(AppKit.NSView):
+    """Small tinted status pill (e.g. 許可済み / 未設定)."""
+
+    @objc.python_method
+    def configure(self, text: str = "", color: Any | None = None) -> None:
+        self._color = color or AppKit.NSColor.secondaryLabelColor()
+        self._text = text
+        self.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        self._label = _make_label(
+            text,
+            size=11.0,
+            weight=AppKit.NSFontWeightMedium,
+            color=self._color,
+            alignment=AppKit.NSTextAlignmentCenter,
+        )
+        self.addSubview_(self._label)
+        AppKit.NSLayoutConstraint.activateConstraints_(
+            [
+                self._label.leadingAnchor().constraintEqualToAnchor_constant_(
+                    self.leadingAnchor(), 9.0
+                ),
+                self._label.trailingAnchor().constraintEqualToAnchor_constant_(
+                    self.trailingAnchor(), -9.0
+                ),
+                self._label.centerYAnchor().constraintEqualToAnchor_(self.centerYAnchor()),
+                self.heightAnchor().constraintEqualToConstant_(24.0),
+                self.widthAnchor().constraintGreaterThanOrEqualToConstant_(58.0),
+            ]
+        )
+
+    @objc.python_method
+    def set_status(self, text: str, color: Any | None = None) -> None:
+        self._text = text
+        if color is not None:
+            self._color = color
+        self._label.setStringValue_(text)
+        self._label.setTextColor_(self._color)
+        self.setNeedsDisplay_(True)
+
+    def drawRect_(self, _dirty_rect: Any) -> None:  # pragma: no cover - AppKit callback
+        try:
+            color = getattr(self, "_color", AppKit.NSColor.secondaryLabelColor())
+            color.colorWithAlphaComponent_(0.15).setFill()
+            bounds = self.bounds()
+            radius = bounds.size.height / 2.0
+            AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+                bounds, radius, radius
+            ).fill()
+        except Exception:
+            log.debug("could not draw badge", exc_info=True)
+
+
+def _symbol_image_colored(name: str, size: float, color: Any) -> Any | None:
+    image = AppKit.NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, None)
+    if image is None:
+        return None
+    try:
+        base = AppKit.NSImageSymbolConfiguration.configurationWithPointSize_weight_(size, 0.0)
+        tinted = AppKit.NSImageSymbolConfiguration.configurationWithHierarchicalColor_(color)
+        combined = base.configurationByApplyingConfiguration_(tinted)
+        configured = image.imageWithSymbolConfiguration_(combined)
+        if configured is not None:
+            return configured
+    except Exception:
+        log.debug("could not tint symbol %s", name, exc_info=True)
+    return image
+
+
+class PrimaryActionButton(AppKit.NSButton):
+    """A prominent blue capsule button with white SF Symbol + title and press/hover feedback."""
+
+    HEIGHT = 38.0
+
+    @objc.python_method
+    def configure(self, title: str, symbol: str | None = None, help_text: str = "") -> None:
+        self._primary_title = str(title)
+        self._primary_symbol = str(symbol or "")
+        self._hovered = False
+        self._pressed = False
+        self._tracking_area: Any = None
+        self.setBordered_(False)
+        try:
+            self.setTransparent_(True)
+        except Exception:
+            pass
+        self.setTitle_("")
+        self.setImage_(None)
+        self.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        self.heightAnchor().constraintEqualToConstant_(self.HEIGHT).setActive_(True)
+        try:
+            self.setAccessibilityElement_(True)
+            self.setAccessibilityRole_(AppKit.NSAccessibilityButtonRole)
+            self.setAccessibilityLabel_(self._primary_title)
+            if help_text:
+                self.setAccessibilityHelp_(help_text)
+        except Exception:
+            log.debug("could not configure primary button accessibility", exc_info=True)
+        self.setNeedsDisplay_(True)
+
+    @objc.python_method
+    def set_primary_content(self, title: str, symbol: str | None = None) -> None:
+        self._primary_title = str(title)
+        self._primary_symbol = str(symbol or "")
+        try:
+            self.setAccessibilityLabel_(self._primary_title)
+        except Exception:
+            pass
+        self.setNeedsDisplay_(True)
+
+    @objc.python_method
+    def set_help_text(self, help_text: str) -> None:
+        try:
+            self.setAccessibilityHelp_(help_text)
+        except Exception:
+            pass
+
+    @objc.python_method
+    def _is_dark(self) -> bool:
+        try:
+            match = self.effectiveAppearance().bestMatchFromAppearancesWithNames_(
+                [AppKit.NSAppearanceNameDarkAqua, AppKit.NSAppearanceNameAqua]
+            )
+            return str(match) == "NSAppearanceNameDarkAqua"
+        except Exception:
+            return False
+
+    def updateTrackingAreas(self) -> None:
+        try:
+            objc.super(PrimaryActionButton, self).updateTrackingAreas()
+        except Exception:
+            pass
+        area = getattr(self, "_tracking_area", None)
+        if area is not None:
+            try:
+                self.removeTrackingArea_(area)
+            except Exception:
+                pass
+        options = (
+            AppKit.NSTrackingMouseEnteredAndExited
+            | AppKit.NSTrackingActiveInKeyWindow
+            | AppKit.NSTrackingInVisibleRect
+        )
+        area = AppKit.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
+            self.bounds(), options, self, None
+        )
+        self._tracking_area = area
+        self.addTrackingArea_(area)
+
+    def mouseEntered_(self, _event: Any) -> None:
+        self._hovered = True
+        self.setNeedsDisplay_(True)
+
+    def mouseExited_(self, _event: Any) -> None:
+        self._hovered = False
+        self.setNeedsDisplay_(True)
+
+    def mouseDown_(self, event: Any) -> None:
+        self._pressed = True
+        self.setNeedsDisplay_(True)
+        try:
+            objc.super(PrimaryActionButton, self).mouseDown_(event)
+        finally:
+            self._pressed = False
+            self.setNeedsDisplay_(True)
+
+    def drawRect_(self, _dirty_rect: Any) -> None:  # pragma: no cover - AppKit callback
+        try:
+            bounds = self.bounds()
+            width = float(bounds.size.width)
+            height = float(bounds.size.height)
+            enabled = bool(self.isEnabled())
+            dark = self._is_dark()
+            color = _headmouse_blue(dark)
+            if getattr(self, "_pressed", False) or self.isHighlighted():
+                color = color.blendedColorWithFraction_ofColor_(0.16, AppKit.NSColor.blackColor())
+            elif getattr(self, "_hovered", False):
+                color = color.blendedColorWithFraction_ofColor_(0.10, AppKit.NSColor.whiteColor())
+            if not enabled:
+                color = color.colorWithAlphaComponent_(0.45)
+            rect = AppKit.NSMakeRect(0.0, 0.0, width, height)
+            radius = min(10.0, height / 2.0)
+            AppKit.NSGraphicsContext.saveGraphicsState()
+            shadow = AppKit.NSShadow.alloc().init()
+            shadow.setShadowBlurRadius_(3.0)
+            shadow.setShadowOffset_(AppKit.NSMakeSize(0.0, -1.0))
+            shadow.setShadowColor_(AppKit.NSColor.blackColor().colorWithAlphaComponent_(0.18))
+            shadow.set()
+            color.setFill()
+            AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+                rect, radius, radius
+            ).fill()
+            AppKit.NSGraphicsContext.restoreGraphicsState()
+            border = AppKit.NSColor.whiteColor().colorWithAlphaComponent_(0.16 if dark else 0.22)
+            border.setStroke()
+            border_path = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+                AppKit.NSInsetRect(rect, 0.5, 0.5), radius - 0.5, radius - 0.5
+            )
+            border_path.setLineWidth_(1.0)
+            border_path.stroke()
+            if not enabled:
+                return
+            title_color = AppKit.NSColor.whiteColor()
+            font = AppKit.NSFont.systemFontOfSize_weight_(14.0, AppKit.NSFontWeightSemibold)
+            attrs = Foundation.NSAttributedString.alloc().initWithString_attributes_(
+                self._primary_title,
+                {
+                    AppKit.NSFontAttributeName: font,
+                    AppKit.NSForegroundColorAttributeName: title_color,
+                },
+            )
+            text_size = attrs.size()
+            image = None
+            if self._primary_symbol:
+                image = _symbol_image_colored(self._primary_symbol, 14.0, title_color)
+            image_size = image.size() if image is not None else AppKit.NSMakeSize(0.0, 0.0)
+            spacing = 8.0 if image is not None and text_size.width > 0 else 0.0
+            total = image_size.width + spacing + text_size.width
+            x = (width - total) / 2.0
+            if image is not None:
+                image_rect = AppKit.NSMakeRect(
+                    x,
+                    (height - image_size.height) / 2.0,
+                    image_size.width,
+                    image_size.height,
+                )
+                image.drawInRect_fromRect_operation_fraction_respectFlipped_hints_(
+                    image_rect,
+                    AppKit.NSZeroRect,
+                    AppKit.NSCompositingOperationSourceOver,
+                    1.0,
+                    False,
+                    None,
+                )
+                x += image_size.width + spacing
+            if text_size.width > 0:
+                text_rect = AppKit.NSMakeRect(
+                    x,
+                    (height - text_size.height) / 2.0,
+                    text_size.width,
+                    text_size.height,
+                )
+                attrs.drawInRect_(text_rect)
+        except Exception:
+            log.debug("could not draw primary button", exc_info=True)
+
+
 class _SidebarItemView(AppKit.NSView):
     """A rounded selectable sidebar row (icon + title) with an invisible click button."""
 
@@ -76,7 +674,6 @@ class _SidebarItemView(AppKit.NSView):
         self._callback = callback
         self._selected = False
         self.setTranslatesAutoresizingMaskIntoConstraints_(False)
-
         self._icon = _make_icon_view(symbol, 18.0, tint=AppKit.NSColor.secondaryLabelColor())
         self._label = _make_label(
             title,
@@ -91,7 +688,6 @@ class _SidebarItemView(AppKit.NSView):
         row.addArrangedSubview_(_make_spacer(1.0))
         row.setTranslatesAutoresizingMaskIntoConstraints_(False)
         self.addSubview_(row)
-
         button = AppKit.NSButton.alloc().initWithFrame_(AppKit.NSMakeRect(0.0, 0.0, 10.0, 34.0))
         button.setBordered_(False)
         try:
@@ -105,7 +701,6 @@ class _SidebarItemView(AppKit.NSView):
         button.setTranslatesAutoresizingMaskIntoConstraints_(False)
         self.addSubview_(button)
         self._button = button
-
         AppKit.NSLayoutConstraint.activateConstraints_(
             [
                 row.leadingAnchor().constraintEqualToAnchor_(self.leadingAnchor()),
@@ -161,7 +756,7 @@ def _tone_color(tone: str) -> Any:
     if tone == TONE_NORMAL:
         return AppKit.NSColor.systemGreenColor()
     if tone == TONE_ACTIVE:
-        return AppKit.NSColor.controlAccentColor()
+        return _headmouse_blue()
     if tone == TONE_WARNING:
         return AppKit.NSColor.systemOrangeColor()
     if tone == TONE_ERROR:
@@ -171,7 +766,7 @@ def _tone_color(tone: str) -> Any:
 
 def _row_icon_color(tone: str) -> Any:
     if tone == TONE_ACTIVE:
-        return AppKit.NSColor.controlAccentColor()
+        return _headmouse_blue()
     if tone == TONE_WARNING:
         return AppKit.NSColor.systemOrangeColor()
     if tone == TONE_ERROR:
@@ -289,6 +884,27 @@ def _make_button(
         button.setToolTip_(tooltip)
     if min_width is not None:
         button.widthAnchor().constraintGreaterThanOrEqualToConstant_(min_width).setActive_(True)
+    return button
+
+
+def _make_primary_button(
+    title: str,
+    *,
+    symbol: str | None = None,
+    target: Any | None = None,
+    action: str | None = None,
+    tooltip: str | None = None,
+    min_width: float = 136.0,
+) -> Any:
+    button = PrimaryActionButton.alloc().initWithFrame_(AppKit.NSMakeRect(0.0, 0.0, 136.0, 38.0))
+    button.configure(title, symbol, tooltip or title)
+    if target is not None:
+        button.setTarget_(target)
+    if action:
+        button.setAction_(action)
+    if tooltip:
+        button.setToolTip_(tooltip)
+    button.widthAnchor().constraintGreaterThanOrEqualToConstant_(min_width).setActive_(True)
     return button
 
 
@@ -440,15 +1056,14 @@ class MainWindowController(Foundation.NSObject):
         self._root = None
         self._scroll = None
         self._pages: dict[str, Any] = {}
-        self._current_page_key = "general"
+        self._current_page_key = "home"
         self._sidebar_rows: dict[str, Any] = {}
-        self._sidebar_stack: Any = None
         self._no_results_label: Any = None
         self._search_field: Any = None
         self._row_views: dict[str, list[dict[str, Any]]] = {}
         self._permission_views: dict[str, dict[str, Any]] = {}
-        self._switches: dict[str, Any] = {}
-        self._switch_captions: dict[str, Any] = {}
+        self._switches: dict[str, list[Any]] = {}
+        self._switch_captions: dict[str, list[Any]] = {}
         self._cal_buttons: list[Any] = []
         self._cal_captions: dict[str, Any] = {}
         self._header_symbol: Any = None
@@ -458,11 +1073,19 @@ class MainWindowController(Foundation.NSObject):
         self._pause_hotkey: Any = None
         self._about_description: Any = None
         self._wrapping_labels: list[Any] = []
+        self._permission_wrap_labels: list[Any] = []
         self._reload_button: Any = None
         self._open_config_button: Any = None
         self._quit_button: Any = None
         self._project_button: Any = None
         self._back_button: Any = None
+        self._alignment_value_label: Any = None
+        self._setup_incomplete: Any = None
+        self._setup_complete_view: Any = None
+        self._setup_rows: dict[str, dict[str, Any]] = {}
+        self._details_card: Any = None
+        self._details_button: Any = None
+        self._details_expanded = False
         self._last_snapshot: WindowSnapshot | None = None
         self._build_window()
 
@@ -470,9 +1093,6 @@ class MainWindowController(Foundation.NSObject):
     @objc.python_method
     def _build_window(self) -> None:
         rect = AppKit.NSMakeRect(0.0, 0.0, _WINDOW_WIDTH, _WINDOW_HEIGHT)
-        # A fixed-size (non-resizable) full-size-content window: the sidebar material can
-        # run under the traffic lights like System Settings, and tiling window managers
-        # leave fixed-size windows floating instead of stretching them to the screen.
         style = (
             AppKit.NSWindowStyleMaskTitled
             | AppKit.NSWindowStyleMaskClosable
@@ -542,7 +1162,7 @@ class MainWindowController(Foundation.NSObject):
         window.setContentSize_(AppKit.NSMakeSize(width, height))
         window.setMaxSize_(AppKit.NSMakeSize(width, height))
         window.center()
-        self.select_page("general")
+        self.select_page("home")
         window.contentView().layoutSubtreeIfNeeded()
         self._layout_scroll_content()
 
@@ -597,7 +1217,6 @@ class MainWindowController(Foundation.NSObject):
 
         categories = _vstack(2.0)
         sidebar.addSubview_(categories)
-        self._sidebar_stack = categories
         for category in SIDEBAR_CATEGORIES:
             row = _SidebarItemView.alloc().init()
             row.configure(category.key, category.title, category.symbol, self.select_page)
@@ -628,9 +1247,7 @@ class MainWindowController(Foundation.NSObject):
                 heading.leadingAnchor().constraintEqualToAnchor_constant_(
                     sidebar.leadingAnchor(), 20.0
                 ),
-                heading.topAnchor().constraintEqualToAnchor_constant_(
-                    sidebar.topAnchor(), 46.0
-                ),
+                heading.topAnchor().constraintEqualToAnchor_constant_(sidebar.topAnchor(), 46.0),
                 heading.trailingAnchor().constraintLessThanOrEqualToAnchor_constant_(
                     sidebar.trailingAnchor(), -16.0
                 ),
@@ -697,10 +1314,10 @@ class MainWindowController(Foundation.NSObject):
         )
         self._scroll = scroll
 
-        self._pages["general"] = self._build_general_page()
-        self._pages["controls"] = self._build_controls_page()
-        self._pages["calibration"] = self._build_calibration_page()
-        self._pages["permissions"] = self._build_permissions_page()
+        self._pages["home"] = self._build_home_page()
+        self._pages["motion"] = self._build_motion_page()
+        self._pages["alignment"] = self._build_alignment_page()
+        self._pages["preparation"] = self._build_preparation_page()
         self._pages["about"] = self._build_about_page()
         return detail
 
@@ -712,6 +1329,7 @@ class MainWindowController(Foundation.NSObject):
         stack.setOrientation_(AppKit.NSUserInterfaceLayoutOrientationVertical)
         stack.setAlignment_(AppKit.NSLayoutAttributeLeading)
         stack.setSpacing_(14.0)
+        stack.setDetachesHiddenViews_(True)
         stack.setEdgeInsets_(AppKit.NSEdgeInsetsMake(52.0, 32.0, 28.0, 32.0))
         return stack
 
@@ -839,17 +1457,23 @@ class MainWindowController(Foundation.NSObject):
 
     @objc.python_method
     def _make_switch_row(
-        self, key: str, title: str, description: str, symbol: str, action: str
+        self,
+        key: str,
+        title: str,
+        description: str,
+        symbol: str,
+        action: str,
+        min_height: float = 52.0,
     ) -> Any:
-        switch = AppKit.NSSwitch.alloc().initWithFrame_(AppKit.NSMakeRect(0.0, 0.0, 40.0, 22.0))
-        switch.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        switch = ToggleSwitchView.alloc().init()
+        switch.configure(title, description)
         switch.setTarget_(self)
         switch.setAction_(action)
         row, _title_label, desc_label, _icon = self._make_row(
-            title, description, symbol=symbol, accessory=switch
+            title, description, symbol=symbol, accessory=switch, min_height=min_height
         )
-        self._switches[key] = switch
-        self._switch_captions[key] = desc_label
+        self._switches.setdefault(key, []).append(switch)
+        self._switch_captions.setdefault(key, []).append(desc_label)
         return row
 
     @objc.python_method
@@ -871,7 +1495,7 @@ class MainWindowController(Foundation.NSObject):
         return row
 
     @objc.python_method
-    def _make_link_value_row(self, title: str, description: str, value: str) -> Any:
+    def _make_value_row(self, title: str, description: str, value: str) -> Any:
         value_label = _make_label(
             value,
             size=12.0,
@@ -893,28 +1517,28 @@ class MainWindowController(Foundation.NSObject):
 
     @objc.python_method
     def _build_hero_row(self) -> Any:
-        hero = _hstack(14.0)
-        hero.setEdgeInsets_(AppKit.NSEdgeInsetsMake(14.0, 16.0, 14.0, 16.0))
-        icon = _make_app_icon_view(52.0)
-        text_stack = _vstack(2.0)
+        hero = _hstack(16.0)
+        hero.setEdgeInsets_(AppKit.NSEdgeInsetsMake(16.0, 18.0, 16.0, 18.0))
+        icon = _make_app_icon_view(88.0)
+        text_stack = _vstack(3.0)
         try:
             text_stack.setContentHuggingPriority_forOrientation_(1.0, 0)
         except Exception:
             pass
         name = _make_label(
             "Headmouse",
-            size=16.0,
+            size=17.0,
             weight=AppKit.NSFontWeightSemibold,
             color=AppKit.NSColor.labelColor(),
         )
-        status_row = _hstack(6.0)
+        status_row = _hstack(8.0)
         self._header_symbol = _make_icon_view(
-            "checkmark.circle.fill", 17.0, tint=_tone_color(TONE_NORMAL)
+            "checkmark.circle.fill", 22.0, tint=_tone_color(TONE_NORMAL)
         )
         self._header_status = _make_label(
-            "動作中",
-            size=13.0,
-            weight=AppKit.NSFontWeightSemibold,
+            "動いています",
+            size=22.0,
+            weight=AppKit.NSFontWeightBold,
             color=AppKit.NSColor.labelColor(),
         )
         status_row.addArrangedSubview_(self._header_symbol)
@@ -924,27 +1548,26 @@ class MainWindowController(Foundation.NSObject):
         text_stack.addArrangedSubview_(status_row)
         _pin_width(status_row, text_stack)
         self._header_detail = _make_label(
-            "",
-            size=11.0,
+            "頭の向きに合わせて、カーソルをやさしく動かしています。",
+            size=12.0,
             color=AppKit.NSColor.secondaryLabelColor(),
             wraps=True,
             max_lines=3,
         )
-        self._header_detail.setPreferredMaxLayoutWidth_(320.0)
+        self._header_detail.setPreferredMaxLayoutWidth_(330.0)
         text_stack.addArrangedSubview_(self._header_detail)
         _pin_width(self._header_detail, text_stack)
         hero.addArrangedSubview_(icon)
         hero.addArrangedSubview_(text_stack)
 
-        action_stack = _vstack(4.0, alignment=AppKit.NSLayoutAttributeCenterX)
-        self._pause_button = _make_button(
+        action_stack = _vstack(5.0, alignment=AppKit.NSLayoutAttributeCenterX)
+        self._pause_button = _make_primary_button(
             "一時停止",
             symbol="pause.fill",
             target=self,
             action="onPause:",
             tooltip="一時停止 / 再開",
-            control_size=AppKit.NSControlSizeRegular,
-            min_width=104.0,
+            min_width=132.0,
         )
         action_stack.addArrangedSubview_(self._pause_button)
         self._pause_hotkey = _make_label(
@@ -957,80 +1580,186 @@ class MainWindowController(Foundation.NSObject):
         hero.addArrangedSubview_(action_stack)
         return hero
 
+    @objc.python_method
+    def _make_setup_check_row(
+        self, key: str, title: str, description: str, number_symbol: str
+    ) -> Any:
+        badge = _BadgeView.alloc().init()
+        badge.configure("未設定", AppKit.NSColor.systemOrangeColor())
+        button = _make_button(
+            "設定を開く",
+            target=self,
+            action="onOpenPermission:",
+            tooltip="システム設定のプライバシーとセキュリティを開きます",
+            min_width=84.0,
+        )
+        button.setTag_(_PERMISSION_KEYS.index(key))
+        access = _hstack(8.0)
+        access.addArrangedSubview_(badge)
+        access.addArrangedSubview_(button)
+        row, title_label, desc_label, icon = self._make_row(
+            title, description, symbol=number_symbol, accessory=access, min_height=44.0
+        )
+        self._setup_rows[key] = {
+            "icon": icon,
+            "title": title_label,
+            "description": desc_label,
+            "badge": badge,
+            "button": button,
+            "number_symbol": number_symbol,
+        }
+        return row
+
+    @objc.python_method
+    def _build_setup_card(self) -> Any:
+        box, inner = _make_card()
+        incomplete = _vstack(8.0)
+        header_row = _hstack(10.0)
+        header_row.setEdgeInsets_(AppKit.NSEdgeInsetsMake(10.0, 16.0, 8.0, 16.0))
+        icon = _make_icon_view("hand.wave.fill", 24.0, tint=_headmouse_blue())
+        title_stack = _vstack(2.0)
+        try:
+            title_stack.setContentHuggingPriority_forOrientation_(1.0, 0)
+        except Exception:
+            pass
+        title = _make_label(
+            "Headmouse へようこそ",
+            size=15.0,
+            weight=AppKit.NSFontWeightSemibold,
+            color=AppKit.NSColor.labelColor(),
+        )
+        lead = _make_label(
+            "はじめに、次の許可を確認しましょう。許可がそろうと、すぐに使い始められます。",
+            size=11.0,
+            color=AppKit.NSColor.secondaryLabelColor(),
+            wraps=True,
+            max_lines=2,
+        )
+        lead.setPreferredMaxLayoutWidth_(480.0)
+        self._wrapping_labels.append(lead)
+        title_stack.addArrangedSubview_(title)
+        title_stack.addArrangedSubview_(lead)
+        _pin_width(lead, title_stack)
+        header_row.addArrangedSubview_(icon)
+        header_row.addArrangedSubview_(title_stack)
+        _add_fill(incomplete, header_row)
+        _add_fill(incomplete, _make_inset_separator())
+        _add_fill(
+            incomplete,
+            self._make_setup_check_row(
+                "camera",
+                "カメラを許可",
+                "顔の向きを読み取るために使います",
+                "1.circle.fill",
+            ),
+        )
+        _add_fill(incomplete, _make_inset_separator())
+        _add_fill(
+            incomplete,
+            self._make_setup_check_row(
+                "accessibility",
+                "アクセシビリティを許可",
+                "カーソルを動かしたり、ショートカットを使うために必要です",
+                "2.circle.fill",
+            ),
+        )
+        _add_fill(incomplete, _make_inset_separator())
+        optional_note = _make_label(
+            "「入力監視」は、Cornix のキーで微調整モードを使う場合だけ必要です（任意）。",
+            size=11.0,
+            color=AppKit.NSColor.secondaryLabelColor(),
+            wraps=True,
+            max_lines=2,
+        )
+        optional_note.setPreferredMaxLayoutWidth_(480.0)
+        self._wrapping_labels.append(optional_note)
+        note_row = _hstack(0.0)
+        note_row.setEdgeInsets_(AppKit.NSEdgeInsetsMake(6.0, 46.0, 8.0, 16.0))
+        note_row.addArrangedSubview_(optional_note)
+        _add_fill(incomplete, note_row)
+        _add_fill(inner, incomplete)
+        self._setup_incomplete = incomplete
+
+        complete = _hstack(12.0)
+        complete.setEdgeInsets_(AppKit.NSEdgeInsetsMake(14.0, 16.0, 14.0, 16.0))
+        check = _make_icon_view(
+            "checkmark.circle.fill", 26.0, tint=AppKit.NSColor.systemGreenColor()
+        )
+        complete_text = _vstack(2.0)
+        try:
+            complete_text.setContentHuggingPriority_forOrientation_(1.0, 0)
+        except Exception:
+            pass
+        complete_title = _make_label(
+            "準備ができました",
+            size=15.0,
+            weight=AppKit.NSFontWeightSemibold,
+            color=AppKit.NSColor.labelColor(),
+        )
+        complete_desc = _make_label(
+            "Headmouse を使う準備が整いました。いつでも「一時停止」で止められます。",
+            size=11.0,
+            color=AppKit.NSColor.secondaryLabelColor(),
+            wraps=True,
+            max_lines=2,
+        )
+        complete_desc.setPreferredMaxLayoutWidth_(460.0)
+        self._wrapping_labels.append(complete_desc)
+        complete_text.addArrangedSubview_(complete_title)
+        complete_text.addArrangedSubview_(complete_desc)
+        _pin_width(complete_desc, complete_text)
+        complete.addArrangedSubview_(check)
+        complete.addArrangedSubview_(complete_text)
+        complete.setHidden_(True)
+        _add_fill(inner, complete)
+        self._setup_complete_view = complete
+        return box
+
     # ------------------------------------------------------------------ pages
     @objc.python_method
-    def _build_general_page(self) -> Any:
+    def _build_home_page(self) -> Any:
         page = self._make_page_stack()
         self._add_page_item(
             page,
-            self._make_page_heading("一般", "Headmouse の状態と基本操作を確認します。"),
+            self._make_page_heading("ホーム", "Headmouse の状態を確認しましょう。"),
         )
         hero_box, hero_inner = _make_card()
         _add_fill(hero_inner, self._build_hero_row())
         self._add_page_item(page, hero_box)
+        self._add_page_item(page, self._build_setup_card())
 
-        status_box, status_inner = _make_card()
-        for index, key in enumerate(_STATUS_KEYS):
-            if index:
-                _add_fill(status_inner, _make_inset_separator())
-            _add_fill(status_inner, self._make_status_row(key))
-        self._add_page_section(page, "状態", status_box)
-
-        config_box, config_inner = _make_card()
-        self._reload_button = _make_button(
-            "再読み込み",
-            target=self,
-            action="onReload:",
-            tooltip="設定ファイルとホットキーを読み込み直します",
-            min_width=108.0,
+        quick_box, quick_inner = _make_card()
+        _add_fill(
+            quick_inner,
+            self._make_switch_row(
+                "magnet",
+                "ボタンに吸着",
+                "近くのボタンやリンクにカーソルを合わせやすくします",
+                "pin",
+                "onMagnetSwitch:",
+            ),
         )
-        reload_row, _t, _d, _i = self._make_row(
-            "設定を再読み込み",
-            "設定ファイルとホットキーを読み込み直します",
-            symbol="arrow.clockwise",
-            accessory=self._reload_button,
+        _add_fill(quick_inner, _make_inset_separator())
+        _add_fill(
+            quick_inner,
+            self._make_switch_row(
+                "guard",
+                "マウス・トラックパッド操作で一時停止",
+                "マウスやトラックパッドを操作したとき、2 秒間カーソルを止めます",
+                "hand.point.up.left",
+                "onGuardSwitch:",
+            ),
         )
-        _add_fill(config_inner, reload_row)
-        _add_fill(config_inner, _make_inset_separator())
-        self._open_config_button = _make_button(
-            "開く",
-            target=self,
-            action="onOpenConfig:",
-            tooltip="config.json をテキストエディタで開きます",
-            min_width=72.0,
-        )
-        open_row, _t, _d, _i = self._make_row(
-            "設定ファイルを開く",
-            "config.json をテキストエディタで開きます",
-            symbol="doc.text",
-            accessory=self._open_config_button,
-        )
-        _add_fill(config_inner, open_row)
-        _add_fill(config_inner, _make_inset_separator())
-        self._quit_button = _make_button(
-            "終了",
-            target=self,
-            action="onQuit:",
-            tooltip="Headmouse を終了します",
-            min_width=72.0,
-        )
-        quit_row, _t, _d, _i = self._make_row(
-            "Headmouse を終了",
-            "カーソル制御を止めてアプリを終了します",
-            symbol="power",
-            accessory=self._quit_button,
-        )
-        _add_fill(config_inner, quit_row)
-        self._add_page_section(page, "設定ファイル", config_box)
+        self._add_page_section(page, "よく使う設定", quick_box)
         return page
 
     @objc.python_method
-    def _build_controls_page(self) -> Any:
+    def _build_motion_page(self) -> Any:
         page = self._make_page_stack()
         self._add_page_item(
             page,
             self._make_page_heading(
-                "操作", "マグネット吸着や入力ガードなど、実行中の動作を切り替えます。"
+                "動き", "カーソルを動かすときの動きを調整します。"
             ),
         )
         box, inner = _make_card()
@@ -1038,8 +1767,8 @@ class MainWindowController(Foundation.NSObject):
             inner,
             self._make_switch_row(
                 "magnet",
-                "マグネット吸着",
-                "近くの押せる要素に吸着",
+                "ボタンに吸着",
+                "近くのボタンやリンクにカーソルを合わせやすくします",
                 "pin",
                 "onMagnetSwitch:",
             ),
@@ -1049,8 +1778,8 @@ class MainWindowController(Foundation.NSObject):
             inner,
             self._make_switch_row(
                 "guard",
-                "入力ガード",
-                "他の入力で一時停止（2 秒）",
+                "マウス・トラックパッド操作で一時停止",
+                "マウスやトラックパッドを操作したとき、2 秒間カーソルを止めます",
                 "hand.point.up.left",
                 "onGuardSwitch:",
             ),
@@ -1060,36 +1789,51 @@ class MainWindowController(Foundation.NSObject):
             inner,
             self._make_switch_row(
                 "fine",
-                "fine mode",
-                "押している間だけゆっくり動かします",
+                "微調整モード",
+                "キーを押している間、ゆっくり動かします",
                 "tortoise",
                 "onFineSwitch:",
             ),
         )
-        self._add_page_section(page, "実行時トグル", box)
+        self._add_page_section(page, "オン / オフ", box)
         self._add_page_section(
             page,
             None,
             self._make_note_card(
-                "実行時トグルについて",
-                "ここでの切り替えは実行中のみ有効で、設定ファイルには保存されません。"
-                "Reload config または再起動で設定ファイルの値に戻ります。",
+                "設定について",
+                "ここでの切り替えは、アプリを開いている間だけ有効です。"
+                "元に戻したいときは「このアプリについて」の「設定を再読み込み」を押してください。",
             ),
         )
         return page
 
     @objc.python_method
-    def _build_calibration_page(self) -> Any:
+    def _build_alignment_page(self) -> Any:
         page = self._make_page_stack()
         self._add_page_item(
             page,
             self._make_page_heading(
-                "キャリブレーション",
-                "画面中央と可動域を測定して、頭の向きとカーソル位置を合わせます。",
+                "位置合わせ", "頭の向きと画面上のカーソル位置を合わせます。"
             ),
         )
         status_box, status_inner = _make_card()
-        _add_fill(status_inner, self._make_status_row("calibration"))
+        self._alignment_value_label = _make_label(
+            "位置合わせは完了しています",
+            size=13.0,
+            weight=AppKit.NSFontWeightMedium,
+            color=AppKit.NSColor.secondaryLabelColor(),
+            alignment=AppKit.NSTextAlignmentRight,
+        )
+        self._alignment_value_label.setContentCompressionResistancePriority_forOrientation_(
+            AppKit.NSLayoutPriorityDefaultHigh, 0
+        )
+        status_row, _t, _d, _icon = self._make_row(
+            "現在の位置合わせ",
+            "位置合わせはいつでもやり直せます",
+            symbol="scope",
+            accessory=self._alignment_value_label,
+        )
+        _add_fill(status_inner, status_row)
         self._add_page_section(page, "現在の状態", status_box)
 
         action_box, action_inner = _make_card()
@@ -1098,10 +1842,10 @@ class MainWindowController(Foundation.NSObject):
             self._make_action_row(
                 "simple",
                 "viewfinder",
-                "簡易キャリブレーション",
-                "画面中央を見て中立と範囲を合わせます",
+                "かんたん位置合わせ",
+                "画面中央を約 1.2 秒見るだけで、基準と動く範囲を合わせます",
                 "onSimpleCalibrate:",
-                "画面中央を見て中立と角度範囲を合わせます",
+                "画面中央を見るだけで、中立と角度範囲を合わせます",
             ),
         )
         _add_fill(action_inner, _make_inset_separator())
@@ -1110,10 +1854,10 @@ class MainWindowController(Foundation.NSObject):
             self._make_action_row(
                 "recenter",
                 "scope",
-                "リセンター",
-                "角度範囲を保ったまま中立だけを合わせます",
+                "中央に戻す",
+                "座り直したときなどに、動く範囲はそのままで中央だけ合わせ直します（約 1 秒）",
                 "onRecenter:",
-                "角度範囲を保ったまま中立だけを合わせます",
+                "角度範囲を保ったまま中立だけを合わせ直します",
             ),
         )
         _add_fill(action_inner, _make_inset_separator())
@@ -1122,35 +1866,35 @@ class MainWindowController(Foundation.NSObject):
             self._make_action_row(
                 "full",
                 "target",
-                "5 点キャリブレーション",
-                "中央・左右・上下の 5 点を測定します",
+                "5 点位置合わせ",
+                "画面の中央と四隅を順に約 22 秒見て、動く範囲をしっかり測定します",
                 "onFullCalibrate:",
                 "中央・左右・上下の 5 点を測定して保存します",
             ),
         )
-        self._add_page_section(page, "キャリブレーションを実行", action_box)
+        self._add_page_section(page, "位置合わせを実行", action_box)
         self._add_page_section(
             page,
             None,
             self._make_note_card(
-                "計測中の動作",
-                "計測中はカーソル制御を一時停止します。音声と画面の案内に従って、"
-                "中央や各端を見てください。",
+                "どれを選ぶ？",
+                "はじめての方や、なるべく簡単に済ませたい方は「かんたん位置合わせ」がおすすめです。"
+                "座り直しただけなら「中央に戻す」を使ってください。",
             ),
         )
         return page
 
     @objc.python_method
     def _make_permission_row(
-        self, key: str, title: str, detail: str, symbol: str
+        self,
+        key: str,
+        title: str,
+        detail: str,
+        symbol: str,
+        number_symbol: str,
     ) -> Any:
-        value_label = _make_label(
-            "",
-            size=12.0,
-            weight=AppKit.NSFontWeightMedium,
-            color=AppKit.NSColor.secondaryLabelColor(),
-            alignment=AppKit.NSTextAlignmentRight,
-        )
+        badge = _BadgeView.alloc().init()
+        badge.configure("確認中", AppKit.NSColor.secondaryLabelColor())
         button = _make_button(
             "システム設定を開く",
             target=self,
@@ -1160,58 +1904,70 @@ class MainWindowController(Foundation.NSObject):
         )
         button.setTag_(_PERMISSION_KEYS.index(key))
         access = _hstack(8.0)
-        access.addArrangedSubview_(value_label)
+        access.addArrangedSubview_(badge)
         access.addArrangedSubview_(button)
         row, title_label, desc_label, icon = self._make_row(
-            title, detail, symbol=symbol, accessory=access
+            title, detail, symbol=number_symbol, accessory=access, wraps=True, min_height=52.0
         )
+        self._permission_wrap_labels.append(desc_label)
         self._permission_views[key] = {
             "title": title_label,
             "description": desc_label,
-            "value": value_label,
+            "badge": badge,
             "icon": icon,
             "button": button,
+            "number_symbol": number_symbol,
         }
         return row
 
     @objc.python_method
-    def _build_permissions_page(self) -> Any:
+    def _build_preparation_page(self) -> Any:
         page = self._make_page_stack()
         self._add_page_item(
             page,
             self._make_page_heading(
-                "権限", "カメラやアクセシビリティなど、Headmouse が必要とする許可を確認します。"
+                "使い始める準備",
+                "Headmouse を使うために、次の許可を確認しましょう。",
             ),
         )
         box, inner = _make_card()
         rows = (
-            ("camera", "カメラ", "頭の向きの推定に使用します", "camera"),
+            (
+                "camera",
+                "カメラを許可",
+                "顔の向きを読み取るために使います。映像はこの Mac の中だけで処理されます。",
+                "camera",
+                "1.circle.fill",
+            ),
             (
                 "accessibility",
-                "アクセシビリティ",
-                "カーソル移動・ホットキー・マグネット吸着に必要です",
+                "アクセシビリティを許可",
+                "カーソルを動かしたり、キーボードショートカットを使うために必要です。",
                 "lock.shield.fill",
+                "2.circle.fill",
             ),
             (
                 "input_monitoring",
-                "入力監視",
-                "Cornix のキー監視と、他の入力の検出に必要です",
+                "入力監視を許可（任意）",
+                "Cornix キーボードのキーで微調整モードを使う場合に必要です。"
+                "使わない場合は設定しなくて大丈夫です。",
                 "keyboard.fill",
+                "3.circle.fill",
             ),
         )
-        for index, (key, title, detail, symbol) in enumerate(rows):
+        for index, (key, title, detail, symbol, number_symbol) in enumerate(rows):
             if index:
                 _add_fill(inner, _make_inset_separator())
-            _add_fill(inner, self._make_permission_row(key, title, detail, symbol))
+            _add_fill(inner, self._make_permission_row(key, title, detail, symbol, number_symbol))
         self._add_page_section(page, "許可の状態", box)
         self._add_page_section(
             page,
             None,
             self._make_note_card(
-                "初回起動時の許可",
-                "初回起動時はカメラとアクセシビリティの許可が必要です。許可を変更したあとは "
-                "Headmouse を再起動してください。Headmouse.app から起動した場合は Headmouse "
-                "アプリに、ターミナルから起動した場合は実行元のターミナルアプリに許可が必要です。",
+                "許可を変えたあとは",
+                "許可を変更したあとは、Headmouse を再起動してください。Headmouse.app から起動した"
+                "場合は Headmouse アプリに、ターミナルから起動した場合は実行元のターミナルアプリに"
+                "許可が必要です。",
             ),
         )
         return page
@@ -1222,7 +1978,7 @@ class MainWindowController(Foundation.NSObject):
         self._add_page_item(
             page,
             self._make_page_heading(
-                "このアプリについて", "Headmouse のバージョンとライセンス情報です。"
+                "このアプリについて", "Headmouse のバージョンや設定ファイルについての情報です。"
             ),
         )
         hero = _vstack(6.0, alignment=AppKit.NSLayoutAttributeCenterX)
@@ -1245,7 +2001,7 @@ class MainWindowController(Foundation.NSObject):
             )
         )
         self._about_description = _make_label(
-            "頭の向き（yaw / pitch）で macOS のカーソルを画面上の絶対位置に動かすアプリです。"
+            "頭の向きだけで、macOS のカーソルを思いどおりの場所へ動かせるアプリです。"
             "動かすのはカーソルだけで、クリックやスクロールは行いません。",
             size=12.0,
             color=AppKit.NSColor.secondaryLabelColor(),
@@ -1260,19 +2016,21 @@ class MainWindowController(Foundation.NSObject):
         info_box, info_inner = _make_card()
         _add_fill(
             info_inner,
-            self._make_link_value_row("バージョン", "アプリのビルドバージョン", __version__),
+            self._make_value_row("バージョン", "アプリのビルドバージョン", __version__),
         )
         _add_fill(info_inner, _make_inset_separator())
         _add_fill(
             info_inner,
-            self._make_link_value_row(
-                "顔モデル", "MediaPipe Face Landmarker（face_landmarker.task を同梱）", "MediaPipe"
+            self._make_value_row(
+                "顔モデル",
+                "MediaPipe Face Landmarker（オフラインで使えるよう同梱）",
+                "MediaPipe",
             ),
         )
         _add_fill(info_inner, _make_inset_separator())
         _add_fill(
             info_inner,
-            self._make_link_value_row(
+            self._make_value_row(
                 "ライセンス", "依存ライブラリはそれぞれのライセンスに従います", "オープンソース"
             ),
         )
@@ -1303,6 +2061,78 @@ class MainWindowController(Foundation.NSObject):
                 "顔の映像と頭の向きはこの Mac 上だけで処理され、保存や送信は行いません。",
             ),
         )
+
+        details_box, details_inner = _make_card()
+        self._details_button = _make_button(
+            "表示",
+            target=self,
+            action="onToggleDetails:",
+            tooltip="技術的な状態の詳細を表示します",
+            min_width=64.0,
+        )
+        row, _t, _d, _i = self._make_row(
+            "詳しい情報",
+            "アプリの内部状態を確認できます（上級者向け）",
+            symbol="info.circle",
+            accessory=self._details_button,
+        )
+        _add_fill(details_inner, row)
+        self._add_page_section(page, None, details_box)
+
+        self._details_card, detail_inner = _make_card()
+        for index, key in enumerate(_STATUS_KEYS):
+            if index:
+                _add_fill(detail_inner, _make_inset_separator())
+            _add_fill(detail_inner, self._make_status_row(key))
+        self._details_card.setHidden_(True)
+        self._add_page_item(page, self._details_card)
+
+        advanced_box, advanced_inner = _make_card()
+        self._reload_button = _make_button(
+            "再読み込み",
+            target=self,
+            action="onReload:",
+            tooltip="設定ファイルとキーボードショートカットを読み込み直します",
+            min_width=108.0,
+        )
+        reload_row, _t, _d, _i = self._make_row(
+            "設定を再読み込み",
+            "設定ファイルとキーボードショートカットを読み込み直します",
+            symbol="arrow.clockwise",
+            accessory=self._reload_button,
+        )
+        _add_fill(advanced_inner, reload_row)
+        _add_fill(advanced_inner, _make_inset_separator())
+        self._open_config_button = _make_button(
+            "開く",
+            target=self,
+            action="onOpenConfig:",
+            tooltip="config.json をテキストエディタで開きます",
+            min_width=72.0,
+        )
+        open_row, _t, _d, _i = self._make_row(
+            "設定ファイルを開く",
+            "上級者向けの設定ファイル（config.json）を開きます",
+            symbol="doc.text",
+            accessory=self._open_config_button,
+        )
+        _add_fill(advanced_inner, open_row)
+        _add_fill(advanced_inner, _make_inset_separator())
+        self._quit_button = _make_button(
+            "終了",
+            target=self,
+            action="onQuit:",
+            tooltip="Headmouse を終了します",
+            min_width=72.0,
+        )
+        quit_row, _t, _d, _i = self._make_row(
+            "Headmouse を終了",
+            "カーソル制御を止めてアプリを終了します",
+            symbol="power",
+            accessory=self._quit_button,
+        )
+        _add_fill(advanced_inner, quit_row)
+        self._add_page_section(page, "詳しい設定（上級者向け）", advanced_box)
         return page
 
     # ------------------------------------------------------------------ navigation
@@ -1327,7 +2157,7 @@ class MainWindowController(Foundation.NSObject):
 
     @objc.python_method
     def _prepare_page_widths(self, width: float) -> None:
-        hero_text_width = max(180.0, width - 64.0 - 32.0 - 52.0 - 14.0 - 104.0 - 14.0)
+        hero_text_width = max(180.0, width - 64.0 - 36.0 - 88.0 - 16.0 - 140.0 - 16.0)
         if self._header_detail is not None:
             self._header_detail.setPreferredMaxLayoutWidth_(hero_text_width)
         if self._about_description is not None:
@@ -1338,6 +2168,12 @@ class MainWindowController(Foundation.NSObject):
         for label in self._wrapping_labels:
             try:
                 label.setPreferredMaxLayoutWidth_(note_width)
+            except Exception:
+                pass
+        permission_width = max(160.0, width - 64.0 - 32.0 - 18.0 - 10.0 - 8.0 - 214.0)
+        for label in self._permission_wrap_labels:
+            try:
+                label.setPreferredMaxLayoutWidth_(permission_width)
             except Exception:
                 pass
 
@@ -1381,6 +2217,22 @@ class MainWindowController(Foundation.NSObject):
                 if category.key in allowed:
                     self.select_page(category.key)
                     break
+
+    @objc.python_method
+    def _toggle_details(self) -> None:
+        if self._details_card is None:
+            return
+        self._details_expanded = not self._details_expanded
+        self._details_card.setHidden_(not self._details_expanded)
+        if self._details_button is not None:
+            self._details_button.setTitle_("隠す" if self._details_expanded else "表示")
+            image = _symbol_image(
+                "chevron.down" if self._details_expanded else "chevron.right", 11.0
+            )
+            if image is not None:
+                self._details_button.setImage_(image)
+                self._details_button.setImagePosition_(AppKit.NSImageLeading)
+        self._layout_scroll_content()
 
     # ------------------------------------------------------------------ AppKit window delegate
     def windowDidResize_(self, _notification: Any) -> None:  # pragma: no cover - AppKit
@@ -1428,6 +2280,8 @@ class MainWindowController(Foundation.NSObject):
             self._apply_rows(snapshot)
             self._apply_actions(snapshot)
             self._apply_permissions(snapshot)
+            self._apply_setup(snapshot)
+            self._apply_alignment(snapshot)
             self._layout_scroll_content()
         except Exception:
             log.exception("could not update main window state")
@@ -1436,7 +2290,7 @@ class MainWindowController(Foundation.NSObject):
     def _apply_header(self, snapshot: WindowSnapshot) -> None:
         header = snapshot.header
         if self._header_symbol is not None:
-            self._header_symbol.setImage_(_symbol_image(header.symbol, 15.0))
+            self._header_symbol.setImage_(_symbol_image(header.symbol, 19.0))
             try:
                 self._header_symbol.setContentTintColor_(_tone_color(header.tone))
             except Exception:
@@ -1452,13 +2306,22 @@ class MainWindowController(Foundation.NSObject):
             self._header_detail.setStringValue_(header.detail)
             self._header_detail.setToolTip_(header.detail)
         if self._pause_button is not None:
-            self._pause_button.setTitle_(header.button_title)
-            image = _symbol_image(header.button_symbol, 13.0)
-            if image is not None:
-                self._pause_button.setImage_(image)
+            setter = getattr(self._pause_button, "set_primary_content", None)
+            if callable(setter):
+                setter(header.button_title, header.button_symbol)
+            else:
+                self._pause_button.setTitle_(header.button_title)
+                image = _symbol_image(header.button_symbol, 14.0)
+                if image is not None:
+                    self._pause_button.setImage_(image)
+                    self._pause_button.setImagePosition_(AppKit.NSImageLeading)
             self._pause_button.setEnabled_(bool(header.button_enabled))
             shortcut = f"（{header.pause_hotkey}）" if header.pause_hotkey else ""
-            self._pause_button.setToolTip_(f"一時停止 / 再開{shortcut}")
+            tooltip = f"一時停止 / 再開{shortcut}"
+            self._pause_button.setToolTip_(tooltip)
+            help_setter = getattr(self._pause_button, "set_help_text", None)
+            if callable(help_setter):
+                help_setter(tooltip)
         if self._pause_hotkey is not None:
             self._pause_hotkey.setStringValue_(header.pause_hotkey or "")
 
@@ -1484,41 +2347,35 @@ class MainWindowController(Foundation.NSObject):
     @objc.python_method
     def _apply_actions(self, snapshot: WindowSnapshot) -> None:
         can_control = bool(snapshot.can_control)
-        magnet_switch = self._switches.get("magnet")
-        if magnet_switch is not None:
-            magnet_switch.setState_(1 if snapshot.magnet_enabled else 0)
-            magnet_switch.setEnabled_(can_control)
-        guard_switch = self._switches.get("guard")
-        if guard_switch is not None:
-            guard_switch.setState_(1 if snapshot.guard_enabled else 0)
-            guard_switch.setEnabled_(can_control)
-        fine_switch = self._switches.get("fine")
-        if fine_switch is not None:
-            fine_switch.setState_(1 if snapshot.fine_mode_on else 0)
-            fine_switch.setEnabled_(can_control)
-
-        magnet_caption = self._switch_captions.get("magnet")
-        if magnet_caption is not None:
-            magnet_caption.setStringValue_(snapshot.magnet_caption)
-            magnet_caption.setToolTip_(snapshot.magnet_caption)
-        guard_caption = self._switch_captions.get("guard")
-        if guard_caption is not None:
-            guard_caption.setStringValue_(snapshot.guard_caption)
-            guard_caption.setToolTip_(snapshot.guard_caption)
-        fine_caption = self._switch_captions.get("fine")
-        if fine_caption is not None:
-            text = "押している間だけゆっくり動かします"
-            if snapshot.fine_hotkey:
-                text = f"{text}（{snapshot.fine_hotkey}）"
-            fine_caption.setStringValue_(text)
-            fine_caption.setToolTip_(text)
+        states = {
+            "magnet": snapshot.magnet_enabled,
+            "guard": snapshot.guard_enabled,
+            "fine": snapshot.fine_mode_on,
+        }
+        captions = {
+            "magnet": snapshot.magnet_caption,
+            "guard": snapshot.guard_caption,
+            "fine": snapshot.fine_caption,
+        }
+        for key, state in states.items():
+            for switch in self._switches.get(key, []):
+                switch.setEnabled_(can_control)
+                switch.set_on(bool(state), animated=True)
+                switch.set_help_text(captions.get(key, ""))
+            for caption in self._switch_captions.get(key, []):
+                text = captions.get(key, "")
+                if text:
+                    caption.setStringValue_(text)
+                    caption.setToolTip_(text)
 
         for button in self._cal_buttons:
             button.setEnabled_(can_control)
         simple = self._cal_captions.get("simple")
         recenter = self._cal_captions.get("recenter")
-        simple_text = "画面中央を見て中立と範囲を合わせます"
-        recenter_text = "角度範囲を保ったまま中立だけを合わせます"
+        simple_text = "画面中央を約 1.2 秒見るだけで、基準と動く範囲を合わせます"
+        recenter_text = (
+            "座り直したときなどに、動く範囲はそのままで中央だけ合わせ直します（約 1 秒）"
+        )
         if snapshot.simple_hotkey:
             simple_text = f"{simple_text}（{snapshot.simple_hotkey}）"
         if snapshot.recenter_hotkey:
@@ -1536,23 +2393,26 @@ class MainWindowController(Foundation.NSObject):
             views = self._permission_views.get(row.key)
             if views is None:
                 continue
-            views["value"].setStringValue_(row.value)
+            optional = row.key == "input_monitoring"
             if row.granted is True:
                 color = AppKit.NSColor.systemGreenColor()
-            elif row.tone == TONE_WARNING:
-                color = AppKit.NSColor.systemOrangeColor()
-            else:
+            elif optional:
                 color = AppKit.NSColor.secondaryLabelColor()
-            views["value"].setTextColor_(color)
-            views["value"].setToolTip_(row.value)
+            else:
+                color = AppKit.NSColor.systemOrangeColor()
+            views["badge"].set_status(row.value, color)
             icon = views.get("icon")
             if icon is not None:
-                try:
-                    icon.setContentTintColor_(
-                        AppKit.NSColor.secondaryLabelColor()
-                        if row.granted is True
-                        else _row_icon_color(row.tone)
+                if row.granted is True:
+                    icon.setImage_(_symbol_image("checkmark.circle.fill", 15.0))
+                    tint = AppKit.NSColor.systemGreenColor()
+                else:
+                    icon.setImage_(
+                        _symbol_image(views.get("number_symbol", "circle"), 15.0)
                     )
+                    tint = color
+                try:
+                    icon.setContentTintColor_(tint)
                 except Exception:
                     pass
             button = views["button"]
@@ -1563,6 +2423,51 @@ class MainWindowController(Foundation.NSObject):
                 button.setTitle_("システム設定を開く")
                 button.setToolTip_("システム設定のプライバシーとセキュリティを開きます")
 
+    @objc.python_method
+    def _apply_setup(self, snapshot: WindowSnapshot) -> None:
+        complete = bool(snapshot.setup_complete)
+        if self._setup_incomplete is not None:
+            self._setup_incomplete.setHidden_(complete)
+        if self._setup_complete_view is not None:
+            self._setup_complete_view.setHidden_(not complete)
+        by_key = {row.key: row for row in snapshot.permissions}
+        for key in ("camera", "accessibility"):
+            views = self._setup_rows.get(key)
+            row = by_key.get(key)
+            if views is None or row is None:
+                continue
+            granted = row.granted is True
+            if granted:
+                color = AppKit.NSColor.systemGreenColor()
+                icon_symbol = "checkmark.circle.fill"
+            else:
+                color = AppKit.NSColor.systemOrangeColor()
+                icon_symbol = views.get("number_symbol", "circle")
+            views["badge"].set_status(row.value, color)
+            icon = views.get("icon")
+            if icon is not None:
+                icon.setImage_(_symbol_image(icon_symbol, 15.0))
+                try:
+                    icon.setContentTintColor_(color)
+                except Exception:
+                    pass
+            button = views["button"]
+            button.setHidden_(granted)
+            button.setEnabled_(bool(row.settings_url))
+
+    @objc.python_method
+    def _apply_alignment(self, snapshot: WindowSnapshot) -> None:
+        label = self._alignment_value_label
+        if label is None:
+            return
+        text = snapshot.alignment_status
+        label.setStringValue_(text)
+        label.setToolTip_(text)
+        if text.startswith("まだ"):
+            label.setTextColor_(AppKit.NSColor.systemOrangeColor())
+        else:
+            label.setTextColor_(AppKit.NSColor.secondaryLabelColor())
+
     # ------------------------------------------------------------------ AppKit actions
     @objc.python_method
     def _invoke(self, callback: Any, *args: Any) -> None:
@@ -1571,29 +2476,30 @@ class MainWindowController(Foundation.NSObject):
         except Exception:
             log.exception("main window action failed")
 
+    @objc.python_method
+    def _switch_value(self, sender: Any) -> bool:
+        is_on = getattr(sender, "is_on", None)
+        if callable(is_on):
+            try:
+                return bool(is_on())
+            except Exception:
+                return False
+        try:
+            return bool(sender.state())
+        except Exception:
+            return False
+
     def onPause_(self, _sender: Any) -> None:
         self._invoke(self._actions.toggle_pause)
 
     def onMagnetSwitch_(self, sender: Any) -> None:
-        try:
-            enabled = bool(sender.state())
-        except Exception:
-            enabled = False
-        self._invoke(self._actions.set_magnet, enabled)
+        self._invoke(self._actions.set_magnet, self._switch_value(sender))
 
     def onGuardSwitch_(self, sender: Any) -> None:
-        try:
-            enabled = bool(sender.state())
-        except Exception:
-            enabled = False
-        self._invoke(self._actions.set_guard, enabled)
+        self._invoke(self._actions.set_guard, self._switch_value(sender))
 
     def onFineSwitch_(self, sender: Any) -> None:
-        try:
-            enabled = bool(sender.state())
-        except Exception:
-            enabled = False
-        self._invoke(self._actions.set_fine_mode, enabled)
+        self._invoke(self._actions.set_fine_mode, self._switch_value(sender))
 
     def onSimpleCalibrate_(self, _sender: Any) -> None:
         self._invoke(self._actions.simple_calibrate)
@@ -1623,6 +2529,12 @@ class MainWindowController(Foundation.NSObject):
 
     def onOpenProject_(self, _sender: Any) -> None:
         self._invoke(self._actions.open_project)
+
+    def onToggleDetails_(self, _sender: Any) -> None:
+        try:
+            self._toggle_details()
+        except Exception:
+            log.exception("could not toggle details section")
 
     def onBackToApp_(self, _sender: Any) -> None:
         try:

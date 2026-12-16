@@ -51,7 +51,7 @@ def _rows(controller, **kwargs):
 
 def test_header_running_and_waiting():
     running = header_info(StubController())
-    assert running.title == "動作中"
+    assert running.title == "動いています"
     assert running.tone == TONE_NORMAL
     assert running.symbol == "checkmark.circle.fill"
     assert running.state_key == "running"
@@ -59,26 +59,26 @@ def test_header_running_and_waiting():
     assert running.button_symbol == "pause.fill"
     assert running.button_enabled is True
     assert running.pause_hotkey == "⌃⌥⌘H"
-    assert "カーソルを動かして" in running.detail
+    assert "カーソルをやさしく動かして" in running.detail
 
     waiting = header_info(StubController(status="Waiting for stable face…"))
-    assert waiting.title == "顔を検出中"
+    assert waiting.title == "顔を確認しています"
     assert waiting.tone == TONE_ACTIVE
     assert waiting.symbol == "person.crop.circle"
-    assert "安定" in waiting.detail
+    assert "少しお待ち" in waiting.detail
     assert waiting.button_enabled is True
 
 
 def test_header_paused_offers_resume_button():
     paused = header_info(StubController(state=State.PAUSED, status="Paused"))
-    assert paused.title == "一時停止"
+    assert paused.title == "一時停止中です"
     assert paused.tone == TONE_WARNING
     assert paused.symbol == "pause.circle.fill"
     assert paused.state_key == "paused"
     assert paused.button_title == "再開"
     assert paused.button_symbol == "play.fill"
     assert paused.button_enabled is True
-    assert "⌃⌥⌘H" in paused.detail
+    assert "元の位置から続き" in paused.detail
 
 
 @pytest.mark.parametrize(
@@ -87,18 +87,25 @@ def test_header_paused_offers_resume_button():
         (
             State.DARK_PAUSED,
             "Paused: too dark (12 lux)",
-            "暗いため一時停止",
+            "画面が暗いため休んでいます",
             "moon.fill",
-            "12 lux",
+            "明るくなると自動で再開します",
             True,
         ),
-        (State.DARK_PAUSED, "Paused: too dark", "暗いため一時停止", "moon.fill", "照度", True),
+        (
+            State.DARK_PAUSED,
+            "Paused: too dark",
+            "画面が暗いため休んでいます",
+            "moon.fill",
+            "明るくなると自動で再開します",
+            True,
+        ),
         (
             State.INPUT_GUARDED,
             "Paused: other input",
-            "他入力で一時停止",
+            "操作を検知して一時停止中です",
             "hand.point.up.left.fill",
-            "トラックパッド",
+            "手を離すと、自動で再開します",
             True,
         ),
         (
@@ -106,13 +113,13 @@ def test_header_paused_offers_resume_button():
             "No face (waiting)",
             "顔が見つかりません",
             "person.crop.circle.badge.questionmark",
-            "顔をカメラ",
+            "カメラに顔",
             True,
         ),
         (
             State.CALIBRATING,
             "Calibrating 3/5: Turn your head to look at the LEFT edge",
-            "キャリブレーション中",
+            "位置合わせ中です",
             "viewfinder",
             "3/5 — 画面の左端を見てください",
             False,
@@ -120,7 +127,7 @@ def test_header_paused_offers_resume_button():
         (
             State.SIMPLE_CALIBRATING,
             "Simple calibrating: Look at the CENTER of the screen",
-            "キャリブレーション中",
+            "位置合わせ中です",
             "viewfinder",
             "画面中央を見てください",
             False,
@@ -128,7 +135,7 @@ def test_header_paused_offers_resume_button():
         (
             State.RECENTERING,
             "Recentering: Look at the CENTER of the screen",
-            "キャリブレーション中",
+            "位置合わせ中です",
             "viewfinder",
             "画面中央を見てください",
             False,
@@ -147,7 +154,8 @@ def test_header_state_mapping(state, status, title, symbol, detail_part, enabled
 def test_header_fatal_and_camera_notice():
     fatal = header_info(StubController(), fatal="boom\nsecond line")
     assert fatal.title == "停止しました"
-    assert fatal.detail == "エラー: boom"
+    assert "問題が起きたため停止しました" in fatal.detail
+    assert "boom" in fatal.detail
     assert fatal.tone == TONE_ERROR
     assert fatal.symbol == "exclamationmark.triangle.fill"
     assert fatal.state_key == "stopped"
@@ -157,7 +165,7 @@ def test_header_fatal_and_camera_notice():
         StubController(),
         notice="cannot open camera 0 (is camera access allowed for this terminal app?)",
     )
-    assert notice.title == "動作中"
+    assert notice.title == "動いています"
     assert "カメラ 0 を開けません" in notice.detail
     assert "カメラの許可" in notice.detail
     assert notice.tone == TONE_WARNING
@@ -183,11 +191,11 @@ def test_calibration_row_values():
     rows = _rows(StubController(calibration_status="Calibration: saved"))
     assert rows["calibration"].value == "保存済み"
     rows = _rows(StubController(calibration_status="Calibration: default"))
-    assert rows["calibration"].value == "既定の範囲"
+    assert rows["calibration"].value == "未設定"
     rows = _rows(StubController(calibration_status="Calibration: last simple 12:34:56"))
-    assert rows["calibration"].value == "前回の簡易 12:34:56"
+    assert rows["calibration"].value == "かんたん位置合わせ（12:34:56）"
     rows = _rows(StubController(calibration_status="Calibration: last recenter 01:02:03"))
-    assert rows["calibration"].value == "前回のリセンター 01:02:03"
+    assert rows["calibration"].value == "中央に戻す（01:02:03）"
 
 
 @pytest.mark.parametrize(
@@ -219,7 +227,7 @@ def test_light_row_values(raw, value, tone, symbol):
     [
         ("Cornix: off", "A + S", "オフ", TONE_MUTED),
         ("Cornix: on", "A + S", "接続中", TONE_NORMAL),
-        ("Cornix: on (fine key pressed)", "A + S", "接続中（fine キー押下）", TONE_ACTIVE),
+        ("Cornix: on (fine key pressed)", "A + S", "接続中（微調整キー押下）", TONE_ACTIVE),
         ("Cornix: locked", "A + S", "ロック中（A + S で解除）", TONE_WARNING),
         ("Cornix: locked", "", "ロック中（解除待ち）", TONE_WARNING),
         ("⚠️ Cornix: on (not connected)", "A + S", "未接続（再接続中）", TONE_WARNING),
@@ -277,9 +285,7 @@ def test_camera_face_row_values():
     assert _rows(StubController())["camera"].value == "正常"
     assert _rows(StubController(state=State.PAUSED))["camera"].value == "一時停止中"
     assert _rows(StubController(state=State.DARK_PAUSED))["camera"].value == "一時停止中"
-    assert _rows(StubController(state=State.CALIBRATING))["camera"].value == (
-        "キャリブレーション中"
-    )
+    assert _rows(StubController(state=State.CALIBRATING))["camera"].value == "位置合わせ中"
     face = _rows(StubController(state=State.FACE_LOST))["camera"]
     assert face.value == "顔が見つかりません"
     assert face.tone == TONE_WARNING
@@ -335,7 +341,7 @@ def test_permission_rows_map_states_and_urls():
 
     for status, value in (
         ("restricted", "制限されています"),
-        ("not_determined", "未設定（初回起動時に確認）"),
+        ("not_determined", "未設定"),
         ("something", "確認できません"),
     ):
         row = permission_rows(PermissionSnapshot(camera=status))[0]
@@ -360,13 +366,17 @@ def test_window_snapshot_contains_actions_hotkeys_and_permissions():
         "camera",
     ]
     assert snap.magnet_enabled is True
-    assert "⌃⌥⌘M" in snap.magnet_caption
+    assert snap.magnet_caption == "近くのボタンやリンクにカーソルを合わせやすくします"
     assert snap.guard_enabled is True
     assert "2 秒" in snap.guard_caption
+    assert "マウスやトラックパッド" in snap.guard_caption
     assert snap.simple_hotkey == "⌃⌥⌘C"
     assert snap.recenter_hotkey == "⌃⌥⌘R"
     assert snap.fine_mode_on is False
     assert snap.fine_hotkey == "⌃⌥⌘F"
+    assert snap.fine_caption == "キーを押している間、ゆっくり動かします（⌃⌥⌘F）"
+    assert snap.alignment_status == "位置合わせは完了しています"
+    assert snap.setup_complete is True
     assert snap.can_control is True
     assert snap.permissions[0].value == "許可済み"
     assert snap.rows[0].description == "頭の向きと画面位置の対応づけ"
@@ -383,14 +393,51 @@ def test_window_snapshot_contains_actions_hotkeys_and_permissions():
     no_hotkey = StubController(
         config=replace(
             Config(),
-            hotkeys=replace(Config().hotkeys, magnet_toggle=""),
+            hotkeys=replace(Config().hotkeys, fine_mode=""),
         )
     )
-    assert build_window_snapshot(no_hotkey).magnet_caption == "近くの押せる要素に吸着"
+    assert build_window_snapshot(no_hotkey).fine_caption == "キーを押している間、ゆっくり動かします"
 
     stopped = build_window_snapshot(controller, fatal="boom")
     assert stopped.can_control is False
     assert stopped.header.state_key == "stopped"
+
+
+def test_alignment_status_and_setup_complete():
+    saved = build_window_snapshot(StubController(calibration_status="Calibration: saved"))
+    assert saved.alignment_status == "位置合わせは完了しています"
+    default = build_window_snapshot(
+        StubController(calibration_status="Calibration: default")
+    )
+    assert "まだ位置合わせをしていません" in default.alignment_status
+    simple = build_window_snapshot(
+        StubController(calibration_status="Calibration: last simple 12:34:56")
+    )
+    assert simple.alignment_status == "前回の位置合わせ: かんたん位置合わせ（12:34:56）"
+    recenter = build_window_snapshot(
+        StubController(calibration_status="Calibration: last recenter 01:02:03")
+    )
+    assert recenter.alignment_status == "前回の位置合わせ: 中央に戻す（01:02:03）"
+
+    incomplete = build_window_snapshot(
+        StubController(),
+        permissions=PermissionSnapshot(
+            camera="not_determined", accessibility=False, input_monitoring=False
+        ),
+    )
+    assert incomplete.setup_complete is False
+    complete = build_window_snapshot(
+        StubController(),
+        permissions=PermissionSnapshot(
+            camera="authorized", accessibility=True, input_monitoring=False
+        ),
+    )
+    assert complete.setup_complete is True
+    missing_accessibility = build_window_snapshot(
+        StubController(),
+        permissions=PermissionSnapshot(camera="authorized", accessibility=None),
+    )
+    assert missing_accessibility.setup_complete is False
 
 
 def test_menu_bar_symbol_mapping():
@@ -407,12 +454,12 @@ def test_menu_bar_symbol_mapping():
 
 def test_sidebar_categories_and_filter():
     keys = [category.key for category in SIDEBAR_CATEGORIES]
-    assert keys == ["general", "controls", "calibration", "permissions", "about"]
+    assert keys == ["home", "motion", "alignment", "preparation", "about"]
     assert [category.title for category in SIDEBAR_CATEGORIES] == [
-        "一般",
-        "操作",
-        "キャリブレーション",
-        "権限",
+        "ホーム",
+        "動き",
+        "位置合わせ",
+        "準備",
         "このアプリについて",
     ]
     for category in SIDEBAR_CATEGORIES:
@@ -420,21 +467,26 @@ def test_sidebar_categories_and_filter():
         assert category.keywords
     assert filter_sidebar_categories("") == tuple(keys)
     assert filter_sidebar_categories("   ") == tuple(keys)
-    assert filter_sidebar_categories("マグネット") == ("controls",)
-    assert filter_sidebar_categories("権限") == ("permissions",)
-    assert filter_sidebar_categories("camera") == ("general", "permissions")
-    assert filter_sidebar_categories("アクセシビリティ") == ("permissions",)
+    assert filter_sidebar_categories("マグネット") == ("motion",)
+    assert filter_sidebar_categories("権限") == ("preparation",)
+    assert filter_sidebar_categories("camera") == ("preparation",)
+    assert filter_sidebar_categories("アクセシビリティ") == ("preparation",)
     assert filter_sidebar_categories("バージョン") == ("about",)
-    assert filter_sidebar_categories("リセンター") == ("calibration",)
-    assert filter_sidebar_categories("入力") == ("controls", "permissions")
+    assert filter_sidebar_categories("リセンター") == ("alignment",)
+    assert filter_sidebar_categories("入力") == ("motion", "preparation")
     assert filter_sidebar_categories("存在しない語") == ()
     # Case-insensitive and partial matches.
     assert filter_sidebar_categories("GITHUB") == ("about",)
-    assert filter_sidebar_categories("キャリブ") == ("calibration",)
+    assert filter_sidebar_categories("キャリブ") == ("alignment",)
+    assert filter_sidebar_categories("ようこそ") == ("home", "preparation")
 
 
 def test_status_rows_have_descriptions():
     rows = {row.key: row for row in status_rows(StubController())}
+    assert rows["fine"].title == "微調整モード"
+    assert rows["magnet"].title == "ボタンに吸着"
+    assert rows["guard"].title == "他の操作で一時停止"
+    assert rows["calibration"].title == "位置合わせ"
     assert rows["light"].description == "暗いときに自動で一時停止"
-    assert rows["magnet"].description == "近くの押せる要素に吸着"
+    assert rows["magnet"].description == "近くのボタンやリンクに吸着"
     assert all(row.description for row in rows.values())

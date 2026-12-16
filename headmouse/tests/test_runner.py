@@ -11,6 +11,7 @@ from headmouse.cli import build_parser, overrides_from_args
 from headmouse.config import Config, config_from_dict, has_saved_calibration, save_calibration
 from headmouse.controller import Controller, State
 from headmouse.cursor import VirtualCursor
+from headmouse.input_guard import InputGuardSettings
 from headmouse.ipc import ControlError, ControlServer, send_trigger
 from headmouse.mapping import Calibration
 from headmouse.pose import Pose
@@ -157,6 +158,67 @@ def test_dark_paused_loop_skips_detection_and_cursor():
     loop.stop()
     assert ctrl.state == State.DARK_PAUSED
     assert len(calls) == n_calls and len(cursor.moves) == n_moves
+
+
+def test_input_guarded_loop_keeps_face_tracking_and_cursor_still():
+    class Guard:
+        def __init__(self):
+            self.running = False
+            self.installed = False
+            self.warning = None
+            self.last_input_at = None
+            self._callback = None
+
+        def set_on_input(self, callback):
+            self._callback = callback
+
+        def start(self):
+            self.running = True
+
+        def trigger(self, now):
+            self.last_input_at = now
+            if self._callback is not None:
+                self._callback()
+
+        def configure(self, settings):
+            pass
+
+        def close(self):
+            self.running = False
+
+    guard = Guard()
+    cursor = VirtualCursor(SCREEN)
+    ctrl = Controller(
+        Config(input_guard=InputGuardSettings(timeout_ms=5000)),
+        cursor,
+        use_saved_calibration=True,
+        calibration_factory=fast_session,
+        input_guard_monitor=guard,
+    )
+    calls = []
+
+    class Est(ScriptedEstimator):
+        def estimate(self, frame):
+            calls.append(1)
+            return Pose(0.1, 0.0)
+
+    loop = TrackingLoop(ctrl, 0, estimator_factory=lambda: Est(ctrl, (0, 0)))
+    loop.start()
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not cursor.moves:
+        time.sleep(0.01)
+    assert cursor.moves
+    guard.trigger(time.monotonic())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and ctrl.state != State.INPUT_GUARDED:
+        time.sleep(0.01)
+    assert ctrl.state == State.INPUT_GUARDED
+    time.sleep(0.05)
+    n_calls, n_moves = len(calls), len(cursor.moves)
+    time.sleep(0.2)
+    loop.stop()
+    assert len(calls) > n_calls  # camera/face tracking continues during the guard
+    assert len(cursor.moves) == n_moves  # but the cursor is not touched
 
 
 def test_camera_that_cannot_open_is_reported_and_cursor_untouched(monkeypatch):

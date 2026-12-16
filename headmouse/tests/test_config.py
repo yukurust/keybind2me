@@ -14,6 +14,7 @@ from headmouse.config import (
     save_calibration,
     write_config,
 )
+from headmouse.input_guard import InputGuardSettings
 from headmouse.mapping import Calibration
 
 CAL = Calibration(
@@ -326,3 +327,55 @@ def test_too_small_half_ranges_rejected():
         config_from_dict({"yaw_half_range": 0.01})
     with pytest.raises(ConfigError):
         config_from_dict({"pitch_half_range": 0.0})
+
+
+def test_input_guard_defaults_round_trip_and_override(tmp_path):
+    cfg = config_from_dict({})
+    assert cfg.input_guard.enabled is True
+    assert cfg.input_guard.timeout_ms == 2000.0
+    assert Config().to_dict()["input_guard"] == {"enabled": True, "timeout_ms": 2000.0}
+
+    custom = config_from_dict({"input_guard": {"enabled": False, "timeout_ms": 750}})
+    assert custom.input_guard == InputGuardSettings(enabled=False, timeout_ms=750.0)
+
+    partial = config_from_dict({"input_guard": {"timeout_ms": 500}})
+    assert partial.input_guard == InputGuardSettings(enabled=True, timeout_ms=500.0)
+
+    path = tmp_path / "config.json"
+    write_config(custom, path)
+    loaded = load_config(path)
+    assert loaded.input_guard == custom.input_guard
+
+    forced = Overrides(input_guard_enabled=False).apply(Config())
+    assert forced.input_guard.enabled is False
+    assert forced.input_guard.timeout_ms == 2000.0
+    forced_on = Overrides(input_guard_enabled=True).apply(custom)
+    assert forced_on.input_guard.enabled is True
+    assert forced_on.input_guard.timeout_ms == 750.0
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"input_guard": []},
+        {"input_guard": "yes"},
+        {"input_guard": {"enabled": "yes"}},
+        {"input_guard": {"enabled": 1}},
+        {"input_guard": {"timeout_ms": 0}},
+        {"input_guard": {"timeout_ms": -5}},
+        {"input_guard": {"timeout_ms": "fast"}},
+        {"input_guard": {"timeout_ms": True}},
+        {"input_guard": {"timeout_ms": float("inf")}},
+    ],
+)
+def test_input_guard_rejects_bad_values(bad):
+    with pytest.raises(ConfigError) as excinfo:
+        config_from_dict(bad)
+    assert "input_guard" in str(excinfo.value)
+
+
+def test_input_guard_config_error_messages_name_the_field():
+    with pytest.raises(ConfigError, match=r"'input_guard\.timeout_ms' must be > 0"):
+        config_from_dict({"input_guard": {"timeout_ms": 0}})
+    with pytest.raises(ConfigError, match=r"'input_guard\.enabled' must be true or false"):
+        config_from_dict({"input_guard": {"enabled": "yes"}})

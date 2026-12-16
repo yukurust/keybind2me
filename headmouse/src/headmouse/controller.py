@@ -34,7 +34,7 @@ from .calibration import (
     RecenterSession,
 )
 from .config import Config
-from .cornix import CornixMonitor
+from .cornix import CornixCell, CornixMonitor, format_unlock_combo
 from .cursor import Cursor, accessibility_trusted
 from .filters import OneEuroFilter
 from .magnet import AXProvider, MagnetSnapper
@@ -272,6 +272,33 @@ class Controller:
         except Exception:
             log.debug("could not read Cornix status", exc_info=True)
             return "⚠️ Cornix: on (unavailable)"
+
+    @property
+    def cornix_locked(self) -> bool:
+        """True while the Cornix LP is connected but locked by Vial."""
+        if self._cornix is None or not self.config.cornix.enabled:
+            return False
+        try:
+            return bool(getattr(self._cornix, "locked", False))
+        except Exception:
+            log.debug("could not read Cornix lock state", exc_info=True)
+            return False
+
+    @property
+    def cornix_unlock_combo(self) -> tuple[CornixCell, ...]:
+        """Vial-layout cells of the current unlock combo (empty when unknown)."""
+        if self._cornix is None or not self.config.cornix.enabled:
+            return ()
+        try:
+            return tuple(getattr(self._cornix, "unlock_combo", ()))
+        except Exception:
+            log.debug("could not read Cornix unlock combo", exc_info=True)
+            return ()
+
+    @property
+    def cornix_unlock_hint(self) -> str:
+        """Key names for the unlock combo, with an A + S fallback."""
+        return format_unlock_combo(self.cornix_unlock_combo)
 
     # ------------------------------------------------------------------ thread-safe requests
     def request_pause(self) -> None:

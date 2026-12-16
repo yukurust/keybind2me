@@ -3,6 +3,9 @@
 The Cornix LP exposes a Vial raw HID interface (vendor 0xE118, product 0x0001,
 usage page 0xFF60, usage 0x61). Sending the 32-byte VIA GET_KEYBOARD_VALUE /
 SWITCH_MATRIX_STATE request returns one bitmask byte per matrix row (bit = column).
+Vial firmware can lock the VIA command set; when locked, the monitor first asks
+the Vial unlock status, starts the unlock flow, and polls for the A+S combo while
+leaving the matrix unpressed.
 Polling runs on a background daemon thread so the 30 fps tracking loop never blocks
 on BLE latency. Missing BLE connection, denied permissions, timeouts and malformed
 replies only disable Cornix monitoring (with a one-time warning); the rest of
@@ -33,6 +36,12 @@ MAX_MATRIX_COLS = 8
 MATRIX_REQUEST = MATRIX_REQUEST_HEADER + bytes(REPORT_SIZE - len(MATRIX_REQUEST_HEADER))
 # hidapi's macOS backend expects report ID 0 as the first byte of the write buffer.
 HID_WRITE_PAYLOAD = b"\x00" + MATRIX_REQUEST
+VIAL_COMMAND_PREFIX = 0xFE
+VIAL_CMD_GET_UNLOCK_STATUS = 0x05
+VIAL_CMD_UNLOCK_START = 0x06
+VIAL_CMD_UNLOCK_POLL = 0x07
+VIAL_UNLOCK_POLL_INTERVAL_SECONDS = 0.1
+VIAL_LOCK_CHECK_INTERVAL_SECONDS = 1.0
 
 DEFAULT_CORNIX_POLL_MS = 25.0
 DEFAULT_CORNIX_HOLD_MS = 40.0
@@ -78,6 +87,12 @@ def build_matrix_request() -> bytes:
     return MATRIX_REQUEST
 
 
+def build_vial_request(command: int) -> bytes:
+    """A 32-byte Vial raw HID request payload (``fe <command>`` padded with zeros)."""
+    payload = bytes([VIAL_COMMAND_PREFIX, command])
+    return payload + bytes(REPORT_SIZE - len(payload))
+
+
 def parse_matrix_response(data: Any) -> bytes | None:
     """Extract the matrix state bytes from a raw HID input report.
 
@@ -94,6 +109,72 @@ def parse_matrix_response(data: Any) -> bytes | None:
     if not raw.startswith(MATRIX_RESPONSE_HEADER):
         return None
     return raw[len(MATRIX_RESPONSE_HEADER) :]
+
+
+def _to_bytes(data: Any) -> bytes | None:
+    try:
+        return bytes(data)
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass(frozen=True)
+class VialUnlockStatus:
+    """Decoded reply to Vial's get-unlock-status command (``fe 05``)."""
+
+    unlocked: bool
+    in_progress: bool = False
+    combo: tuple[CornixCell, ...] = ()
+
+
+def parse_unlock_status(data: Any) -> VialUnlockStatus | None:
+    """Parse a Vial get-unlock-status reply.
+
+    Bytes are ``[unlocked, in_progress, row, col, row, col, ..., 0xff, 0xff, ...]``.
+    The cell pairs from byte 2 describe the unlock combo in Vial layout coordinates.
+    """
+    raw = _to_bytes(data)
+    if raw is None or len(raw) < 2:
+        return None
+    cells: list[CornixCell] = []
+    for i in range(2, len(raw) - 1, 2):
+        row, col = raw[i], raw[i + 1]
+        if row == 0xFF or col == 0xFF:
+            break
+        if row >= MAX_MATRIX_ROWS or col >= MAX_MATRIX_COLS:
+            break
+        cells.append(CornixCell(row, col))
+    return VialUnlockStatus(
+        unlocked=bool(raw[0]),
+        in_progress=bool(raw[1]),
+        combo=tuple(cells),
+    )
+
+
+def parse_unlock_poll(data: Any) -> bool | None:
+    """Decoded unlocked flag from a Vial unlock-poll reply (``fe 07``)."""
+    raw = _to_bytes(data)
+    if raw is None or len(raw) < 1:
+        return None
+    return bool(raw[0])
+
+
+KNOWN_VIAL_KEY_NAMES: dict[CornixCell, str] = {
+    CornixCell(1, 1): "A",
+    CornixCell(1, 2): "S",
+}
+DEFAULT_UNLOCK_COMBO_NAMES = ("A", "S")
+
+
+def unlock_combo_names(combo: tuple[CornixCell, ...]) -> tuple[str, ...]:
+    if not combo:
+        return DEFAULT_UNLOCK_COMBO_NAMES
+    return tuple(KNOWN_VIAL_KEY_NAMES.get(cell, cell.label()) for cell in combo)
+
+
+def format_unlock_combo(combo: tuple[CornixCell, ...], *, joiner: str = " + ") -> str:
+    """Human-readable unlock combo; falls back to A + S when cells are unknown."""
+    return joiner.join(unlock_combo_names(combo))
 
 
 def is_cell_pressed(matrix: bytes, cell: CornixCell) -> bool:
@@ -129,6 +210,8 @@ class CornixTransport(Protocol):
     def open(self) -> None: ...
 
     def read_matrix(self) -> bytes | None: ...
+
+    def vial_command(self, command: int, *, wait_for_response: bool = True) -> bytes | None: ...
 
     def close(self) -> None: ...
 
@@ -181,14 +264,11 @@ class HidCornixTransport:
             ) from e
         self._device = device
 
-    def read_matrix(self) -> bytes | None:
+    def _send_report(self, payload: bytes) -> None:
         if self._device is None:
             raise CornixError("Cornix raw HID device is not open")
-        # Reports from another client (for example CornixShow) may still be queued.
-        # Discard anything that is already waiting before sending a new request.
-        self._drain_pending()
         try:
-            written = self._device.write(HID_WRITE_PAYLOAD)
+            written = self._device.write(b"\x00" + payload)
         except Exception as e:
             raise CornixError(f"raw HID write failed: {e}") from e
         if written is None or written < 0:
@@ -198,6 +278,14 @@ class HidCornixTransport:
             except Exception:  # pragma: no cover - defensive
                 pass
             raise CornixError(f"raw HID write failed: {detail or 'unknown error'}")
+
+    def read_matrix(self) -> bytes | None:
+        if self._device is None:
+            raise CornixError("Cornix raw HID device is not open")
+        # Reports from another client (for example CornixShow) may still be queued.
+        # Discard anything that is already waiting before sending a new request.
+        self._drain_pending()
+        self._send_report(MATRIX_REQUEST)
         deadline = time.monotonic() + max(0.001, self._timeout_ms / 1000.0)
         latest: bytes | None = None
         while latest is None:
@@ -228,6 +316,41 @@ class HidCornixTransport:
             matrix = parse_matrix_response(data)
             if matrix is not None:
                 latest = matrix
+
+    def vial_command(self, command: int, *, wait_for_response: bool = True) -> bytes | None:
+        """Send a Vial raw HID command and optionally wait for its reply."""
+        if self._device is None:
+            raise CornixError("Cornix raw HID device is not open")
+        self._drain_pending()
+        self._send_report(build_vial_request(command))
+        if not wait_for_response:
+            return None
+        deadline = time.monotonic() + max(0.001, self._timeout_ms / 1000.0)
+        response: bytes | None = None
+        while response is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            wait_ms = max(1, int(max(0.0, remaining) * 1000))
+            try:
+                data = self._device.read(REPORT_SIZE, timeout_ms=wait_ms)
+            except Exception as e:
+                raise CornixError(f"raw HID read failed: {e}") from e
+            if not data:
+                return None
+            raw = bytes(data)
+            if raw.startswith(MATRIX_RESPONSE_HEADER):
+                # Another client's SWITCH_MATRIX_STATE broadcast; keep waiting for Vial.
+                continue
+            response = raw
+        # Clear any extra replies so they do not leak into the next request.
+        while True:
+            try:
+                data = self._device.read(REPORT_SIZE, timeout_ms=DRAIN_READ_TIMEOUT_MS)
+            except Exception as e:
+                raise CornixError(f"raw HID read failed: {e}") from e
+            if not data:
+                return response
 
     def _drain_pending(self) -> None:
         while True:
@@ -280,6 +403,12 @@ class CornixMonitor:
         self._no_response_count = 0
         self._failure_count = 0
         self._next_retry_at = 0.0
+        self._locked = False
+        self._unlock_combo: tuple[CornixCell, ...] = ()
+        self._vial_checked = False
+        self._unlock_started = False
+        self._next_lock_check_at = 0.0
+        self._next_unlock_poll_at = 0.0
 
     @property
     def settings(self) -> CornixSettings:
@@ -289,6 +418,22 @@ class CornixMonitor:
     def pressed(self) -> bool:
         with self._lock:
             return self._pressed
+
+    @property
+    def locked(self) -> bool:
+        with self._lock:
+            return self._locked
+
+    @property
+    def unlock_combo(self) -> tuple[CornixCell, ...]:
+        with self._lock:
+            return self._unlock_combo
+
+    @property
+    def unlock_hint(self) -> str:
+        with self._lock:
+            combo = self._unlock_combo
+        return format_unlock_combo(combo)
 
     @property
     def fine_due(self) -> bool:
@@ -337,8 +482,11 @@ class CornixMonitor:
         with self._lock:
             warning = self._warning
             pressed = self._pressed
+            locked = self._locked
         if warning:
             return f"⚠️ Cornix: on ({warning})"
+        if locked:
+            return "Cornix: locked"
         if pressed:
             return "Cornix: on (fine key pressed)"
         return "Cornix: on"
@@ -370,6 +518,12 @@ class CornixMonitor:
                 self._no_response_count = 0
                 self._failure_count = 0
                 self._next_retry_at = 0.0
+                self._locked = False
+                self._unlock_combo = ()
+                self._vial_checked = False
+                self._unlock_started = False
+                self._next_lock_check_at = 0.0
+                self._next_unlock_poll_at = 0.0
             return
         if not old_enabled and self._started and not self.running:
             self._start_thread()
@@ -385,6 +539,12 @@ class CornixMonitor:
             self._pressed_since = None
             self._matrix = None
             self._no_response_count = 0
+            self._locked = False
+            self._unlock_combo = ()
+            self._vial_checked = False
+            self._unlock_started = False
+            self._next_lock_check_at = 0.0
+            self._next_unlock_poll_at = 0.0
 
     def _stop_thread(self) -> None:
         self._stop.set()
@@ -422,7 +582,10 @@ class CornixMonitor:
                     continue
                 started_at = self._clock()
                 with self._lock:
-                    should_poll = started_at >= self._next_retry_at
+                    should_poll = (
+                        started_at >= self._next_retry_at
+                        and started_at >= self._next_unlock_poll_at
+                    )
                 if should_poll:
                     self._poll_once()
                 delay = self._poll_delay(started_at)
@@ -438,6 +601,10 @@ class CornixMonitor:
         now = self._clock()
         with self._lock:
             next_retry_at = self._next_retry_at
+            next_unlock_poll_at = self._next_unlock_poll_at
+            locked = self._locked
+        if locked and next_unlock_poll_at > now:
+            return max(0.0, next_unlock_poll_at - now)
         if self._transport is None and next_retry_at > now:
             return max(0.0, next_retry_at - now)
         period = max(0.0, self._settings.poll_ms / 1000.0)
@@ -446,7 +613,11 @@ class CornixMonitor:
 
     # ------------------------------------------------------------------ polling
     def _poll_once(self) -> None:
-        """Poll the matrix once. Safe to call directly from tests."""
+        """Poll the matrix once or advance the Vial unlock flow.
+
+        Safe to call directly from tests.
+        """
+        poll_started = self._clock()
         settings = self._settings
         if not settings.enabled:
             self._set_pressed(False, None)
@@ -457,6 +628,12 @@ class CornixMonitor:
                 self._failing = False
                 self._warning = None
                 self._next_retry_at = 0.0
+                self._locked = False
+                self._unlock_combo = ()
+                self._vial_checked = False
+                self._unlock_started = False
+                self._next_lock_check_at = 0.0
+                self._next_unlock_poll_at = 0.0
             return
 
         transport = self._transport
@@ -473,6 +650,59 @@ class CornixMonitor:
                 self._record_failure("not connected", str(e) or type(e).__name__)
                 return
             self._transport = transport
+            with self._lock:
+                self._vial_checked = False
+                self._locked = False
+                self._unlock_started = False
+                self._next_lock_check_at = 0.0
+                self._next_unlock_poll_at = 0.0
+                self._no_response_count = 0
+                self._pressed = False
+                self._pressed_since = None
+                self._matrix = None
+
+        if self._locked:
+            if not self._poll_locked(transport, poll_started):
+                return
+
+        vial_command = getattr(transport, "vial_command", None)
+        if vial_command is None:
+            # Minimal injectable transports without Vial support are treated as unlocked.
+            with self._lock:
+                self._vial_checked = True
+                self._next_lock_check_at = 0.0
+                self._locked = False
+        else:
+            now = self._clock()
+            with self._lock:
+                checked = self._vial_checked
+                next_check = self._next_lock_check_at
+            if not checked or (next_check > 0.0 and now >= next_check):
+                try:
+                    raw = vial_command(VIAL_CMD_GET_UNLOCK_STATUS, wait_for_response=True)
+                except Exception as e:
+                    self._record_failure("connection lost", str(e) or type(e).__name__)
+                    return
+                if raw is None:
+                    self._note_no_response("raw HID returned no unlock status response")
+                    return
+                status = parse_unlock_status(raw)
+                if status is None:
+                    self._note_no_response("invalid unlock status response")
+                    return
+                self._mark_healthy()
+                if not status.unlocked:
+                    self._enter_locked(transport, status.combo, poll_started)
+                    return
+                now = self._clock()
+                with self._lock:
+                    self._vial_checked = True
+                    self._locked = False
+                    self._unlock_started = False
+                    if status.combo:
+                        self._unlock_combo = status.combo
+                    self._next_lock_check_at = now + VIAL_LOCK_CHECK_INTERVAL_SECONDS
+                    self._next_unlock_poll_at = 0.0
 
         try:
             matrix = transport.read_matrix()
@@ -481,14 +711,7 @@ class CornixMonitor:
             return
 
         if matrix is None:
-            with self._lock:
-                self._no_response_count += 1
-                misses = self._no_response_count
-            if misses < MAX_CONSECUTIVE_NO_RESPONSES:
-                # A single missed reply (or two) is usually a BLE/CornixShow hiccup:
-                # keep the connection and hold timer alive and retry on the next poll.
-                return
-            self._record_failure("no response", "raw HID returned no matrix response")
+            self._note_no_response()
             return
 
         try:
@@ -516,6 +739,119 @@ class CornixMonitor:
             self._failure_count = 0
             self._warning = None
             self._next_retry_at = 0.0
+            self._locked = False
+            self._unlock_started = False
+            self._next_unlock_poll_at = 0.0
+        if was_failing:
+            log.info("Cornix LP raw HID monitor recovered")
+
+    def _poll_locked(self, transport: CornixTransport, poll_started: float) -> bool:
+        """Advance the Vial unlock flow; return True once unlocked and ready for matrix."""
+        if not self._unlock_started and not self._start_unlock(transport, poll_started):
+            return False
+        vial_command = getattr(transport, "vial_command", None)
+        if vial_command is None:
+            with self._lock:
+                self._locked = False
+                self._unlock_started = False
+                self._next_unlock_poll_at = 0.0
+            return True
+        try:
+            raw = vial_command(VIAL_CMD_UNLOCK_POLL, wait_for_response=True)
+        except Exception as e:
+            self._record_failure("connection lost", str(e) or type(e).__name__)
+            return False
+        if raw is None:
+            with self._lock:
+                self._next_unlock_poll_at = (
+                    poll_started + VIAL_UNLOCK_POLL_INTERVAL_SECONDS
+                )
+            self._note_no_response("raw HID returned no unlock poll response")
+            return False
+        unlocked = parse_unlock_poll(raw)
+        if unlocked is None:
+            with self._lock:
+                self._next_unlock_poll_at = (
+                    poll_started + VIAL_UNLOCK_POLL_INTERVAL_SECONDS
+                )
+            self._note_no_response("invalid unlock poll response")
+            return False
+        if not unlocked:
+            with self._lock:
+                self._pressed = False
+                self._pressed_since = None
+                self._matrix = None
+                self._next_unlock_poll_at = (
+                    poll_started + VIAL_UNLOCK_POLL_INTERVAL_SECONDS
+                )
+            return False
+        now = self._clock()
+        with self._lock:
+            self._locked = False
+            self._unlock_started = False
+            self._next_unlock_poll_at = 0.0
+            self._vial_checked = True
+            self._next_lock_check_at = now + VIAL_LOCK_CHECK_INTERVAL_SECONDS
+            self._pressed = False
+            self._pressed_since = None
+            self._matrix = None
+            self._no_response_count = 0
+        log.info("Cornix LP Vial unlocked; resuming switch-matrix polling")
+        return True
+
+    def _start_unlock(self, transport: CornixTransport, poll_started: float) -> bool:
+        vial_command = getattr(transport, "vial_command", None)
+        if vial_command is not None:
+            try:
+                vial_command(VIAL_CMD_UNLOCK_START, wait_for_response=False)
+            except Exception as e:
+                self._record_failure("connection lost", str(e) or type(e).__name__)
+                return False
+        with self._lock:
+            self._unlock_started = True
+            self._next_unlock_poll_at = (
+                poll_started + VIAL_UNLOCK_POLL_INTERVAL_SECONDS
+            )
+            hint = format_unlock_combo(self._unlock_combo)
+        log.info("Cornix LP is locked; hold %s to unlock", hint)
+        return True
+
+    def _enter_locked(
+        self,
+        transport: CornixTransport,
+        combo: tuple[CornixCell, ...],
+        poll_started: float,
+    ) -> None:
+        with self._lock:
+            first = not self._locked
+            self._locked = True
+            self._unlock_combo = combo
+            self._unlock_started = False
+            self._pressed = False
+            self._pressed_since = None
+            self._matrix = None
+            self._next_unlock_poll_at = 0.0
+        if first:
+            self._start_unlock(transport, poll_started)
+
+    def _note_no_response(self, detail: str = "raw HID returned no matrix response") -> None:
+        with self._lock:
+            self._no_response_count += 1
+            misses = self._no_response_count
+        if misses < MAX_CONSECUTIVE_NO_RESPONSES:
+            # A single missed reply (or two) is usually a BLE/CornixShow hiccup:
+            # keep the connection and hold timer alive and retry on the next poll.
+            return
+        self._record_failure("no response", detail)
+
+    def _mark_healthy(self) -> None:
+        with self._lock:
+            was_failing = self._failing
+            self._failing = False
+            self._no_response_count = 0
+            self._failure_count = 0
+            self._warning = None
+            self._next_retry_at = 0.0
         if was_failing:
             log.info("Cornix LP raw HID monitor recovered")
 
@@ -533,6 +869,12 @@ class CornixMonitor:
             self._pressed_since = None
             self._matrix = None
             self._no_response_count = 0
+            self._locked = False
+            self._unlock_combo = ()
+            self._vial_checked = False
+            self._unlock_started = False
+            self._next_lock_check_at = 0.0
+            self._next_unlock_poll_at = 0.0
             self._warning = short
             first = not self._failing
             self._failing = True

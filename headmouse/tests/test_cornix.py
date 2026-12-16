@@ -23,15 +23,23 @@ from headmouse.controller import FACE_LOST_TIMEOUT, State
 from headmouse.cornix import (
     DRAIN_READ_TIMEOUT_MS,
     HID_READ_TIMEOUT_MS,
+    VIAL_CMD_GET_UNLOCK_STATUS,
+    VIAL_CMD_UNLOCK_POLL,
+    VIAL_CMD_UNLOCK_START,
     CornixCell,
     CornixError,
     CornixMonitor,
     CornixSettings,
     HidCornixTransport,
+    VialUnlockStatus,
     build_matrix_request,
+    build_vial_request,
+    format_unlock_combo,
     is_cell_pressed,
     is_fine_key_pressed,
     parse_matrix_response,
+    parse_unlock_poll,
+    parse_unlock_status,
     pressed_cells_in_matrix,
 )
 from headmouse.mapping import Calibration
@@ -49,6 +57,25 @@ def matrix_with(*cells: tuple[int, int], rows: int = 30) -> bytes:
     for row, col in cells:
         data[row] |= 1 << col
     return bytes(data)
+
+
+def vial_status_bytes(
+    unlocked: bool,
+    *,
+    in_progress: bool = False,
+    combo: tuple[tuple[int, int], ...] = ((1, 1), (1, 2)),
+) -> bytes:
+    data = [int(bool(unlocked)), int(bool(in_progress))]
+    for row, col in combo:
+        data.extend([row, col])
+    data.extend([0xFF] * (32 - len(data)))
+    return bytes(data[:32])
+
+
+def vial_poll_bytes(unlocked: bool, *, in_progress: bool = True, counter: int = 2) -> bytes:
+    data = [int(bool(unlocked)), int(bool(in_progress)), counter]
+    data.extend([0] * (32 - len(data)))
+    return bytes(data[:32])
 
 
 def _fast_config(**kwargs):
@@ -71,6 +98,8 @@ class FakeCornixMonitor:
         self.fine_eligible = True
         self.running = True
         self._label = label
+        self.locked = False
+        self.unlock_combo: tuple[CornixCell, ...] = ()
         self.configured: list[CornixSettings] = []
         self.closed = False
         self.started = 0
@@ -175,6 +204,59 @@ class SwitchableTransport:
         self.closed += 1
 
 
+class VialTransport:
+    def __init__(
+        self,
+        *,
+        unlock_statuses=None,
+        unlock_polls=None,
+        matrices=None,
+        open_error=None,
+    ):
+        self.unlock_statuses = (
+            list(unlock_statuses)
+            if unlock_statuses is not None
+            else [vial_status_bytes(True)]
+        )
+        self.unlock_polls = list(unlock_polls) if unlock_polls is not None else []
+        self.matrices = list(matrices) if matrices is not None else [bytes(30)]
+        self.open_error = open_error
+        self.commands: list[tuple[int, bool]] = []
+        self.opened = 0
+        self.closed = 0
+        self.matrix_reads = 0
+
+    def open(self) -> None:
+        if self.open_error is not None:
+            raise self.open_error
+        self.opened += 1
+
+    def _next(self, items):
+        if not items:
+            return None
+        item = items.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def vial_command(self, command, *, wait_for_response=True):
+        self.commands.append((int(command), bool(wait_for_response)))
+        if command == VIAL_CMD_GET_UNLOCK_STATUS:
+            return self._next(self.unlock_statuses)
+        if command == VIAL_CMD_UNLOCK_START:
+            return None
+        if command == VIAL_CMD_UNLOCK_POLL:
+            return self._next(self.unlock_polls)
+        return None
+
+    def read_matrix(self):
+        self.matrix_reads += 1
+        return self._next(self.matrices)
+
+    def close(self) -> None:
+        self.closed += 1
+
+
 def _real_monitor(*, hold_ms: float = 40.0, poll_ms: float = 25.0):
     clock = StepClock()
     transport = SwitchableTransport()
@@ -213,6 +295,38 @@ def test_parse_matrix_response_accepts_only_the_0x02_0x03_header():
     assert parse_matrix_response(b"\x02") is None
     assert parse_matrix_response(b"") is None
     assert parse_matrix_response(None) is None
+
+
+def test_vial_request_and_unlock_status_parsing_and_combo_format():
+    assert build_vial_request(VIAL_CMD_GET_UNLOCK_STATUS) == b"\xfe\x05" + bytes(30)
+    assert build_vial_request(VIAL_CMD_UNLOCK_START) == b"\xfe\x06" + bytes(30)
+    assert len(build_vial_request(VIAL_CMD_UNLOCK_POLL)) == 32
+
+    locked_raw = bytes([0, 0, 1, 1, 1, 2]) + bytes([0xFF] * 26)
+    status = parse_unlock_status(locked_raw)
+    assert status == VialUnlockStatus(
+        unlocked=False,
+        in_progress=False,
+        combo=(CornixCell(1, 1), CornixCell(1, 2)),
+    )
+    assert format_unlock_combo(status.combo) == "A + S"
+    assert format_unlock_combo(status.combo, joiner=" と ") == "A と S"
+    assert format_unlock_combo(()) == "A + S"
+    assert format_unlock_combo((CornixCell(2, 3),)) == "row 2 col 3"
+
+    unlocked = parse_unlock_status(bytes([1, 0, 1, 1, 1, 2]) + bytes([0xFF] * 26))
+    assert unlocked is not None and unlocked.unlocked is True
+    assert parse_unlock_status(bytes([0, 0, 1, 1, 0xFF, 0xFF])).combo == (
+        CornixCell(1, 1),
+    )
+    assert parse_unlock_status(b"\x00") is None
+    assert parse_unlock_status(object()) is None
+    assert parse_unlock_status(None) is None
+
+    assert parse_unlock_poll(vial_poll_bytes(True)) is True
+    assert parse_unlock_poll(vial_poll_bytes(False)) is False
+    assert parse_unlock_poll(b"") is None
+    assert parse_unlock_poll(None) is None
 
 
 def test_cell_press_detection_and_multiple_fine_keys():
@@ -383,6 +497,44 @@ def test_hid_transport_drain_reads_positive_timeout_until_queue_is_empty():
 
 def test_hid_transport_default_wait_timeout_is_short():
     assert 50 <= HID_READ_TIMEOUT_MS <= 120
+
+
+def test_hid_transport_vial_command_skips_matrix_reports_and_drains_positive_timeouts():
+    info = {"path": b"/raw", "usage_page": 0xFF60, "usage": 0x61}
+    status = vial_status_bytes(False)
+    device = FakeHidDevice(
+        [
+            list(b"\x02\x03" + matrix_with((7, 5))),  # CornixShow matrix broadcast
+            list(status),
+            [0x09, 0x09],  # unrelated malformed report
+            list(b"\x02\x03" + matrix_with((0, 0))),  # another queued matrix broadcast
+        ]
+    )
+    transport = HidCornixTransport(hid_module=FakeHidModule([info], device))
+    transport.open()
+
+    response = transport.vial_command(VIAL_CMD_GET_UNLOCK_STATUS)
+    assert response == status
+    assert device.written == [b"\x00" + b"\xfe\x05" + bytes(30)]
+    assert len(device.written[0]) == 33
+    assert all(timeout > 0 for timeout, _ in device.read_log)
+    post_write = [(timeout, writes) for timeout, writes in device.read_log if writes == 1]
+    assert post_write[0][0] > 0
+    assert post_write[1][0] > 0
+    assert all(timeout == DRAIN_READ_TIMEOUT_MS for timeout, _ in post_write[2:])
+
+
+def test_hid_transport_vial_command_can_send_without_waiting():
+    info = {"path": b"/raw", "usage_page": 0xFF60, "usage": 0x61}
+    device = FakeHidDevice([list(b"\x02\x03" + matrix_with((7, 5)))])
+    transport = HidCornixTransport(hid_module=FakeHidModule([info], device))
+    transport.open()
+    assert (
+        transport.vial_command(VIAL_CMD_UNLOCK_START, wait_for_response=False) is None
+    )
+    assert device.written == [b"\x00" + b"\xfe\x06" + bytes(30)]
+    assert all(writes == 0 for _, writes in device.read_log)
+    assert device.reads  # queued reply is left for the next drain
 
 
 # --- monitor behavior --------------------------------------------------------
@@ -751,6 +903,158 @@ def test_monitor_run_skips_wait_when_poll_overruns_period():
     monitor._run()
     assert polls == pytest.approx([0.0, 0.030, 0.060])
     assert waits == []
+
+
+def test_monitor_skips_unlock_flow_when_already_unlocked():
+    clock = StepClock(100.0)
+    transport = VialTransport(
+        unlock_statuses=[vial_status_bytes(True)],
+        matrices=[matrix_with((7, 5))],
+    )
+    monitor = CornixMonitor(
+        CornixSettings(), transport_factory=lambda: transport, clock=clock
+    )
+    monitor._poll_once()
+    assert transport.commands == [(VIAL_CMD_GET_UNLOCK_STATUS, True)]
+    assert transport.matrix_reads == 1
+    assert monitor.locked is False
+    assert monitor.pressed is True
+    assert monitor.unlock_combo == (CornixCell(1, 1), CornixCell(1, 2))
+    assert monitor.status_label() == "Cornix: on (fine key pressed)"
+
+
+def test_monitor_locked_flow_starts_unlock_and_polls_until_unlocked():
+    clock = StepClock(100.0)
+    transport = VialTransport(
+        unlock_statuses=[vial_status_bytes(False)],
+        unlock_polls=[
+            vial_poll_bytes(False, in_progress=True, counter=2),
+            vial_poll_bytes(False, in_progress=True, counter=1),
+            vial_poll_bytes(True, in_progress=True, counter=0),
+        ],
+        matrices=[matrix_with((7, 5))],
+    )
+    monitor = CornixMonitor(
+        CornixSettings(hold_ms=40.0),
+        transport_factory=lambda: transport,
+        clock=clock,
+    )
+    monitor._poll_once()
+    assert monitor.locked is True
+    assert monitor.unlock_combo == (CornixCell(1, 1), CornixCell(1, 2))
+    assert monitor.unlock_hint == "A + S"
+    assert monitor.status_label() == "Cornix: locked"
+    assert monitor.pressed is False
+    assert monitor.matrix is None
+    assert monitor.fine_due is False
+    assert transport.commands == [
+        (VIAL_CMD_GET_UNLOCK_STATUS, True),
+        (VIAL_CMD_UNLOCK_START, False),
+    ]
+    assert transport.matrix_reads == 0
+    assert monitor._next_unlock_poll_at == pytest.approx(100.1)
+
+    clock.t = 100.1
+    monitor._poll_once()
+    assert monitor.locked is True
+    assert monitor.pressed is False
+    assert transport.commands[-1] == (VIAL_CMD_UNLOCK_POLL, True)
+    assert transport.matrix_reads == 0
+    assert monitor._next_unlock_poll_at == pytest.approx(100.2)
+
+    clock.t = 100.2
+    monitor._poll_once()
+    assert monitor.locked is True
+    assert monitor.pressed is False
+
+    clock.t = 100.3
+    monitor._poll_once()
+    assert monitor.locked is False
+    assert monitor.status_label() != "Cornix: locked"
+    assert transport.commands[-1] == (VIAL_CMD_UNLOCK_POLL, True)
+    assert transport.matrix_reads == 1
+    assert monitor.pressed is True
+    assert monitor.matrix == matrix_with((7, 5))
+    clock.t = 100.34
+    assert monitor.fine_due is True
+
+
+def test_monitor_periodically_checks_lock_status_and_detects_new_lock():
+    clock = StepClock(100.0)
+    transport = VialTransport(
+        unlock_statuses=[vial_status_bytes(True), vial_status_bytes(False)],
+        matrices=[matrix_with((7, 5)), matrix_with((7, 5))],
+    )
+    monitor = CornixMonitor(
+        CornixSettings(), transport_factory=lambda: transport, clock=clock
+    )
+    monitor._poll_once()
+    assert monitor.locked is False
+    assert monitor.pressed is True
+    assert transport.commands == [(VIAL_CMD_GET_UNLOCK_STATUS, True)]
+
+    clock.t = 100.5
+    monitor._poll_once()
+    assert monitor.pressed is True
+    assert transport.commands == [(VIAL_CMD_GET_UNLOCK_STATUS, True)]
+
+    clock.t = 101.01
+    monitor._poll_once()
+    assert monitor.locked is True
+    assert monitor.pressed is False
+    assert monitor.matrix is None
+    assert monitor.status_label() == "Cornix: locked"
+    assert transport.commands == [
+        (VIAL_CMD_GET_UNLOCK_STATUS, True),
+        (VIAL_CMD_GET_UNLOCK_STATUS, True),
+        (VIAL_CMD_UNLOCK_START, False),
+    ]
+    assert transport.matrix_reads == 2
+
+
+def test_monitor_reconnect_rechecks_vial_lock_and_reenters_unlock_flow():
+    clock = StepClock(200.0)
+    first = VialTransport(
+        unlock_statuses=[vial_status_bytes(True)],
+        matrices=[RuntimeError("BLE lost")],
+    )
+    second = VialTransport(
+        unlock_statuses=[vial_status_bytes(False)],
+        unlock_polls=[vial_poll_bytes(False), vial_poll_bytes(True)],
+        matrices=[matrix_with((7, 5))],
+    )
+    plan = [first, second]
+    monitor = CornixMonitor(
+        CornixSettings(),
+        transport_factory=lambda: plan.pop(0),
+        clock=clock,
+        reconnect_delay=0.1,
+    )
+    monitor._poll_once()
+    assert monitor.locked is False
+    assert monitor.warning == "connection lost"
+    assert first.closed >= 1
+
+    clock.t = 200.1
+    monitor._poll_once()
+    assert second.opened == 1
+    assert monitor.locked is True
+    assert monitor.warning is None  # connected but locked: not a connection error
+    assert monitor.status_label() == "Cornix: locked"
+    assert second.commands == [
+        (VIAL_CMD_GET_UNLOCK_STATUS, True),
+        (VIAL_CMD_UNLOCK_START, False),
+    ]
+    assert second.matrix_reads == 0
+
+    clock.t = 200.2
+    monitor._poll_once()
+    assert monitor.locked is True
+    clock.t = 200.3
+    monitor._poll_once()
+    assert monitor.locked is False
+    assert monitor.pressed is True
+    assert second.matrix_reads == 1
 
 
 def test_monitor_fine_due_uses_first_poll_timestamp_and_does_not_restart_on_repolls():
@@ -1220,6 +1524,76 @@ def test_menu_shows_cornix_fine_status_and_warning(tmp_path, make):
     monitor._label = "⚠️ Cornix: on (not connected)"
     app._tick(None)
     assert app._cornix_status_item.title == "⚠️ Cornix: on (not connected)"
+
+
+def test_controller_and_app_expose_cornix_lock_prompt_state(tmp_path, make):
+    from headmouse.app import HeadMouseApp
+
+    monitor = FakeCornixMonitor()
+    ctrl, cursor, sim = make(
+        _fast_config(), has_saved=True, cornix_monitor=monitor
+    )
+    sim.hold(0.0, 0.0, 0.3)
+    assert ctrl.cornix_locked is False
+    assert ctrl.cornix_unlock_combo == ()
+
+    class Loop:
+        stopped = False
+
+    class FakePrompt:
+        def __init__(self):
+            self.shown: list[tuple[CornixCell, ...]] = []
+            self.hidden = 0
+            self.closed = 0
+
+        def show(self, combo):
+            self.shown.append(tuple(combo))
+
+        def hide(self, immediate=False):
+            self.hidden += 1
+
+        def close(self):
+            self.closed += 1
+
+    app = HeadMouseApp(
+        ctrl, Loop(), tmp_path / "config.json", lambda: (Config(), True)
+    )
+    prompt = FakePrompt()
+    app._lock_prompt = prompt
+    app._first_tick = False
+    app._tick(None)
+    assert prompt.shown == []
+    assert app._cornix_status_item.title == "Cornix: on"
+
+    monitor.locked = True
+    monitor.unlock_combo = (CornixCell(1, 1), CornixCell(1, 2))
+    monitor._label = "Cornix: locked"
+    assert ctrl.cornix_locked is True
+    assert ctrl.cornix_unlock_combo == (CornixCell(1, 1), CornixCell(1, 2))
+    assert ctrl.cornix_unlock_hint == "A + S"
+    assert ctrl.cornix_status == "Cornix: locked"
+    app._tick(None)
+    assert prompt.shown == [(CornixCell(1, 1), CornixCell(1, 2))]
+    assert app._cornix_status_item.title == "Cornix: locked"
+
+    monitor.locked = False
+    monitor._label = "Cornix: on"
+    app._tick(None)
+    assert prompt.hidden >= 1
+    assert app._cornix_status_item.title == "Cornix: on"
+
+    monitor.locked = True
+    app._tick(None)
+    assert len(prompt.shown) == 2
+    app._close_cornix_lock_prompt()
+    assert prompt.closed == 1
+
+    # Disabling Cornix monitoring hides the lock state exposed to the UI.
+    disabled = replace(ctrl.config, cornix=replace(ctrl.config.cornix, enabled=False))
+    ctrl.request_reload(disabled, has_saved_calibration=True)
+    sim.frame(Pose(0.0, 0.0))
+    assert ctrl.cornix_locked is False
+    assert ctrl.cornix_unlock_combo == ()
 
 
 def test_controller_stop_closes_cornix_monitor(make):

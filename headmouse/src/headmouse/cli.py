@@ -33,6 +33,7 @@ from .cornix import (
     CornixCell,
     CornixMonitor,
     CornixSettings,
+    format_unlock_combo,
     pressed_cells_in_matrix,
 )
 from .cursor import QuartzCursor, ScreenRect, VirtualCursor, primary_display_rect
@@ -304,6 +305,8 @@ def _run_cornix_watch(argv: list[str]) -> int:
     print("Press keys to see their row / col; Ctrl-C to quit.")
     last_cells: tuple[CornixCell, ...] | None = None
     last_warning: str | None = None
+    last_locked: bool | None = None
+    last_combo: tuple[CornixCell, ...] | None = None
     try:
         while True:
             warning = monitor.warning
@@ -313,6 +316,29 @@ def _run_cornix_watch(argv: list[str]) -> int:
                 elif last_warning is not None:
                     print("Cornix connected.", flush=True)
                 last_warning = warning
+            locked = monitor.locked
+            if locked:
+                combo = monitor.unlock_combo
+                if last_locked is not True:
+                    print(
+                        f"Cornix is locked (hold {format_unlock_combo(combo)} to unlock)",
+                        flush=True,
+                    )
+                    last_combo = combo
+                elif combo != last_combo:
+                    print(
+                        f"Cornix unlock combo: {format_unlock_combo(combo)}",
+                        flush=True,
+                    )
+                    last_combo = combo
+                last_locked = True
+                last_cells = None
+                time.sleep(0.02)
+                continue
+            if last_locked is True:
+                print("Cornix unlocked. Watching switch matrix.", flush=True)
+            last_locked = False
+            last_combo = None
             matrix = monitor.matrix
             cells = pressed_cells_in_matrix(matrix) if matrix is not None else ()
             if cells != last_cells:

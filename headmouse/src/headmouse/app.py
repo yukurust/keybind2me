@@ -7,11 +7,13 @@ import signal
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import rumps
 
 from .config import Config, ConfigError
 from .controller import Controller, State
+from .cornix import format_unlock_combo
 from .cursor import accessibility_trusted
 from .hotkey import GlobalHotkey
 from .runner import TrackingLoop
@@ -33,6 +35,169 @@ def _with_hotkey(title: str, hotkey_label: str) -> str:
     return f"{title} ({hotkey_label})" if hotkey_label else title
 
 
+class _CornixLockPrompt:
+    """Small floating, non-activating panel asking the user to unlock the Cornix LP."""
+
+    FADE_SECONDS = 0.3
+    WIDTH = 440.0
+    HEIGHT = 128.0
+    TITLE = "Cornix のロックを解除してください"
+
+    def __init__(self) -> None:
+        self._panel: Any | None = None
+        self._title_label: Any | None = None
+        self._hint_label: Any | None = None
+        self._visible = False
+        self._hint_text: str | None = None
+        self._generation = 0
+
+    def _ensure_panel(self) -> None:
+        if self._panel is not None:
+            return
+        import AppKit
+        import Quartz
+
+        screen = AppKit.NSScreen.mainScreen()
+        if screen is None:
+            return
+        frame = screen.frame()
+        width, height = self.WIDTH, self.HEIGHT
+        x = frame.origin.x + (frame.size.width - width) / 2.0
+        y = frame.origin.y + (frame.size.height - height) / 2.0 + 40.0
+        style = (
+            getattr(AppKit, "NSWindowStyleMaskBorderless", 1 << 0)
+            | getattr(AppKit, "NSWindowStyleMaskNonactivatingPanel", 1 << 7)
+        )
+        panel = AppKit.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            AppKit.NSMakeRect(x, y, width, height),
+            style,
+            getattr(AppKit, "NSBackingStoreBuffered", 2),
+            False,
+        )
+        panel.setLevel_(getattr(AppKit, "NSFloatingWindowLevel", 3))
+        panel.setOpaque_(False)
+        panel.setBackgroundColor_(AppKit.NSColor.clearColor())
+        panel.setHasShadow_(True)
+        panel.setIgnoresMouseEvents_(True)
+        panel.setHidesOnDeactivate_(False)
+        panel.setBecomesKeyOnlyIfNeeded_(True)
+        panel.setReleasedWhenClosed_(False)
+        behavior = (
+            getattr(AppKit, "NSWindowCollectionBehaviorCanJoinAllSpaces", 1 << 0)
+            | getattr(AppKit, "NSWindowCollectionBehaviorStationary", 1 << 4)
+            | getattr(AppKit, "NSWindowCollectionBehaviorFullScreenAuxiliary", 1 << 8)
+        )
+        panel.setCollectionBehavior_(behavior)
+        panel.setAlphaValue_(0.0)
+
+        view = AppKit.NSView.alloc().initWithFrame_(AppKit.NSMakeRect(0, 0, width, height))
+        view.setWantsLayer_(True)
+        layer = view.layer()
+        if layer is not None:
+            layer.setCornerRadius_(18.0)
+            layer.setMasksToBounds_(True)
+            layer.setBackgroundColor_(
+                Quartz.CGColorCreateGenericRGB(
+                    0.08,
+                    0.08,
+                    0.10,
+                    0.90,
+                )
+            )
+
+        title = AppKit.NSTextField.alloc().initWithFrame_(
+            AppKit.NSMakeRect(20.0, 68.0, width - 40.0, 30.0)
+        )
+        title.setStringValue_(self.TITLE)
+        title.setBezeled_(False)
+        title.setDrawsBackground_(False)
+        title.setEditable_(False)
+        title.setSelectable_(False)
+        title.setAlignment_(getattr(AppKit, "NSTextAlignmentCenter", 1))
+        title.setFont_(AppKit.NSFont.boldSystemFontOfSize_(18.0))
+        title.setTextColor_(AppKit.NSColor.whiteColor())
+
+        hint = AppKit.NSTextField.alloc().initWithFrame_(
+            AppKit.NSMakeRect(20.0, 32.0, width - 40.0, 24.0)
+        )
+        hint.setStringValue_("A と S を同時に押し続けてください")
+        hint.setBezeled_(False)
+        hint.setDrawsBackground_(False)
+        hint.setEditable_(False)
+        hint.setSelectable_(False)
+        hint.setAlignment_(getattr(AppKit, "NSTextAlignmentCenter", 1))
+        hint.setFont_(AppKit.NSFont.systemFontOfSize_(13.5))
+        hint.setTextColor_(AppKit.NSColor.colorWithCalibratedWhite_alpha_(0.86, 1.0))
+
+        view.addSubview_(title)
+        view.addSubview_(hint)
+        panel.setContentView_(view)
+        self._panel = panel
+        self._title_label = title
+        self._hint_label = hint
+
+    def _animate_alpha(self, alpha: float) -> None:
+        if self._panel is None:
+            return
+        import AppKit
+
+        AppKit.NSAnimationContext.beginGrouping()
+        context = AppKit.NSAnimationContext.currentContext()
+        context.setDuration_(self.FADE_SECONDS)
+        self._panel.animator().setAlphaValue_(alpha)
+        AppKit.NSAnimationContext.endGrouping()
+
+    def show(self, combo: tuple[Any, ...]) -> None:
+        self._ensure_panel()
+        if self._panel is None:
+            return
+        hint = f"{format_unlock_combo(combo, joiner=' と ')} を同時に押し続けてください"
+        if self._title_label is not None:
+            self._title_label.setStringValue_(self.TITLE)
+        if self._hint_label is not None and hint != self._hint_text:
+            self._hint_label.setStringValue_(hint)
+            self._hint_text = hint
+        if self._visible:
+            return
+        self._visible = True
+        self._generation += 1
+        self._panel.setAlphaValue_(0.0)
+        self._panel.orderFrontRegardless()
+        self._animate_alpha(1.0)
+
+    def hide(self, *, immediate: bool = False) -> None:
+        if self._panel is None:
+            return
+        if immediate:
+            self._visible = False
+            self._generation += 1
+            self._panel.setAlphaValue_(0.0)
+            self._panel.orderOut_(None)
+            return
+        if not self._visible:
+            return
+        self._visible = False
+        self._generation += 1
+        generation = self._generation
+        self._animate_alpha(0.0)
+        try:
+            from PyObjCTools import AppHelper
+
+            AppHelper.callLater(self.FADE_SECONDS + 0.05, self._finish_hide, generation)
+        except Exception:
+            log.debug("could not schedule lock prompt fade-out", exc_info=True)
+            self._finish_hide(generation)
+
+    def _finish_hide(self, generation: int) -> None:
+        if generation != self._generation or self._visible or self._panel is None:
+            return
+        self._panel.setAlphaValue_(0.0)
+        self._panel.orderOut_(None)
+
+    def close(self) -> None:
+        self.hide(immediate=True)
+
+
 class HeadMouseApp(rumps.App):
     def __init__(
         self,
@@ -48,6 +213,7 @@ class HeadMouseApp(rumps.App):
         self._reload_config = reload_config
         self._fatal: str | None = None
         self._notice: str | None = None  # transient problem to show in the status line
+        self._lock_prompt: _CornixLockPrompt | None = None
         self._hotkey = GlobalHotkey(
             self._on_hotkey,
             self._on_recenter_hotkey,
@@ -178,6 +344,7 @@ class HeadMouseApp(rumps.App):
                     active or "none",
                 )
         if self._loop.stopped:
+            self._close_cornix_lock_prompt()
             return
         state = self._controller.state
         self._cal_status_item.title = self._controller.calibration_status
@@ -187,14 +354,39 @@ class HeadMouseApp(rumps.App):
         self._light_status_item.title = self._controller.light_status
         self._sync_hotkey_labels()
         if self._fatal:
+            self._close_cornix_lock_prompt()
             self.title = "HM ⚠️"
             self._status_item.title = f"Stopped: {self._fatal.splitlines()[0]}"
             return
+        self._sync_cornix_lock_prompt()
         self.title = "HM ⚠️" if self._notice else _TITLES[state]
         status_text = self._notice or self._controller.status
         if self._controller.fine_active:
             status_text = f"{status_text} ({self._controller.fine_status})"
         self._status_item.title = status_text
+
+    def _sync_cornix_lock_prompt(self) -> None:
+        if self._controller.cornix_locked:
+            if self._lock_prompt is None:
+                self._lock_prompt = _CornixLockPrompt()
+            try:
+                self._lock_prompt.show(self._controller.cornix_unlock_combo)
+            except Exception:
+                log.debug("could not show Cornix lock prompt", exc_info=True)
+        elif self._lock_prompt is not None:
+            try:
+                self._lock_prompt.hide()
+            except Exception:
+                log.debug("could not hide Cornix lock prompt", exc_info=True)
+
+    def _close_cornix_lock_prompt(self) -> None:
+        prompt = self._lock_prompt
+        if prompt is None:
+            return
+        try:
+            prompt.close()
+        except Exception:
+            log.debug("could not close Cornix lock prompt", exc_info=True)
 
     def _on_hotkey(self) -> None:
         self._controller.request_toggle_pause()
@@ -249,6 +441,7 @@ class HeadMouseApp(rumps.App):
 
     def _quit(self) -> None:
         # Stop touching the cursor first, then tear down.
+        self._close_cornix_lock_prompt()
         self._controller.stop()
         self._hotkey.uninstall()
         self._loop.stop()

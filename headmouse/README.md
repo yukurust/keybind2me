@@ -231,6 +231,8 @@ Cornix LP は右手のスペースに `Spc` とレイヤー切り替えの `LT(2
 ### 仕組み
 
 - Cornix LP は Vial ファームウェアで、BLE 接続の Raw HID インターフェース（Vendor `0xE118`、Product `0x0001`、UsagePage `0xFF60`、Usage `0x61`）を公開しています。
+- Vial はロック状態（`vial_unlocked=0`）のあいだ VIA の `02 03`（`SWITCH_MATRIX_STATE`）を無効にし、要求をそのままエコー返すため行列は全ゼロに見えます。headmouse はデバイスを開いたとき（初回・再接続とも）と稼働中も約1秒ごとに Vial の `fe 05`（unlock status）を確認し、ロック中なら `fe 06`（unlock start）を送って約100ms間隔で `fe 07`（unlock poll）を送り、`unlocked=1` になるまで待ちます。ロック中は `02 03` の行列を読まず、キーは未押下扱い（fine mode も開始しません）です。解除を確認すると通常の `02 03` 行列ポーリングへ移ります。再接続してまたロックなら同じフローをやり直します。
+- `fe 05` の応答バイト `[2..]` はアンロックコンボの `(row, col)` ペア（`0xff, 0xff` 終端）です。Cornix の既定コンボ `row 1 col 1` / `row 1 col 2` は Vial layout 上の A / S なので、画面や CLI の案内には `A + S` と表示します。
 - headmouse は `hidapi`（macOS では IOKit HID）経由でこのデバイスを開き、バックグラウンドのデーモンスレッドから `cornix.poll_ms`（既定 25ms）ごとに 32 バイトの出力レポート `[0x02, 0x03, 0, ...]`（VIA: `GET_KEYBOARD_VALUE` / `SWITCH_MATRIX_STATE`）を送り、入力レポート `[0x02, 0x03, <matrix state bytes>...]` を読みます。ポーリングは前回のポーリング開始時刻から `poll_ms` 後に次を実行する固定周期で、読み取りに時間がかかった分だけ待ち時間を詰めます（処理が `poll_ms` を超えたら間隔を空けずに次を実行）。30fps の追跡ループは待ちません。
 - 応答の先頭が `0x02, 0x03` のときだけ受理します。`matrix state` は行ごとのビットマスク（各バイトの bit が列）で、行・列のインデックスは Vial の layout 順です。Cornix は 8 行 × 6 列で、右手スペースは既定で `row 7 col 5` です。
 - リクエスト送信前に 1ms のタイムアウトで読める入力レポートをすべて読み捨て（ドレイン）、送信後は最初のマトリクス応答を待ってから、追加で読める応答もすべて読んで**最新のマトリクス状態**を採用します。CornixShow など別クライアントの応答が混ざっても古い状態を採用しにくくなります。応答待ちのタイムアウトは 120ms です（macOS の hidapi 0.16.0 では `timeout_ms=0` の read が無限にブロックするため、ドレインにも 0 ではなく 1ms の正のタイムアウトを使います）。
@@ -240,7 +242,8 @@ Cornix LP は右手のスペースに `Spc` とレイヤー切り替えの `LT(2
 - セルが離されたら fine mode を終了し、既存の fine mode と同じく即座に通常の絶対位置マッピング座標へ戻ります。アニメーションはありません。解放時は監視側の保持タイマーもクリアされます。
 - 既存の `hotkeys.fine_mode`（既定 `⌃⌥⌘F`）による押下中 fine mode もそのまま残ります。ホットキーと Cornix のどちらか一方でも押されている間は fine mode で、両方押された場合は両方離れるまで維持します。
 - ポーズ中、キャリブレーション中、顔が検出できない間、dark pause 中は既存どおり fine mode を解除して状態を残しません。監視側の保持タイマーもリセットされ、再開時に Cornix キーを押し続けていても、新しい押下として `hold_ms` を待ってから現在のカーソル位置を基準に fine mode を始めるので、勝手に絶対位置がずれることはありません。
-- メニューバーの状態行 `Fine: on` / `Fine: off` に反映されます。Cornix の接続状態は `Cornix: on` / `Cornix: off` と `⚠️ Cornix: on (not connected)` などの行に表示されます。
+- メニューバーの状態行 `Fine: on` / `Fine: off` に反映されます。Cornix の接続状態は `Cornix: on` / `Cornix: locked`（Vial ロック中）/ `Cornix: off` / `⚠️ Cornix: on (not connected)` などの行に表示されます。
+- メニューバー常駐アプリ（`--no-menubar` 以外）では、Cornix がロック中または解除待ちのあいだ、画面中央付近にフォーカスを奪わない半透明のフローティングパネルを約0.3秒でフェードイン表示します。メインは「Cornix のロックを解除してください」、サブはコンボに応じて「A と S を同時に押し続けてください」です。クリックは透過してマウス操作を邪魔せず、アプリのアクティベーションも奪いません。解除を確認するとフェードアウトして消え、Cornix が切断されたとき・監視を無効にしたとき・アプリ終了時も消えます。ロック中も通常のカーソル移動や他の機能はそのまま動きます。
 
 ### 確認方法（`cornix-watch`）
 
@@ -252,9 +255,10 @@ uv run headmouse cornix-watch
 ```
 
 1. 起動すると `Watching Cornix LP raw HID ...` と `fine_keys: row 7 col 5` が表示されます。
-2. Cornix LP の右手スペースを押します。押下は `down: row 7 col 5  (in cornix.fine_keys)`、解放は `up:   row 7 col 5`、現在押されているセルは `pressed: row 7 col 5` のように表示されます。
-3. 右手スペースが `row 7 col 5` 以外だった場合は、表示された `row` / `col` を `~/.config/headmouse/config.json` の `cornix.fine_keys` に書いて `Reload config`（または再起動）します。
-4. `uv run headmouse cornix-learn` を使うと、次に押したセルを検出して `cornix.fine_keys` に保存できます（既存の値を残して追加するときは `--add`）。Ctrl-C で終了します。
+2. Cornix LP が Vial でロックされている場合は `Cornix is locked (hold A + S to unlock)` と表示され、`cornix-watch` も自動で `fe 06` / `fe 07` のアンロック待ちに入ります。Cornix の A と S を同時に押し続けて解除すると `Cornix unlocked. Watching switch matrix.` と表示され、行列の表示に移ります。ロック中は行列を読みません。
+3. Cornix LP の右手スペースを押します。押下は `down: row 7 col 5  (in cornix.fine_keys)`、解放は `up:   row 7 col 5`、現在押されているセルは `pressed: row 7 col 5` のように表示されます。
+4. 右手スペースが `row 7 col 5` 以外だった場合は、表示された `row` / `col` を `~/.config/headmouse/config.json` の `cornix.fine_keys` に書いて `Reload config`（または再起動）します。
+5. `uv run headmouse cornix-learn` を使うと、次に押したセルを検出して `cornix.fine_keys` に保存できます（既存の値を残して追加するときは `--add`）。Ctrl-C で終了します。
 
 ### 設定
 
@@ -277,6 +281,7 @@ uv run headmouse cornix-watch
 
 - Cornix LP と BLE で接続されていない、デバイスが見つからない、`Input Monitoring` などの権限がない、write/read が例外になる、応答が壊れているといった場合は、クラッシュせず警告をログとメニューに一度だけ出し、Cornix 監視だけを再接続まで止めます。既存のカーソル制御、マグネット吸着、ホットキー fine mode はそのまま動きます。
 - 応答が1〜2回タイムアウトしただけでは切断扱いにせず、トランスポートも保持タイマーも維持したまま次のポーリングで再試行するため、1回の取りこぼしが1秒のラグになることはありません。連続 3 回タイムアウトした場合だけ未押下扱いにして警告を出し、トランスポートを閉じて再接続します。再接続は 0.1 秒から始めて最大 1 秒の指数バックオフで試み、復旧すると警告が消えてログに復旧を出します。切断中にキーを押していても fine mode は解除されます。
+- Vial ロックは接続エラーではないので警告（`⚠️`）は出さず、メニューを `Cornix: locked`、アプリではロック解除パネル、`cornix-watch` では `Cornix is locked (...)` と表示します。ロック中も接続は維持され、解除を確認すると自動で行列ポーリングに戻ります。切断や再接続後にロックされていた場合は、再度ロック状態を検出してアンロック待ちに入ります。
 - CornixShow も同じ Raw HID の `SWITCH_MATRIX_STATE` をポーリングしていることがあります。複数クライアントで同じコマンドを送っても応答は同内容なので、headmouse は送信前に古い応答をドレインし、送信後は先頭が `0x02, 0x03` の応答を待って追加応答もすべて読んで最新状態を採用し、別コマンドの応答は読み飛ばします。両方同時に起動して構いませんが、CornixShow など別のアプリがデバイスを排他使用している環境では `Cornix: on (not connected)` になることがあります。その場合は片方を終了してから `Reload config` または再起動してください。
 
 ## 照度センサーによる自動停止（dark pause）
@@ -573,8 +578,10 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 | `⌃⌥⌘H` / `⌃⌥⌘R` / `⌃⌥⌘C` / `⌃⌥⌘M` / `⌃⌥⌘F` が反応しない | アクセシビリティ（または入力監視）の許可を確認します。メニューバーの各項目や `uv run headmouse trigger simple-calibrate` / `fine-on` で代用できます。設定ファイルでキーを変更した場合は `Reload config` を実行します |
 | ボタンに近づいてもカーソルが寄らない。メニューが `⚠️ Magnet: on (no Accessibility permission)` | マグネット吸着にはアクセシビリティ許可が必要です。許可すると吸着が戻り、カーソル移動自体は許可の状態に従います。メニューの `Magnet snap` がオフ、ポーズ中、キャリブレーション中、顔なし、fine mode 中、速く通過しているときも寄りません。`magnet.strength` が小さいと寄る量も小さくなります |
 | `⌃⌥⌘F` を押してもカーソルが遅くならない。`Fine: on` にならない | `config.json` の `fine_mode.enabled` が true か、`hotkeys.fine_mode` が他のホットキーと衝突していないかを確認し、`Reload config` を実行します。ポーズ中、キャリブレーション中、顔なしのあいだは無効です。離したときに元の位置へ戻らないときは、押している間ずっと `Fine: on` が出ているか確認します |
+| Cornix の右手スペースで `Fine: on` にならない。メニューが `Cornix: locked` になり、画面中央にロック解除のパネルが出る | Cornix LP が Vial でロックされています。Cornix の A と S を同時に押し続けてください。解除されるとパネルがフェードアウトして消え、メニューが `Cornix: on` に戻り、行列の監視が再開します。ロック中は警告ではないので `⚠️` は出ません。左手側のコンボが異なる場合は `cornix-watch` の表示で確認できます |
 | Cornix の右手スペースで `Fine: on` にならない。メニューが `⚠️ Cornix: on (not connected)` になる | Cornix LP が BLE で接続されているか、`Input Monitoring` の許可があるか確認します。1回の応答取りこぼしは自動で再試行され、1〜2回のタイムアウトでは警告は出ません。警告が出るのは連続3回の応答なしや接続エラーなどの持続的な失敗のときです。`uv run headmouse cornix-watch` を実行して右手スペースのセルが `row 7 col 5` と表示されるか確認し、違う場合は `cornix.fine_keys` をその値に書き換えて `Reload config` を実行します。`cornix.enabled` が true で `hold_ms` 以上押していることも確認します。許可や接続を直したあとは `Reload config` または再起動します |
 | `cornix-watch` に何も表示されない、`⚠️ Cornix unavailable: not connected` と出る | Cornix LP が BLE 接続されているか、ターミナルアプリに `Input Monitoring` の許可があるかを確認します。CornixShow などがデバイスを排他使用している場合は、そちらを終了してから再実行します |
+| `cornix-watch` に `Cornix is locked (...)` と出て行列が表示されない | Vial ロック中の正常な表示です。Cornix の表示されたコンボ（既定は A + S）を同時に押し続けると解除され、`Cornix unlocked. Watching switch matrix.` のあと行列が表示されます |
 | メニューが `Paused: too dark (12 lux)` になり、カーソルが動かない | 部屋が暗くて dark pause 中です。`uv run headmouse light-watch` で現在値を確認できます。明るくするか、`ambient_light.min_lux` / `resume_lux` を下げて `Reload config` します。一時的に切るには `--no-ambient-light` で起動するか `ambient_light.enabled` を false にします |
 | メニューが `⚠️ Light: unavailable (sensor not found)` になる | この Mac に `AppleSPUVD6286` の照度センサーが見つからないか、読み取りに失敗しています。照度ガードだけが無効になり、カーソル制御は通常どおり動きます。`uv run headmouse light-watch` で状態を確認できます |
 | 座り直したら中央の位置がずれた | 画面中央を見た状態で、範囲ごと合わせ直すなら `⌃⌥⌘C`（Simple calibration）、5 点の範囲を保ったまま中立だけ直すなら `⌃⌥⌘R`（Recenter）を押し、約 1 秒そのまま保ちます |
@@ -617,7 +624,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 7. ポーズと顔なし・Quit: `⌃⌥⌘H` でポーズと再開ができること、カメラを手で覆って外したときに勝手にリセンターされず元の位置から続きで動くこと、Quit でカーソル制御とカメラが止まること、Cornix LP キーボードでのクリックが頭で動かしたカーソル位置で効くこと。
 8. マグネット吸着: アクセシビリティを許可したうえで、システム設定や Finder のボタンに頭をごくゆっくり向けると、ボタンの矩形から半径 10px 以内に入ったときだけ半分（`magnet.strength` 0.5）だけ寄ること。同じボタンの上を速く通り過ぎると寄らないこと。一度寄ったあとは少し動かしても留まり、矩形から 11.5px より離すと外れること。`⌃⌥⌘H` のポーズ中、キャリブレーション中、顔を隠しているあいだは寄らないこと。`⌃⌥⌘M` またはメニューの `Magnet snap` でオフにすると寄らなくなること。`magnet.strength` を 1.0 にすると従来の完全スナップ、0.0 にすると吸着しなくなることを確認する。Chrome のボタンやリンクでも試し、Unity やキャンバスの UI では寄らないことがあることを確認する。許可を外すとメニューが `⚠️ Magnet: on (no Accessibility permission)` になり、カーソルは頭の向きだけで動くこと。
 9. fine mode（hold-to-slow）: 画面中央付近を見ている状態で `⌃⌥⌘F`（Cornix LP からは `LCAG(KC_F)` または単一キー `F20`。mbp5 では `F18` / `F19` を使わない）を押しっぱなしにし、メニューの状態行が `Fine: on` になること。押している間に頭を動かすと、通常の約 0.4 倍（`fine_mode.gain` 0.4）の移動量でゆっくり動くこと。頭を片側に振り続けると画面の端まで届き、途中で止まらないこと（キャリブレーション範囲を超えても fine の変位が飽和しないこと）。キーを離すと即座に通常の絶対位置の座標へ戻り、`Fine: off` になること。押している間はボタンに吸着しないこと。ポーズ中・キャリブレーション中・顔を隠しているあいだにキーを押しても状態が残らず、再開後にもう一度押すまで fine mode にならないこと。
-10. Cornix 右手スペースの fine mode: まず `uv run headmouse cornix-watch` を実行し、Cornix LP の右手スペースを押して `down: row 7 col 5  (in cornix.fine_keys)` と `up:   row 7 col 5` が出ることを確認する（違うセルならその `row` / `col` を `cornix.fine_keys` に書く）。次に通常の headmouse を起動し、右手スペースを押している間だけメニューが `Fine: on` になって頭の動きが約 0.4 倍に縮み、Layer 2 と同時に fine mode になること。押下から fine mode までおおむね 40〜100ms（典型 70ms 前後）で反応すること。短く押して離したときは fine mode にならないこと。離すと即座に通常の絶対位置へ戻ること。`⌃⌥⌘F` と右手スペースを両方押した場合は両方離すまで fine mode が続くこと。ポーズ・キャリブレーション・顔を隠している間は解除され、顔を戻してキーを押し続けていても勝手に位置がずれないこと。Cornix LP の BLE を切ると `⚠️ Cornix: on (not connected)` になり、警告は一度だけで、頭のカーソル制御と `⌃⌥⌘F` はそのまま動くこと。
+10. Cornix 右手スペースの fine mode: まず `uv run headmouse cornix-watch` を実行し、ロックされていれば `Cornix is locked (hold A + S to unlock)` に従って A + S を押し、解除後に Cornix LP の右手スペースを押して `down: row 7 col 5  (in cornix.fine_keys)` と `up:   row 7 col 5` が出ることを確認する（違うセルならその `row` / `col` を `cornix.fine_keys` に書く）。次に通常の headmouse を起動し、ロック中なら画面中央に「Cornix のロックを解除してください」「A と S を同時に押し続けてください」のフローティングパネルがふわっと出て、A + S を押し続けて解除するとフェードアウトして消え、メニューが `Cornix: on` になること。右手スペースを押している間だけメニューが `Fine: on` になって頭の動きが約 0.4 倍に縮み、Layer 2 と同時に fine mode になること。押下から fine mode までおおむね 40〜100ms（典型 70ms 前後）で反応すること。短く押して離したときは fine mode にならないこと。離すと即座に通常の絶対位置へ戻ること。`⌃⌥⌘F` と右手スペースを両方押した場合は両方離すまで fine mode が続くこと。ポーズ・キャリブレーション・顔を隠している間は解除され、顔を戻してキーを押し続けていても勝手に位置がずれないこと。Cornix LP の BLE を切ると `⚠️ Cornix: on (not connected)` になり、警告は一度だけで、頭のカーソル制御と `⌃⌥⌘F` はそのまま動くこと。
 11. 照度センサーと dark pause: `uv run headmouse light-watch` で現在の照度（例: `103 lux`）が表示されることを確認する。`config.json` の `ambient_light` を `min_lux: 1000` / `resume_lux: 1200` / `poll_ms: 500` に一時変更して `Reload config`（または再起動）し、メニューが `Light: 103 lux (too dark)` と `Paused: too dark (103 lux)` になってカーソルが動かなくなること、fine mode とマグネット吸着が解除されることを確認する。`min_lux` / `resume_lux` を現在値より下に戻して `Reload config` すると自動で再開し、再開時にカーソルがジャンプしないこと、顔を隠しているあいだは照度が回復しても動かず、顔を戻すと通常どおり復帰することを確認する。手動ポーズ中は照度が変わってもポーズのままで、解除時に暗ければ `Paused: too dark …` になること、dark pause 中に `⌃⌥⌘H` を押すと手動ポーズに切り替わることも確認する。`uv run headmouse --no-ambient-light` で起動すると `Light: off` で照度に関係なく動くこと、`uv run headmouse trigger status` に `Light:` と `dark pause:` が出ることも確認する。確認後は `ambient_light` を既定（30 / 45 / 2000）に戻す。
 
 気に入った値が見つかったら、設定ファイルに書くか、起動コマンドにオプションとして付けてください。
@@ -643,9 +650,9 @@ uv run ruff check .
 | `src/headmouse/runner.py` | カメラから制御までの 30 fps ループ |
 | `src/headmouse/cursor.py` | Quartz のカーソル操作と、テスト・`--dry-run` 用の仮想カーソル |
 | `src/headmouse/magnet.py` | 近くの押せる要素へのマグネット吸着（Accessibility のヒットテスト、`strength` による部分スナップ） |
-| `src/headmouse/cornix.py` | Cornix LP の Vial Raw HID スイッチマトリクス監視（`hidapi`、バックグラウンドポーリング、再接続） |
+| `src/headmouse/cornix.py` | Cornix LP の Vial Raw HID スイッチマトリクス監視（`hidapi`、バックグラウンドポーリング、再接続、Vial ロック検出とアンロック待ち） |
 | `src/headmouse/ambient_light.py` | 照度センサー（IORegistry の `AppleSPUVD6286` / `CurrentLux`）の読み取り、バックグラウンドポーリング、利用不可時のフォールバック |
 | `src/headmouse/ipc.py` | `headmouse trigger` 用のローカル Unix ドメインソケット制御 |
-| `src/headmouse/app.py`, `hotkey.py`, `announcer.py` | メニューバー、設定可能なグローバルホットキー、音声案内 |
+| `src/headmouse/app.py`, `hotkey.py`, `announcer.py` | メニューバー、Cornix ロック解除のフローティングパネル、設定可能なグローバルホットキー、音声案内 |
 
 テストは、既知の yaw / pitch の列を合成して流し、保存済み・未保存の起動、リセンター、5 点キャリブレーションからカーソル位置、ポーズ、再開、顔なし、終了までの動作を確認しています。

@@ -8,12 +8,14 @@ from headmouse.config import Config
 from headmouse.controller import State
 from headmouse.permissions import PermissionSnapshot, privacy_settings_url
 from headmouse.ui_model import (
+    SIDEBAR_CATEGORIES,
     TONE_ACTIVE,
     TONE_ERROR,
     TONE_MUTED,
     TONE_NORMAL,
     TONE_WARNING,
     build_window_snapshot,
+    filter_sidebar_categories,
     header_info,
     menu_bar_symbol,
     permission_rows,
@@ -37,6 +39,7 @@ class StubController:
         self.input_guard_status = "Guard: on (2s)"
         self.magnet_enabled = True
         self.fine_active = False
+        self.fine_requested = False
         self.config = Config()
         for key, value in overrides.items():
             setattr(self, key, value)
@@ -362,8 +365,13 @@ def test_window_snapshot_contains_actions_hotkeys_and_permissions():
     assert "2 秒" in snap.guard_caption
     assert snap.simple_hotkey == "⌃⌥⌘C"
     assert snap.recenter_hotkey == "⌃⌥⌘R"
+    assert snap.fine_mode_on is False
+    assert snap.fine_hotkey == "⌃⌥⌘F"
     assert snap.can_control is True
     assert snap.permissions[0].value == "許可済み"
+    assert snap.rows[0].description == "頭の向きと画面位置の対応づけ"
+    fine_on = StubController(fine_requested=True)
+    assert build_window_snapshot(fine_on).fine_mode_on is True
 
     slow = StubController(
         config=replace(
@@ -395,3 +403,38 @@ def test_menu_bar_symbol_mapping():
     assert menu_bar_symbol("running", fatal=True) == "exclamationmark.triangle"
     assert menu_bar_symbol("running", notice=True) == "exclamationmark.triangle"
     assert menu_bar_symbol("stopped") == "exclamationmark.triangle"
+
+
+def test_sidebar_categories_and_filter():
+    keys = [category.key for category in SIDEBAR_CATEGORIES]
+    assert keys == ["general", "controls", "calibration", "permissions", "about"]
+    assert [category.title for category in SIDEBAR_CATEGORIES] == [
+        "一般",
+        "操作",
+        "キャリブレーション",
+        "権限",
+        "このアプリについて",
+    ]
+    for category in SIDEBAR_CATEGORIES:
+        assert category.symbol
+        assert category.keywords
+    assert filter_sidebar_categories("") == tuple(keys)
+    assert filter_sidebar_categories("   ") == tuple(keys)
+    assert filter_sidebar_categories("マグネット") == ("controls",)
+    assert filter_sidebar_categories("権限") == ("permissions",)
+    assert filter_sidebar_categories("camera") == ("general", "permissions")
+    assert filter_sidebar_categories("アクセシビリティ") == ("permissions",)
+    assert filter_sidebar_categories("バージョン") == ("about",)
+    assert filter_sidebar_categories("リセンター") == ("calibration",)
+    assert filter_sidebar_categories("入力") == ("controls", "permissions")
+    assert filter_sidebar_categories("存在しない語") == ()
+    # Case-insensitive and partial matches.
+    assert filter_sidebar_categories("GITHUB") == ("about",)
+    assert filter_sidebar_categories("キャリブ") == ("calibration",)
+
+
+def test_status_rows_have_descriptions():
+    rows = {row.key: row for row in status_rows(StubController())}
+    assert rows["light"].description == "暗いときに自動で一時停止"
+    assert rows["magnet"].description == "近くの押せる要素に吸着"
+    assert all(row.description for row in rows.values())

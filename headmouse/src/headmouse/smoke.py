@@ -47,6 +47,7 @@ def main() -> int:
         toggle_pause=noop,
         set_magnet=noop,
         set_guard=noop,
+        set_fine_mode=noop,
         simple_calibrate=noop,
         recenter=noop,
         full_calibrate=noop,
@@ -54,6 +55,7 @@ def main() -> int:
         open_config=noop,
         quit=noop,
         open_privacy_settings=lambda _key: True,
+        open_project=noop,
     )
     window_controller = create_main_window(actions)
     window_controller.apply(snapshot)
@@ -62,6 +64,13 @@ def main() -> int:
         raise RuntimeError("main window was not created")
     window.contentView().layoutSubtreeIfNeeded()
     window_controller._layout_scroll_content()
+    pages = ("general", "controls", "calibration", "permissions", "about")
+    for page_key in pages:
+        window_controller.select_page(page_key)
+        page_height = window_controller._pages[page_key].frame().size.height
+        if page_height <= 10.0:
+            raise RuntimeError(f"settings page {page_key} did not lay out")
+    window_controller.select_page("general")
 
     refs = app_menus.install_standard_main_menu(app, on_open_window=noop, on_quit=noop)
     if not refs or refs.get("main_menu") is None:
@@ -74,6 +83,7 @@ def main() -> int:
         f"accessibility={snapshot_permissions.accessibility} "
         f"input_monitoring={snapshot_permissions.input_monitoring} "
         f"rows={len(snapshot.rows)} "
+        f"pages={len(pages)} "
         f"window={frame.size.width:.0f}x{frame.size.height:.0f}"
     )
     return 0

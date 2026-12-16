@@ -509,6 +509,7 @@ class HeadMouseApp(rumps.App):
             toggle_pause=self._on_pause,
             set_magnet=self._set_magnet,
             set_guard=self._set_guard,
+            set_fine_mode=self._set_fine_mode,
             simple_calibrate=self._on_simple_calibrate,
             recenter=self._on_recenter,
             full_calibrate=self._on_recalibrate,
@@ -516,6 +517,7 @@ class HeadMouseApp(rumps.App):
             open_config=self._on_open_config,
             quit=self._on_quit,
             open_privacy_settings=self._open_privacy_settings,
+            open_project=self._open_project,
         )
 
     def _default_window_factory(self, actions: WindowActions) -> Any:
@@ -679,6 +681,9 @@ class HeadMouseApp(rumps.App):
     def _set_guard(self, enabled: bool) -> None:
         self._controller.request_set_input_guard(bool(enabled))
 
+    def _set_fine_mode(self, enabled: bool) -> None:
+        self._controller.request_set_fine_mode(bool(enabled))
+
     def _on_simple_calibrate(self, _item: Any = None) -> None:
         self._controller.request_simple_calibrate()
 
@@ -708,6 +713,12 @@ class HeadMouseApp(rumps.App):
 
     def _open_privacy_settings(self, key: str) -> bool:
         return permissions.open_privacy_settings(key)
+
+    def _open_project(self) -> None:
+        try:
+            subprocess.Popen(["/usr/bin/open", "https://github.com/yukurust/keybind2me"])
+        except OSError:
+            log.debug("could not open the project URL", exc_info=True)
 
     def _on_quit(self, _item: Any = None) -> None:
         self._quit()

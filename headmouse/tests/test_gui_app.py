@@ -201,6 +201,14 @@ def test_window_actions_drive_the_controller(tmp_path, make, monkeypatch):
     assert guard.settings.enabled is True
     assert ctrl.input_guard_status == "Guard: on (2s)"
 
+    # fine mode runtime toggle
+    actions.set_fine_mode(True)
+    sim.frame(Pose(0.0, 0.0))
+    assert ctrl.fine_requested is True
+    actions.set_fine_mode(False)
+    sim.frame(Pose(0.0, 0.0))
+    assert ctrl.fine_requested is False
+
     # Reload config
     reloaded = replace(Config(), gain_x=1.25)
     app._reload_config = lambda: (reloaded, True)
@@ -226,6 +234,8 @@ def test_window_actions_drive_the_controller(tmp_path, make, monkeypatch):
     )
     actions.open_config()
     assert spawned == [["open", "-t", str(tmp_path / "config.json")]]
+    actions.open_project()
+    assert spawned[-1] == ["/usr/bin/open", "https://github.com/yukurust/keybind2me"]
 
     # Opening System Settings panes delegates to the permissions helper.
     opened = []

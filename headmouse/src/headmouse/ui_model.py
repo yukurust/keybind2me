@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .controller import Controller, State
 from .permissions import PermissionSnapshot, privacy_settings_url
@@ -51,6 +51,142 @@ class StatusRow:
     value: str
     symbol: str
     tone: str
+    description: str = ""
+
+
+STATUS_DESCRIPTIONS: dict[str, str] = {
+    "calibration": "頭の向きと画面位置の対応づけ",
+    "light": "暗いときに自動で一時停止",
+    "cornix": "右手スペースの fine mode 連携",
+    "fine": "押している間だけゆっくり動かす",
+    "guard": "他の入力で一時停止",
+    "magnet": "近くの押せる要素に吸着",
+    "camera": "カメラと顔の検出状態",
+}
+
+
+@dataclass(frozen=True)
+class SidebarCategory:
+    """One selectable row in the settings-style sidebar."""
+
+    key: str
+    title: str
+    symbol: str
+    keywords: tuple[str, ...]
+
+
+SIDEBAR_CATEGORIES: tuple[SidebarCategory, ...] = (
+    SidebarCategory(
+        "general",
+        "一般",
+        "gearshape",
+        (
+            "設定",
+            "状態",
+            "一時停止",
+            "再開",
+            "pause",
+            "resume",
+            "reload",
+            "config",
+            "設定ファイル",
+            "終了",
+            "quit",
+            "calibration",
+            "light",
+            "cornix",
+            "fine",
+            "guard",
+            "magnet",
+            "camera",
+            "face",
+            "headmouse",
+        ),
+    ),
+    SidebarCategory(
+        "controls",
+        "操作",
+        "cursorarrow.rays",
+        (
+            "入力",
+            "操作",
+            "マグネット",
+            "吸着",
+            "magnet",
+            "入力ガード",
+            "guard",
+            "fine",
+            "微調整",
+            "fine mode",
+            "ポインタ",
+        ),
+    ),
+    SidebarCategory(
+        "calibration",
+        "キャリブレーション",
+        "scope",
+        (
+            "キャリブレーション",
+            "calibration",
+            "リセンター",
+            "recenter",
+            "simple",
+            "full",
+            "5点",
+            "5 点",
+            "中央",
+            "測定",
+        ),
+    ),
+    SidebarCategory(
+        "permissions",
+        "権限",
+        "lock.shield",
+        (
+            "権限",
+            "許可",
+            "カメラ",
+            "camera",
+            "アクセシビリティ",
+            "accessibility",
+            "入力監視",
+            "input monitoring",
+            "プライバシー",
+            "システム設定",
+        ),
+    ),
+    SidebarCategory(
+        "about",
+        "このアプリについて",
+        "info.circle",
+        (
+            "このアプリについて",
+            "about",
+            "バージョン",
+            "version",
+            "ライセンス",
+            "license",
+            "モデル",
+            "model",
+            "github",
+            "著作権",
+            "headmouse",
+        ),
+    ),
+)
+
+
+def filter_sidebar_categories(query: str) -> tuple[str, ...]:
+    """Return sidebar category keys matching *query* (empty query returns all)."""
+    needle = query.strip().casefold()
+    if not needle:
+        return tuple(category.key for category in SIDEBAR_CATEGORIES)
+    matches: list[str] = []
+    for category in SIDEBAR_CATEGORIES:
+        haystacks = (category.title, category.symbol, *category.keywords)
+        if any(needle in text.casefold() for text in haystacks):
+            matches.append(category.key)
+    return tuple(matches)
 
 
 @dataclass(frozen=True)
@@ -74,6 +210,8 @@ class WindowSnapshot:
     magnet_caption: str
     guard_enabled: bool
     guard_caption: str
+    fine_mode_on: bool
+    fine_hotkey: str
     simple_hotkey: str
     recenter_hotkey: str
     can_control: bool
@@ -86,6 +224,7 @@ class WindowActions:
     toggle_pause: Callable[[], None]
     set_magnet: Callable[[bool], None]
     set_guard: Callable[[bool], None]
+    set_fine_mode: Callable[[bool], None]
     simple_calibrate: Callable[[], None]
     recenter: Callable[[], None]
     full_calibrate: Callable[[], None]
@@ -93,6 +232,7 @@ class WindowActions:
     open_config: Callable[[], None]
     quit: Callable[[], None]
     open_privacy_settings: Callable[[str], bool]
+    open_project: Callable[[], None]
 
 
 # Matches the existing English status labels the controller exposes.
@@ -440,7 +580,7 @@ def status_rows(
     fatal: str | None = None,
     notice: str | None = None,
 ) -> tuple[StatusRow, ...]:
-    return (
+    rows = (
         _calibration_row(controller),
         _light_row(controller),
         _cornix_row(controller),
@@ -448,6 +588,9 @@ def status_rows(
         _guard_row(controller),
         _magnet_row(controller),
         _camera_face_row(controller, fatal, notice),
+    )
+    return tuple(
+        replace(row, description=STATUS_DESCRIPTIONS.get(row.key, "")) for row in rows
     )
 
 
@@ -543,6 +686,8 @@ def build_window_snapshot(
         magnet_caption=magnet_caption,
         guard_enabled=bool(ctx.input_guard.enabled),
         guard_caption=guard_caption,
+        fine_mode_on=bool(getattr(controller, "fine_requested", False)),
+        fine_hotkey=ctx.hotkeys.fine_mode,
         simple_hotkey=ctx.hotkeys.simple_calibrate,
         recenter_hotkey=ctx.hotkeys.recenter,
         can_control=not fatal,

@@ -66,3 +66,22 @@ func waitUntil(
     }
     return condition()
 }
+
+/// Deterministic Cornix BLE keyboard report counter for AppModel tests.
+@MainActor
+final class MockCornixKeyboardReportCounter: CornixKeyboardReportCounting {
+    var sampleValue: CornixReportCounterSample?
+    private(set) var invalidateCount = 0
+
+    init(sample: CornixReportCounterSample? = nil) {
+        self.sampleValue = sample
+    }
+
+    func sample() -> CornixReportCounterSample? {
+        sampleValue
+    }
+
+    func invalidate() {
+        invalidateCount += 1
+    }
+}

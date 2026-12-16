@@ -36,7 +36,7 @@ public struct PermissionGuideView: View {
             Text("現在の状態: \(statusText)")
                 .font(.callout.weight(.medium))
                 .foregroundStyle(.secondary)
-            Text("HID 診断: \(model.hidMonitorStatusText)")
+            Text("HID 診断: \(model.hidMonitorStatusText)\n\(model.rawHIDStatusText)\n\(model.cornixReportDiagnosticsText)\n\(model.keyboardSourceStatusText)\n\(model.lastKeyboardInputDiagnosticsText)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)

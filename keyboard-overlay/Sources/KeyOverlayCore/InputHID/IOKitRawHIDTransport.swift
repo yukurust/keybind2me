@@ -49,7 +49,9 @@ public final class IOKitRawHIDTransport: RawHIDTransporting {
             self.manager = nil
             isMonitoring = false
             let detail = KeyboardMonitorDiagnostics.describe(result)
-            onStatusChange?("Raw HID を開けませんでした (\(detail))。Karabiner/WebHID 使用中または BLE の 0xFF60 非対応の場合は F13〜F19 / 手動レイヤーを使用してください")
+            let holders = CornixHIDAccessDiagnostics.seizedRawHIDClientDescriptions()
+            let holderText = holders.isEmpty ? "" : " / 排他クライアント: \(holders.joined(separator: ", "))"
+            onStatusChange?("Raw HID を開けませんでした (\(detail)\(holderText))。Headmouse 等が Raw HID を排他使用中の場合は、Cornix BLE キーボードのレポート数から入力元を自動判定します。")
             return
         }
         isMonitoring = true

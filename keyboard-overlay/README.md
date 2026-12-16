@@ -9,6 +9,7 @@ macOS 26（Tahoe）以降向けの、メニューバー常駐型キーボード�
 - 初期位置はメインディスプレイの画面下部中央。通常はクリックスルーで、メニューから「表示位置を調整」を ON にした間だけドラッグ移動できます。ロックを戻した時点で座標を `UserDefaults` に保存します。
 - 同梱プリセットは **MacBook 内蔵 Magic Keyboard（JIS・全81キー）** と **Cornix LP（左右分割・42キー）** の2種類です。HID デバイスの VendorID / ProductID / Product 名から自動判定して切り替え、メニューから手動固定もできます。
 - Cornix LP は Vial の `.vil` JSON 読み込みと、専用 Raw HID（Usage Page `0xFF60` / Usage `0x61`）による実機キーマップ取得・マトリクスポーリングに対応します。標準キーボード監視用 `IOHIDManager`（Usage Page `0x01` / Usage `0x06`）とは完全に別インスタンスです。
+- Karabiner-Elements が物理キーボードを排他使用し、さらに Headmouse が Cornix の Raw HID を排他使用している環境でも、Cornix LP の BLE キーボードが BTLEServer に渡した入力レポート数（IORegistry の集計カウンタ）から入力元を判定し、Cornix LP / Magic Keyboard を自動で切り替えます。キーの内容は読み取りません。
 - `~/.config/karabiner/karabiner.json` を読み取り専用で監視し、選択中プロファイルの `simple_modifications` / デバイス別設定 / `complex_modifications` / `set_variable` と `variable_if` / `variable_unless` を反映します。
 
 ## 必要環境
@@ -85,7 +86,7 @@ KEYOVERLAY_PREVIEW=cornix swift run KeyOverlay
 2. 案内ウィンドウの「許可をリクエスト」を押す、または「システム設定を開く」を押して **システム設定 > プライバシーとセキュリティ > 入力監視** を開きます。
 3. 一覧で **KeyOverlay** を ON にします（表示されない場合は「+」で `/Applications/KeyOverlay.app` などを追加）。
 4. KeyOverlay を一度終了して再起動します。メニューにも「入力監視をリクエスト」「システム設定を開く（入力監視）」「権限の案内を表示…」があります。
-5. 許可後に反応しない場合は、メニューまたは権限案内の「入力監視を再開始」を押します。メニューの `HID:` 行と権限案内の `HID 診断:` 行に、`IOHIDManagerOpen` の結果（例: `0xE00002C5`）、監視/排他デバイス数、値・キーコールバック数が表示されます。
+5. 許可後に反応しない場合は、メニューまたは権限案内の「入力監視を再開始」を押します。メニューの `HID:` 行と権限案内の `HID 診断:` 行に、`IOHIDManagerOpen` の結果（例: `0xE00002C5`）、監視/排他デバイス数、値/キーコールバック数、Raw HID の排他クライアント（例: `pid 15763, Headmouse`）、Cornix BLE レポート数、入力元判定、最終入力（メモリ内のみ）が表示されます。
 
 補足:
 
@@ -140,7 +141,8 @@ keyboard-overlay/
 │       │   ├── KeyboardHIDMonitor.swift # 標準キーボード用 IOHIDManager（0x01/0x06）、排他デバイス除外・個別デバイス監視・診断
 │       │   ├── RawHIDTransport.swift    # Raw HID トランスポート抽象 + MockRawHIDTransport
 │       │   ├── IOKitRawHIDTransport.swift # 専用 IOHIDManager（0xFF60/0x61）、明示的クローズ
-│       │   └── VialRawHIDService.swift  # Vial キーマップ取得・表示中のみのマトリクスポーリング
+│       │   ├── VialRawHIDService.swift  # Vial キーマップ取得・表示中のみのマトリクスポーリング
+│       │   └── CornixKeyboardReportCounter.swift # Cornix BLE キーボードの集計レポート数読取・Raw HID 排他クライアント診断
 │       ├── Resolvers/                   # 変換・パーサー・状態解決
 │       │   ├── JISKeyTable.swift        # macOS JIS ラベル表（通常/Shift）、HID Usage ↔ Karabiner key_code、F13-F19 表
 │       │   ├── QMKKeycode.swift         # QMK/Vial キーコード解釈、MO/LT/MT/ラッパー、JIS ラベル化
@@ -148,6 +150,7 @@ keyboard-overlay/
 │       │   ├── VialKeymapParser.swift   # .vil JSON パーサー、VialKeymap モデル
 │       │   ├── VialLayerResolver.swift  # KC_TRNS フォールバック、MO/LT からのアクティブレイヤー解決
 │       │   ├── CornixLayerState.swift   # Raw HID / F13-F19 / 手動レイヤーモードの統合状態
+│       │   ├── CornixKeyboardSourceClassifier.swift # 仮想キーボード背後の入力元を Cornix BLE レポート差分で判定
 │       │   ├── DeviceLayoutMatcher.swift # VendorID/ProductID/Product 名からレイアウト判定
 │       │   ├── KarabinerModels.swift    # Karabiner 設定モデル、条件、アクション、バッジ判定
 │       │   ├── KarabinerParser.swift    # karabiner.json 読み取り専用パーサー
@@ -178,6 +181,7 @@ keyboard-overlay/
     ├── FadePositionTests.swift          # フェード、位置保存・復元・リセット・クランプ
     ├── RawHIDServiceTests.swift         # キーマップ取得、表示中のみのポーリング、OFF 時即時クローズ
     ├── KeyboardMonitorDiagnosticsTests.swift # IOReturn 説明、診断サマリー、モック監視
+    ├── CornixSourceClassifierTests.swift # BLE レポート差分による入力元判定、再接続、カウンタ欠落
     ├── AppModelTests.swift              # HID コールバックから AppModel 全体の統合動作
     └── TestSupport.swift
 ```
@@ -232,12 +236,13 @@ keyboard-overlay/
 
 ### Cornix LP（Vial + Karabiner）
 
-1. Raw HID 接続中: 専用 `IOHIDManager`（`0xFF60/0x61`）から 8x7 スイッチマトリクスを取得。押下中は `KC_TRNS` を下位レイヤーへフォールバックしつつ、MO / LT のホールドからアクティブレイヤーを求める。
-2. 押下位置の QMK/Vial キーコードを JIS ラベル相当の Karabiner key_code に解決。
-3. Karabiner（対象デバイスのルールとアクティブな `variable_if` レイヤー）を適用。
-4. 最終 JIS ラベルを描画。
+1. **入力元の判定**: Karabiner の仮想キーボードは物理キーボードの素性を失うため、Cornix LP の BLE キーボード `IOHIDUserDevice` が BTLEServer から受け取った HID 入力レポートの集計数（`IOHIDResourceDeviceUserClient` の `IOHIDUserDeviceDebugState.HandleReportCount`）を、Karabiner 仮想キーボードのイベント時に読み取ります。カウンタが増えていれば Cornix LP、増えていなければ Magic Keyboard と判定します。このカウンタは Karabiner の排他使用中・Headmouse の Raw HID 排他使用中でも更新されるため、両アプリと同時起動できます。Raw HID が開ける場合は、マトリクスで裏付け・レイヤー解決も行います。
+2. Raw HID 接続中: 専用 `IOHIDManager`（`0xFF60/0x61`）から 8x7 スイッチマトリクスを取得。押下中は `KC_TRNS` を下位レイヤーへフォールバックしつつ、MO / LT のホールドからアクティブレイヤーを求める。
+3. 押下位置の QMK/Vial キーコードを JIS ラベル相当の Karabiner key_code に解決。
+4. Karabiner（対象デバイスのルールとアクティブな `variable_if` レイヤー）を適用。
+5. 最終 JIS ラベルを描画。
 
-Raw HID が使えない場合（監視 OFF、未接続、BLE で `0xFF60` を開けない等）は、標準 HID の出力から押下キーを逆引きし、F13〜F19 のフォールバックまたは手動レイヤーで表示します。
+Raw HID が使えない場合（Headmouse が排他使用中、監視 OFF、BLE で `0xFF60` を開けない等）は、Cornix BLE レポート数の差分で入力元を判定し、標準 HID の出力から押下キーを逆引きして表示します（内蔵プリセットの Vial レイヤー。必要に応じてメニューから `.vil` を読み込み）。Raw HID が使えない場合のキーマップ取得はできませんが、F13〜F19 フォールバックまたは手動レイヤーも併用できます。
 
 ### 長押しレイヤー表示
 
@@ -248,6 +253,7 @@ Raw HID が使えない場合（監視 OFF、未接続、BLE で `0xFF60` を開
 ## Cornix LP の運用と `vial.rocks` 競合回避
 
 - キーマップは同梱プリセット、`.vil` ファイル読み込み、Raw HID 接続時の実機取得の順で利用できます。実機から取得したキーマップはそのセッションの表示に反映されます。`.vil` は読み取り専用で、保存するのはパスのみです。
+- **Headmouse との共存**: Headmouse は hidapi の既定動作で Raw HID（`0xFF60/0x61`）を `kIOHIDOptionsTypeSeizeDevice` で排他使用します。KeyOverlay は Raw HID を開けなくても、Cornix BLE キーボードの集計レポート数から入力元を判定して表示・自動切替できます。Raw HID の排他クライアントは `Raw HID を開けませんでした ... / 排他クライアント: pid ..., Headmouse` とメニューに表示されます。
 - **標準 HID 監視と Raw HID 監視は別々の `IOHIDManager` インスタンス**です。メニューの「Cornix HID 監視」または `⌃⌥⌘H` で Raw HID 側だけを手動 ON/OFF できます。
 - **`vial.rocks`（WebHID）を使う前**に Cornix HID 監視を OFF にしてください。OFF にすると即座に Raw HID 側の `IOHIDManager` / `IOHIDDevice` をクローズして OS ハンドルを解放し、手動レイヤーモードへ移行するため、WebHID と競合しません。`vial.rocks` を閉じたあとに ON に戻すと Raw HID 監視を再開します。
 - ポーリングは**オーバーレイ表示中（打鍵中）のみ**行い、フェードアウトが完了して非表示になると停止します（BLE のバッテリー消費を抑制）。ただし接続直後の Vial キーマップ取得は表示状態に関係なく一度だけ行います。
@@ -274,7 +280,7 @@ Raw HID が使えない場合（監視 OFF、未接続、BLE で `0xFF60` を開
 ## プライバシー
 
 - 打鍵履歴・入力文字列・キーログをディスクに保存しません。押下状態はメモリ内の一時的な集合と表示状態のみです。
-- 診断表示・診断 CLI（`KeyOverlayHIDDiagnose`）も、デバイス数・コールバック数・`IOReturn` などの集計値だけを扱い、押したキーの usage や文字は出力しません。
+- 診断 CLI（`KeyOverlayHIDDiagnose`）はデバイス数・コールバック数・`IOReturn`・集計レポート数だけを扱い、押したキーの usage や文字は出力しません。アプリのメニュー/権限案内の「最終入力」は直前の 1 キーのみをメモリ内に表示し、ディスクには保存しません。
 - Karabiner 設定と `.vil` ファイルは読み取り専用で参照します。Karabiner 設定の書き換えや Vial 実機への書き込みは行いません。
 - ネットワーク通信・テレメトリはありません。
 
@@ -286,7 +292,8 @@ Karabiner-Elements が起動していると、内蔵 Magic Keyboard や Cornix L
 
 - 旧実装はこの戻り値で `IOHIDManager` を即座に閉じて監視を諦めていたため、入力監視が許可済みでもイベントが 1 件も届きませんでした。
 - 現実装は `kIOReturnExclusiveAccess` を致命扱いせず、**アクセス可能なデバイス（Karabiner の仮想キーボード等）を個別に `IOHIDDeviceOpen` して `IOHIDDeviceRegisterInputValueCallback` で監視**し、排他デバイスは診断に記録してスキップします。
-- Karabiner の仮想キーボードは元の物理キーボード（Magic / Cornix LP）を識別できないため、`DeviceLayoutMatcher` は仮想キーボードをどちらのレイアウトとも判定しません。自動判定では、Overlay 表示中（打鍵中）に Cornix の Raw HID マトリクスを確認し、**押下位置が検出できたときだけ Cornix LP へ切り替え**ます。Cornix の Raw HID が利用できない場合はメニューから「Cornix LP (42)」を手動固定してください。
+- Karabiner の仮想キーボードは元の物理キーボード（Magic / Cornix LP）を識別できないため、`DeviceLayoutMatcher` は仮想キーボードをどちらのレイアウトとも判定しません。自動判定では仮想キーボードの各イベント時に Cornix BLE キーボードの `HandleReportCount` を読み、増加していれば Cornix LP、変化がなければ Magic Keyboard として切り替えます。Cornix BLE のカウンタが読めない環境では、従来どおり Raw HID マトリクスでの検出を試み、それも不可ならメニューで「Cornix LP (42)」を手動固定してください。
+- メニューの診断行: `Raw HID ...`（IOReturn と排他クライアント名）、`Cornix BLE レポート: 475 件（service ..., 差分 +2）`、`入力元判定: Cornix LP（BLE レポート数差分）/ Magic Keyboard（Cornix レポート差分なし）/ 未判定`、`最終入力: ... / 押下 / Q (usage 0x14)` を表示します。打鍵しても何も出ない場合は、これらと `HID:` 行の `open 0x...`・デバイス数・値/キー件数を確認してください。
 - メニューの `HID:` 行が次のようになっていれば正常です。
   `入力監視中 / デバイス 1/3 台 / 排他 2 台 / open 0xE00002C5（他プロセスが排他使用中） / 経路 個別デバイス / 値 36 / キー 20 ... / 監視: Karabiner DriverKit VirtualHIDKeyboard 1.8.0`
 - 値/キーの件数が押下に連動して増えない場合は、`入力監視を再開始` を押すか、アプリを再起動してください。入力監視が未許可の場合はシステム設定で許可後に再起動します。
@@ -300,7 +307,7 @@ cd keyboard-overlay
 swift run KeyOverlayHIDDiagnose 30
 ```
 
-実行中にキーボードを数回押すと、`経路 個別デバイス` / `経路 マネージャ`、`値`/`キー` の増加、監視対象デバイス名と排他デバイス名を確認できます。`EVENTS_RECEIVED:` が増えれば OS からアプリまで HID イベントが届いています。
+実行中にキーボードを数回押すと、`経路 個別デバイス` / `経路 マネージャ`、`値`/`キー` の増加、監視対象デバイス名と排他デバイス名を確認できます。`EVENTS_RECEIVED:` が増えれば OS からアプリまで HID イベントが届いています。`SOURCE:` は各イベントを Cornix LP / Magic Keyboard のどちらと判定したか、`CORNIX_REPORT_COUNT:` は Cornix BLE キーボードの集計レポート数が増えたタイミング（Magic 打鍵では増えません）を示します。
 
 ### 署名変更後の許可
 
@@ -311,7 +318,8 @@ ad-hoc 署名はビルドごとに CDHash が変わるため、`.app` を差し�
 - **署名**: ad-hoc 署名のみで、Developer ID 署名・公証（notarization）は行っていません。別マシンへ配布すると Gatekeeper の警告が出ます。再ビルドのたびに署名が変わるため、入力監視の許可を付け直す必要がある場合があります。
 - **非 App Sandbox 前提**: `karabiner.json` 監視・グローバル HID 監視・Raw HID のためサンドボックス化していません。
 - **Raw HID が開けない環境**: macOS の BLE 接続制約やファームウェアの違いで Usage Page `0xFF60` / Usage `0x61` が開けないことがあります。その場合は F13〜F19 フォールバック（監視 ON かつ Raw HID 未接続時）または手動レイヤー切替（監視 OFF 時も有効）を使ってください。Cornix LP のマトリクスは 8x7 固定、Vial プロトコルは 32 バイトレポート前提です。
-- **Karabiner が物理デバイスを排他使用中のデバイス判定**: 内蔵 Magic Keyboard / Cornix LP の物理イベントは Karabiner の仮想キーボード経由になるため、HID デバイス名からは元の物理キーボードを区別できません。自動判定では Overlay 表示中のみ Cornix の Raw HID マトリクスを確認し、Cornix の押下が検出できれば Cornix LP、検出できなければ Magic Keyboard として表示します（Cornix の Raw HID が BLE/Karabiner 環境で開けない場合は自動判定できません）。この場合や `vial.rocks` 使用中は、メニューのレイアウトを「Cornix LP (42)」に手動固定してください。
+- **Karabiner が物理デバイスを排他使用中のデバイス判定**: 内蔵 Magic Keyboard / Cornix LP の物理イベントは Karabiner の仮想キーボード経由になるため、HID デバイス名からは元の物理キーボードを区別できません。自動判定は Cornix BLE キーボードの `HandleReportCount` 差分で行います（BLE 接続された Cornix LP が必要）。カウンタが読めない場合は Raw HID マトリクス検出にフォールバックし、それも不可ならメニューで「Cornix LP (42)」を手動固定してください。`vial.rocks` 使用中は Cornix HID 監視を OFF にする運用のため、自動判定は BLE レポートカウンタで継続し、Raw HID レイヤー連動は手動レイヤーに切り替わります。
+- **Headmouse が Raw HID を排他使用中**: Headmouse は Raw HID を seize して開くため、KeyOverlay の Raw HID オープンは `0xE00002C5` になり、実機からのキーマップ取得・Raw マトリクスレイヤー解決はできません。入力元判定は BLE キーボードレポート数で継続し、レイヤーは同梱 Vial 定義 / 読み込んだ `.vil` / F13〜F19 / 手動選択を使用します。
 - **Karabiner による排他デバイス**: 物理キーボードは `0xE00002C5` で開けないためスキップされます。これは異常ではなく Karabiner 運用時の想定動作です。仮想キーボードが存在しない環境で排他デバイスしかない場合は、メニューの `HID:` 診断に「排他 N 台」と表示されます。
 - **`vial.rocks` 併用時**: Raw HID ハンドルを開いたままだと WebHID と競合します。`vial.rocks` 使用中は必ず「Cornix HID 監視」を OFF にし、終了後に ON へ戻してください。OFF 中は実機のレイヤー連動は行われず、手動レイヤー表示になります。
 - **Karabiner の未対応範囲**: `from.simultaneous`、`frontmost_application_if` / `frontmost_application_unless` などの未対応条件を含むマニピュレータは誤適用を避けるため一致しません。`type` が `basic` 以外のもの、`to_delayed_action`、`to_if_alone` / `to_if_held_down` の遅延タイミング評価、`fn_function_keys` のラベル反映は未対応です（`fn_function_keys` はパース・保持のみ）。`devices` の全デバイス向け（identifiers 空）エントリは無視されます。
@@ -328,4 +336,4 @@ cd keyboard-overlay
 swift test
 ```
 
-`Tests/KeyOverlayTests/` の 9 テストクラス・79 テスト（`TestSupport.swift` を含む 10 ファイル）で、JIS 変換表、両プリセットの全キー網羅と物理座標、`.vil` パーサー、Vial の TRNS フォールバック / MO / LT、Raw HID プロトコル、Karabiner パーサーと変数状態機械、デバイス判定とレイヤーモード、フェードと位置永続化、Raw HID サービスの表示中のみポーリング / OFF 時即時クローズ / 起動失敗保持、HID 診断サマリー、仮想キーボード背後の Cornix 自動判定、AppModel 全体の統合動作を検証します。
+`Tests/KeyOverlayTests/` の 10 テストクラス・84 テスト（`TestSupport.swift` を含む 11 ファイル）で、JIS 変換表、両プリセットの全キー網羅と物理座標、`.vil` パーサー、Vial の TRNS フォールバック / MO / LT、Raw HID プロトコル、Karabiner パーサーと変数状態機械、デバイス判定とレイヤーモード、フェードと位置永続化、Raw HID サービスの表示中のみポーリング / OFF 時即時クローズ / 起動失敗保持、HID 診断サマリー、BLE レポート差分による仮想キーボード背後の入力元判定（Headmouse 排他時を含む）、AppModel 全体の統合動作を検証します。

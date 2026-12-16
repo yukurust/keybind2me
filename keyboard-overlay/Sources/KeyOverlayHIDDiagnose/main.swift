@@ -19,9 +19,32 @@ struct KeyOverlayHIDDiagnose {
         fflush(stdout)
 
         let monitor = IOKitKeyboardMonitor()
+        let cornixCounter = IORegistryCornixKeyboardReportCounter()
+        let initialCornixSample = cornixCounter.sample()
+        var sourceClassifier = CornixKeyboardSourceClassifier()
+        sourceClassifier.resetBaseline(sample: initialCornixSample)
+        if let initialCornixSample {
+            print("CORNIX_COUNTER_START: count=\(initialCornixSample.reportCount) service=\(String(initialCornixSample.serviceID, radix: 16))")
+        } else {
+            print("CORNIX_COUNTER_START: unavailable")
+        }
+        let seizedRawClients = CornixHIDAccessDiagnostics.seizedRawHIDClientDescriptions()
+        print("RAW_HID_SEIZED_CLIENTS: \(seizedRawClients.isEmpty ? "none" : seizedRawClients.joined(separator: " / "))")
+        fflush(stdout)
         var events = 0
-        monitor.onEvent = { _ in
+        monitor.onEvent = { event in
             events += 1
+            if event.device.isKarabinerVirtualKeyboard {
+                let sample = cornixCounter.sample()
+                let source = sourceClassifier.classify(
+                    sample: sample,
+                    now: ProcessInfo.processInfo.systemUptime
+                )
+                let deltaText = sourceClassifier.lastDelta.map(String.init) ?? "nil"
+                print("SOURCE: \(source.displayName) (cornixReportCount=\(sample?.reportCount.description ?? "nil"), delta=\(deltaText))")
+            } else {
+                print("SOURCE: direct \(event.device.displayName)")
+            }
             if events == 1 || events % 20 == 0 {
                 print("EVENT count=\(events) (key content not logged)")
                 fflush(stdout)
@@ -35,11 +58,34 @@ struct KeyOverlayHIDDiagnose {
         print("STARTED: \(monitor.diagnosticsText)")
         fflush(stdout)
 
-        // Pump the main run loop so IOHIDManager/IOHIDDevice callbacks run.
-        CFRunLoopRunInMode(.defaultMode, max(1, seconds), false)
+        // Pump the main run loop so IOHIDManager/IOHIDDevice callbacks run, and
+        // report aggregate Cornix BLE keyboard report-count changes (no key data).
+        let deadline = Date().addingTimeInterval(max(1, seconds))
+        var lastCount = initialCornixSample?.reportCount
+        while Date() < deadline {
+            let remaining = max(0, deadline.timeIntervalSinceNow)
+            CFRunLoopRunInMode(.defaultMode, min(0.05, remaining), false)
+            if let sample = cornixCounter.sample() {
+                if lastCount != sample.reportCount {
+                    let previous = lastCount ?? 0
+                    print("CORNIX_REPORT_COUNT: \(sample.reportCount) (delta +\(sample.reportCount >= previous ? sample.reportCount - previous : 0))")
+                    fflush(stdout)
+                }
+                lastCount = sample.reportCount
+            } else if lastCount != nil {
+                print("CORNIX_COUNTER_UNAVAILABLE")
+                fflush(stdout)
+                lastCount = nil
+            }
+        }
 
         print("FINAL: \(monitor.diagnosticsText)")
         print("EVENTS_RECEIVED: \(events)")
+        if let finalSample = cornixCounter.sample() {
+            print("CORNIX_COUNTER_END: count=\(finalSample.reportCount)")
+        } else {
+            print("CORNIX_COUNTER_END: unavailable")
+        }
         monitor.stop()
         print("STOPPED: \(monitor.diagnosticsText)")
         fflush(stdout)

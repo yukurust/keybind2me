@@ -95,6 +95,9 @@ public struct MenuBarView: View {
         Text("Vial: \(model.vialSourceText)")
         Text("入力監視: \(permissionStatusText)")
         Text("HID: \(model.hidMonitorStatusText)")
+        Text(model.cornixReportDiagnosticsText)
+        Text(model.keyboardSourceStatusText)
+        Text(model.lastKeyboardInputDiagnosticsText)
         Text("ショートカット: \(model.hotKeyStatusText)")
         if let error = model.lastErrorMessage {
             Text("注意: \(error)")

@@ -10,7 +10,8 @@ final class AppModelTests: XCTestCase {
         monitor: NoopKeyboardMonitor,
         scheduler: ManualFadeScheduler,
         transport: MockRawHIDTransport = MockRawHIDTransport(),
-        sourceProbeDelay: TimeInterval = 0.01
+        sourceProbeDelay: TimeInterval = 0.01,
+        cornixCounter: MockCornixKeyboardReportCounter = MockCornixKeyboardReportCounter()
     ) -> AppModel {
         AppModel(
             defaults: defaults,
@@ -19,7 +20,8 @@ final class AppModelTests: XCTestCase {
             rawHIDTransport: transport,
             fadeScheduler: scheduler,
             karabinerFileURL: nil,
-            sourceProbeDelay: sourceProbeDelay
+            sourceProbeDelay: sourceProbeDelay,
+            cornixReportCounter: cornixCounter
         )
     }
 
@@ -349,6 +351,96 @@ final class AppModelTests: XCTestCase {
         monitor.onEvent?(keyEvent(usage: 0x04, isDown: true, device: Self.virtualKeyboard))
         try? await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: false, device: Self.virtualKeyboard))
+    }
+
+    func testHeadmouseRawHIDExclusiveUsesCornixBLEKeyboardReportCounter() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        transport.startFailureStatus =
+            "Raw HID を開けませんでした (0xE00002C5（他プロセスが排他使用中） / 排他クライアント: pid 15763, Headmouse)"
+        let counter = MockCornixKeyboardReportCounter(
+            sample: CornixReportCounterSample(serviceID: 7, reportCount: 100)
+        )
+        let model = makeModel(
+            defaults: defaults,
+            monitor: monitor,
+            scheduler: ManualFadeScheduler(),
+            transport: transport,
+            cornixCounter: counter
+        )
+        defer { model.stop() }
+        model.layoutSelection = .automatic
+        model.start()
+        // Headmouse owns Raw HID: KeyOverlay cannot open it at all.
+        XCTAssertFalse(model.rawHIDConnected)
+        XCTAssertTrue(model.rawHIDStatusText.contains("0xE00002C5"))
+        XCTAssertTrue(model.rawHIDStatusText.contains("Headmouse"))
+
+        // Magic Keyboard typing: Cornix BLE keyboard report count is unchanged.
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: true, device: Self.virtualKeyboard))
+        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+        XCTAssertEqual(model.keyPresentation(for: "a")?.isPressed, true)
+        XCTAssertTrue(model.keyboardSourceStatusText.contains("Magic Keyboard"))
+        XCTAssertTrue(model.lastKeyboardInputDiagnosticsText.contains("Magic Keyboard"))
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: false, device: Self.virtualKeyboard))
+
+        // Cornix LP typing: BTLEServer increments the Cornix keyboard report
+        // counter even though both Karabiner and Headmouse hold exclusive HID handles.
+        counter.sampleValue = CornixReportCounterSample(serviceID: 7, reportCount: 102)
+        monitor.onEvent?(keyEvent(usage: 0x14, isDown: true, device: Self.virtualKeyboard)) // Q
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "Q")
+        XCTAssertEqual(model.keyPresentation(for: "L01")?.isPressed, true)
+        XCTAssertTrue(model.keyboardSourceStatusText.contains("Cornix LP"))
+        XCTAssertTrue(model.lastKeyboardInputDiagnosticsText.contains("Cornix LP"))
+        XCTAssertTrue(model.lastKeyboardInputDiagnosticsText.contains("Q"))
+        XCTAssertTrue(model.cornixReportDiagnosticsText.contains("102"))
+
+        counter.sampleValue = CornixReportCounterSample(serviceID: 7, reportCount: 103)
+        monitor.onEvent?(keyEvent(usage: 0x14, isDown: false, device: Self.virtualKeyboard))
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+
+        // Next key from Magic: after the tiny attribution window, counter is
+        // unchanged, so the layout switches back to Magic Keyboard.
+        try? await Task.sleep(nanoseconds: 35_000_000)
+        monitor.onEvent?(keyEvent(usage: 0x16, isDown: true, device: Self.virtualKeyboard)) // S
+        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+        XCTAssertEqual(model.keyPresentation(for: "s")?.isPressed, true)
+        XCTAssertTrue(model.keyboardSourceStatusText.contains("Magic Keyboard"))
+        monitor.onEvent?(keyEvent(usage: 0x16, isDown: false, device: Self.virtualKeyboard))
+    }
+
+    func testManualLayoutSelectionIsNotChangedByBLEKeyboardReportCounter() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let counter = MockCornixKeyboardReportCounter(
+            sample: CornixReportCounterSample(serviceID: 3, reportCount: 10)
+        )
+        let model = makeModel(
+            defaults: defaults,
+            monitor: monitor,
+            scheduler: ManualFadeScheduler(),
+            cornixCounter: counter
+        )
+        defer { model.stop() }
+        model.layoutSelection = .magicKeyboardJIS
+        model.start()
+
+        counter.sampleValue = CornixReportCounterSample(serviceID: 3, reportCount: 11)
+        monitor.onEvent?(keyEvent(usage: 0x14, isDown: true, device: Self.virtualKeyboard))
+        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+        XCTAssertTrue(model.keyboardSourceStatusText.contains("Cornix LP"))
+        monitor.onEvent?(keyEvent(usage: 0x14, isDown: false, device: Self.virtualKeyboard))
+
+        model.layoutSelection = .cornixLP42
+        try? await Task.sleep(nanoseconds: 35_000_000)
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: true, device: Self.virtualKeyboard))
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        XCTAssertTrue(model.keyboardSourceStatusText.contains("Magic Keyboard"))
         monitor.onEvent?(keyEvent(usage: 0x04, isDown: false, device: Self.virtualKeyboard))
     }
 

@@ -155,6 +155,14 @@ return {
     { key = "c", mods = "SUPER", action = act.CopyTo("Clipboard") },
     { key = "v", mods = "SUPER", action = act.PasteFrom("Clipboard") },
 
+    -- Neovim へ渡す Cmd ショートカット（F18/F19 は英数/かな切替が取るのでやり直しは F20）
+    { key = "s", mods = "SUPER", action = act.SendKey({ key = "F13" }) },
+    { key = "/", mods = "SUPER", action = act.SendKey({ key = "F14" }) },
+    { key = "z", mods = "SUPER", action = act.SendKey({ key = "F15" }) },
+    { key = "f", mods = "SUPER", action = act.SendKey({ key = "F16" }) },
+    { key = "b", mods = "SUPER", action = act.SendKey({ key = "F17" }) },
+    { key = "z", mods = "SUPER|SHIFT", action = act.SendKey({ key = "F20" }) },
+
     -- Pane選択
     { key = "[", mods = "CTRL|SHIFT", action = act.PaneSelect },
 

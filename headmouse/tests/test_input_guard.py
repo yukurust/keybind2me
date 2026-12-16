@@ -12,6 +12,7 @@ from headmouse.ambient_light import LightSample
 from headmouse.config import Config, OneEuroConfig, Overrides
 from headmouse.controller import FACE_LOST_TIMEOUT, State
 from headmouse.cursor import VirtualCursor
+from headmouse.input_device import ExcludedDevice, HIDDeviceInfo
 from headmouse.input_guard import (
     CLICK,
     DRAG,
@@ -780,6 +781,7 @@ def test_runtime_guard_toggle_and_ipc(make):
     sim.frame(Pose(0.0, 0.0))
     assert ctrl.config.input_guard.enabled is True
     assert ctrl.input_guard_status == "Guard: on (2s)"
+
     guard.trigger(sim.t)
     sim.frame(Pose(0.1, 0.0))
     assert ctrl.state == State.INPUT_GUARDED
@@ -801,3 +803,254 @@ def test_runtime_guard_toggle_and_ipc(make):
     sim.frame(Pose(0.1, 0.0))
     assert ctrl.config.input_guard.enabled is True
     assert ctrl.input_guard_status == "Guard: on (2s)"
+
+
+# --- excluded devices -------------------------------------------------------
+CORNIX_DEVICE = HIDDeviceInfo(name="Cornix", vendor_id=0xE118, product_id=1)
+TRACKPAD_DEVICE = HIDDeviceInfo(
+    name="Apple Internal Keyboard / Trackpad", vendor_id=0x05AC, product_id=0x0251
+)
+
+
+class DeviceEvent(FakeEvent):
+    def __init__(self, event_type, device=None, dx=0.0, dy=0.0):
+        super().__init__(event_type, dx, dy)
+        self.device = device
+
+
+def _device_monitor(devices, *, excluded):
+    calls = []
+    resolved = []
+
+    def resolver(event):
+        resolved.append(event)
+        return getattr(event, "device", None)
+
+    monitor = InputGuardMonitor(
+        InputGuardSettings(
+            timeout_ms=500,
+            excluded_devices=tuple(excluded),
+        ),
+        on_input=lambda: calls.append("input"),
+        device_resolver=resolver,
+    )
+    return monitor, calls, resolved, devices
+
+
+def test_monitor_ignores_events_from_excluded_devices_and_counts_others():
+    monitor, calls, resolved, _ = _device_monitor(
+        None,
+        excluded=(
+            ExcludedDevice(name="Cornix", vendor_id=0xE118, product_id=1),
+        ),
+    )
+    # Click, move and scroll from Cornix are all ignored.
+    assert monitor.handle_event(DeviceEvent(1, CORNIX_DEVICE)) is False
+    assert monitor.handle_event(DeviceEvent(5, CORNIX_DEVICE, 1.5, 0.0)) is False
+    assert monitor.handle_event(DeviceEvent(22, CORNIX_DEVICE, 0.0, -3.0)) is False
+    assert monitor.handle_event(DeviceEvent(30, CORNIX_DEVICE)) is False
+    assert monitor.last_input_at is None
+    assert calls == []
+    # Only pointer events are resolved (keyboard events don't even ask the resolver).
+    assert len(resolved) == 4
+    assert monitor.handle_event(FakeEvent(10)) is False
+    assert len(resolved) == 4
+
+    # Trackpad events still trigger the guard.
+    assert monitor.handle_event(DeviceEvent(1, TRACKPAD_DEVICE)) is True
+    assert monitor.last_input_kind == CLICK
+    assert len(calls) == 1
+    assert monitor.handle_event(DeviceEvent(5, TRACKPAD_DEVICE, 1.0, 0.0)) is True
+    assert monitor.last_input_kind == MOVE
+    assert len(calls) == 2
+
+    # Unknown / unresolved devices behave as before (no exclusion).
+    assert monitor.handle_event(DeviceEvent(1, None)) is True
+    assert monitor.handle_event(FakeEvent(1)) is True
+    assert len(calls) == 4
+
+    # Zero-delta move/drag are still ignored regardless of device.
+    assert monitor.handle_event(DeviceEvent(5, TRACKPAD_DEVICE, 0.0, 0.0)) is False
+
+
+def test_monitor_exclusions_update_live_and_resolver_failure_is_safe():
+    state = {"raise": False}
+
+    def resolver(event):
+        if state["raise"]:
+            raise RuntimeError("resolver exploded")
+        return getattr(event, "device", None)
+
+    monitor = InputGuardMonitor(
+        InputGuardSettings(timeout_ms=500),
+        on_input=lambda: None,
+        device_resolver=resolver,
+    )
+    event = DeviceEvent(1, CORNIX_DEVICE)
+    assert monitor.handle_event(event) is True
+    monitor.configure(
+        InputGuardSettings(
+            timeout_ms=500,
+            excluded_devices=(ExcludedDevice(name="corn"),),
+        )
+    )
+    assert monitor.handle_event(event) is False
+    assert monitor.last_input_kind == CLICK  # unchanged from the previous counted event
+    # A resolver failure must not crash or suppress input (treated as unknown device).
+    state["raise"] = True
+    assert monitor.handle_event(event) is True
+    state["raise"] = False
+    monitor.configure(
+        InputGuardSettings(
+            timeout_ms=500,
+            excluded_devices=(ExcludedDevice(vendor_id=0xE118, product_id=1),),
+        )
+    )
+    assert monitor.handle_event(event) is False
+    # Disabled monitor returns False without resolving.
+    calls = []
+    monitor.configure(
+        InputGuardSettings(
+            enabled=False,
+            excluded_devices=(ExcludedDevice(name="Cornix"),),
+        )
+    )
+    assert monitor.handle_event(event) is False
+    assert calls == []
+
+
+def test_monitor_accepts_callable_resolver_and_default_resolver_lazily(monkeypatch):
+    seen = []
+
+    def resolver(event):
+        seen.append(event)
+        return CORNIX_DEVICE
+
+    monitor = InputGuardMonitor(
+        InputGuardSettings(excluded_devices=(ExcludedDevice(name="Cornix"),)),
+        device_resolver=resolver,
+    )
+    assert monitor.handle_event(FakeEvent(1)) is False
+    assert len(seen) == 1
+
+    # When no resolver is injected, the IOKit resolver is created lazily only when
+    # exclusions exist; an unavailable resolver simply means "not excluded".
+    class BrokenResolver:
+        def device_for_event(self, _event):
+            return None
+
+    created = []
+
+    def factory():
+        created.append(1)
+        return BrokenResolver()
+
+    monkeypatch.setattr(input_guard, "IOKitEventDeviceResolver", factory)
+    no_exclusions = InputGuardMonitor(InputGuardSettings())
+    assert no_exclusions.handle_event(FakeEvent(1)) is True
+    assert created == []
+    with_exclusions = InputGuardMonitor(
+        InputGuardSettings(excluded_devices=(ExcludedDevice(name="Cornix"),))
+    )
+    assert with_exclusions.handle_event(FakeEvent(1)) is True
+    assert len(created) == 1
+    assert with_exclusions.handle_event(FakeEvent(1)) is True
+    assert len(created) == 1
+
+
+def test_controller_guard_exclusions_update_live_and_reload(make):
+    cornix = ExcludedDevice(name="Cornix", vendor_id=0xE118, product_id=1)
+    cfg = _fast_config(
+        input_guard=InputGuardSettings(enabled=True, timeout_ms=2000)
+    )
+    guard = FakeInputGuard(cfg.input_guard)
+    ctrl, _cursor, sim = make(cfg, has_saved=True, input_guard_monitor=guard)
+    sim.frame(Pose(0.0, 0.0))
+    assert ctrl.config.input_guard.enabled is True
+    # Runtime guard toggle off should be preserved by a live exclusion update.
+    ctrl.request_set_input_guard(False)
+    sim.frame(Pose(0.0, 0.0))
+    ctrl.request_set_guard_exclusions((cornix,))
+    sim.frame(Pose(0.0, 0.0))
+    assert ctrl.config.input_guard.excluded_devices == (cornix,)
+    assert ctrl.config.input_guard.enabled is False
+    assert guard.settings.excluded_devices == (cornix,)
+    assert guard.settings.enabled is False
+    assert guard.configured[-1].excluded_devices == (cornix,)
+
+    # Reload config picks up changed exclusions from the file/config.
+    reloaded = replace(
+        ctrl.config,
+        input_guard=InputGuardSettings(
+            enabled=True,
+            timeout_ms=1200,
+            excluded_devices=(ExcludedDevice(name="Cornix"),),
+        ),
+    )
+    ctrl.request_reload(reloaded, has_saved_calibration=True)
+    sim.frame(Pose(0.0, 0.0))
+    assert guard.settings.excluded_devices == (ExcludedDevice(name="Cornix"),)
+    assert guard.settings.timeout_ms == 1200
+    assert ctrl.config.input_guard.enabled is True
+
+
+def test_app_save_guard_exclusions_persists_and_applies_live(tmp_path, make):
+    import json
+
+    from headmouse.app import HeadMouseApp
+    from headmouse.config import load_config_state
+
+    cornix = ExcludedDevice(name="Cornix", vendor_id=0xE118, product_id=1)
+    guard = FakeInputGuard()
+    ctrl, _cursor, sim = make(has_saved=True, input_guard_monitor=guard)
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps(
+            {
+                "gain_x": 1.3,
+                "note": "mine",
+                "input_guard": {
+                    "enabled": True,
+                    "timeout_ms": 1500,
+                    "keep_me": "yes",
+                },
+            }
+        )
+    )
+
+    class Loop:
+        stopped = False
+
+    app = HeadMouseApp(ctrl, Loop(), path, lambda: load_config_state(path))
+    trimmed_cornix = ExcludedDevice(
+        name="  Cornix  ", vendor_id=0xE118, product_id=1
+    )
+    assert app._save_guard_exclusions((trimmed_cornix,)) is None
+    data = json.loads(path.read_text())
+    assert data["gain_x"] == 1.3 and data["note"] == "mine"
+    assert data["input_guard"] == {
+        "enabled": True,
+        "timeout_ms": 1500,
+        "keep_me": "yes",
+        "excluded_devices": [{"name": "Cornix", "vendor_id": 57624, "product_id": 1}],
+    }
+    assert ctrl.config.input_guard.excluded_devices == (cornix,)
+    assert guard.settings.excluded_devices == (cornix,)
+    assert guard.settings.enabled is True
+    sim.frame(Pose(0.0, 0.0))
+    assert ctrl.config.input_guard.excluded_devices == (cornix,)
+
+    # Reload config reads the saved file.
+    app._on_reload(None)
+    sim.frame(Pose(0.0, 0.0))
+    assert ctrl.config.gain_x == 1.3
+    assert ctrl.config.input_guard.excluded_devices == (cornix,)
+    assert ctrl.config.input_guard.timeout_ms == 1500.0
+
+    # Broken config is reported without being overwritten or changing live state.
+    path.write_text("{ not json")
+    error = app._save_guard_exclusions((ExcludedDevice(name="Trackpad"),))
+    assert error and "保存できませんでした" in error
+    assert path.read_text() == "{ not json"
+    assert ctrl.config.input_guard.excluded_devices == (cornix,)
+    assert guard.settings.excluded_devices == (cornix,)

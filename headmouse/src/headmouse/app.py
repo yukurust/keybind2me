@@ -16,11 +16,19 @@ from typing import Any
 import rumps
 
 from . import permissions, resources
-from .config import Config, ConfigError, HotkeyConfig, save_hotkeys
+from .config import (
+    Config,
+    ConfigError,
+    HotkeyConfig,
+    save_hotkeys,
+    save_input_guard_exclusions,
+)
 from .controller import Controller, State
 from .cornix import format_unlock_combo
 from .cursor import accessibility_trusted
 from .hotkey import GlobalHotkey
+from .input_device import ExcludedDevice
+from .input_device import list_hid_devices as discover_hid_devices
 from .ipc import dispatch_command
 from .permissions import PermissionSnapshot
 from .runner import TrackingLoop
@@ -517,6 +525,8 @@ class HeadMouseApp(rumps.App):
             open_privacy_settings=self._open_privacy_settings,
             open_project=self._open_project,
             save_shortcuts=self._save_shortcuts,
+            save_guard_exclusions=self._save_guard_exclusions,
+            list_hid_devices=self._list_hid_devices,
         )
 
     def _default_window_factory(self, actions: WindowActions) -> Any:
@@ -668,6 +678,30 @@ class HeadMouseApp(rumps.App):
         self._hotkey.set_bindings(hotkeys.bindings())
         self._sync_hotkey_labels()
         return None
+
+    def _save_guard_exclusions(
+        self, excluded_devices: tuple[ExcludedDevice, ...]
+    ) -> str | None:
+        """Persist input-guard device exclusions and apply them to the live guard."""
+        try:
+            normalized = save_input_guard_exclusions(
+                tuple(excluded_devices), self._config_path
+            )
+        except ConfigError as e:
+            log.warning("could not save input guard exclusions: %s", e)
+            return f"除外機器を保存できませんでした: {e}"
+        except OSError as e:
+            log.warning("could not write %s: %s", self._config_path, e)
+            return f"設定ファイルに書き込めませんでした: {e}"
+        self._controller.request_set_guard_exclusions(normalized)
+        return None
+
+    def _list_hid_devices(self) -> list[Any]:
+        try:
+            return list(discover_hid_devices())
+        except Exception:
+            log.debug("could not enumerate HID devices", exc_info=True)
+            return []
 
     def _on_pause(self, _item: Any = None) -> None:
         self._controller.request_toggle_pause()

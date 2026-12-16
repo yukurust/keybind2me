@@ -100,7 +100,7 @@ uv run headmouse --help
   - `ホーム`: 大きなアプリアイコン＋「Headmouse」＋やさしい一文説明。現在の状態を自然な日本語の大きなステータス（`動いています` / `一時停止中です` / `画面が暗いため休んでいます` / `顔が見つかりません` / `位置合わせ中です` など）と色付き SF Symbol で表示します。主要な `一時停止` / `再開` は SF Symbol 付きの青いプライマリボタンです。
   - `ホーム` の「使い始める準備」カード: カメラやアクセシビリティの許可が足りないときは、チェックリストと `設定を開く` ボタンで案内し、許可がそろうと自動で「準備ができました」に変わります。
   - `ホーム` の「よく使う設定」: 大きなトグルスイッチで `ボタンに吸着` と `マウス・トラックパッド操作で一時停止` を切り替えられます。
-  - `動き`: `ボタンに吸着`（近くのボタンやリンクにカーソルを合わせやすくします）、`マウス・トラックパッド操作で一時停止`（別の操作をしたとき、2 秒間カーソルを止めます）、`微調整モード`（キーを押している間、ゆっくり動かします）の実行時トグル。既存のメニューや `headmouse trigger` と連動します（実行中のみの切り替えで、設定ファイルには保存しません）。
+  - `動き`: `ボタンに吸着`（近くのボタンやリンクにカーソルを合わせやすくします）、`マウス・トラックパッド操作で一時停止`（別の操作をしたとき、2 秒間カーソルを止めます）、`微調整モード`（キーを押している間、ゆっくり動かします）の実行時トグル。既存のメニューや `headmouse trigger` と連動します（実行中のみの切り替えで、設定ファイルには保存しません）。`マウス・トラックパッド操作で一時停止` の説明には除外中の機器名が補足されます。下の `入力ガードの除外機器` セクションには除外中の機器（名前・VendorID / ProductID・`削除` ボタン）が一覧表示され、`機器を追加…` から接続中の HID 機器を選ぶか、名前・VendorID・ProductID を手動入力して追加できます（変更は `config.json` にアトミック保存され、`Reload config` なしで即時反映）。
   - `位置合わせ`: 現在の状態を「位置合わせは完了しています」「まだ位置合わせをしていません」など自然な日本語で表示し、`かんたん位置合わせ`（画面中央を約 1.2 秒見るだけ）、`中央に戻す`（座り直したときなど・約 1 秒）、`5 点位置合わせ`（中央と四隅・約 22 秒）を、アイコン・説明・所要時間付きの行と `開始` ボタンで実行できます。
   - `ショートカット`: コマンドごとに好きなキーを割り当てられるページです。主要 7 コマンド（`一時停止 / 再開`・`簡易位置合わせ`・`リセンター`・`5点位置合わせ`・`マグネット吸着の切替`・`入力ガードの切替`・`微調整モード（押している間）`）を、アイコン・日本語の説明・キーキャップ風バッジ・`変更` ボタン付きの行で表示します。`変更` を押すと録音シートが開き、「キーを押してください」と表示したまま押されたキーをリアルタイムに表示します。修飾キー単独では確定せず、キーが揃ったら保存して一覧へ即反映します（Esc でキャンセル、Delete / Backspace で未割り当て、`初期値に戻す` でこのコマンドの既定キーに復元）。ほかのコマンドと重複するキーを押した場合は警告と `置き換える` ボタンを表示し、置き換えると相手側は自動で未割り当てになります。オン / オフを個別に切り替えるコマンドは `詳しいコマンド（上級者向け）` の折りたたみにまとめてあり、すべてこのページから設定できます。ページ下部の `すべて初期値に戻す` で全コマンドを既定の状態へ戻せます。詳細は [キーボードショートカットの設定](#キーボードショートカットの設定) を参照してください。
   - `準備`: 番号・チェックアイコン付きのチェックリストで、カメラ / アクセシビリティ / 入力監視（任意）の許可状態を `許可済み` / `未設定` / `未許可` バッジと `システム設定を開く` ボタンで案内します。入力監視は Cornix キーボードのキーで微調整モードを使う場合に必要（任意）と明示しています。
@@ -476,18 +476,46 @@ uv run headmouse light-watch
 ```json
 "input_guard": {
   "enabled": true,
-  "timeout_ms": 2000
+  "timeout_ms": 2000,
+  "excluded_devices": [
+    { "name": "Cornix", "vendor_id": 57624, "product_id": 1 }
+  ]
 }
 ```
 
 - `enabled`: input guard を使うか（既定 true）。`false` または起動時の `--no-input-guard` で無効になります。
 - `timeout_ms`: 最後のポインティング入力からカーソル制御を再開するまでの時間（ms、0 より大きい値、既定 2000）。小数も指定できます。
+- `excluded_devices`: 入力ガードの対象外にする HID 機器の配列（省略時は空リスト）。詳しくは下の [入力ガードの除外機器（`excluded_devices`）](#入力ガードの除外機器excluded_devices) を参照してください。
 
-`Reload config` で `enabled` / `timeout_ms` を反映できます（一時停止中に `enabled: false` にすると即座に解除されます）。メニューの `Input guard`、メインウィンドウのスイッチ、`headmouse trigger guard-on` / `guard-off` / `toggle-guard` で実行中に切り替えることもできます（設定ファイルには書き込まず、`Reload config` または再起動で設定ファイルの値に戻ります）。既存の `~/.config/headmouse/config.json` に `input_guard` がない場合も、既定値（有効、2000ms）で動きます。起動時から無効にするには `--no-input-guard` を使い、稼働中は設定を `enabled: false` にして `Reload config` します。CLI には `--no-input-guard` だけがあり、timeout の一時上書きオプションはありません。
+`Reload config` で `enabled` / `timeout_ms` / `excluded_devices` を反映できます（一時停止中に `enabled: false` にすると即座に解除されます）。メニューの `Input guard`、メインウィンドウのスイッチ、`headmouse trigger guard-on` / `guard-off` / `toggle-guard` で実行中に切り替えることもできます（設定ファイルには書き込まず、`Reload config` または再起動で設定ファイルの値に戻ります）。既存の `~/.config/headmouse/config.json` に `input_guard` がない場合も、既定値（有効、2000ms、除外なし）で動きます。起動時から無効にするには `--no-input-guard` を使い、稼働中は設定を `enabled: false` にして `Reload config` します。CLI には `--no-input-guard` だけがあり、timeout の一時上書きオプションはありません。
+
+### 入力ガードの除外機器（`excluded_devices`）
+
+Cornix LP のマウスクリック系キーのように、headmouse 以外の機器（HID デバイス）からのポインタイベントで input guard が発動してしまう場合、その機器を `input_guard.excluded_devices` に追加すると、その機器からのクリック・スクロール・移動・ドラッグ・ジェスチャを input guard の対象外にできます。ほかのデバイス（内蔵トラックパッド、マウス等）からの入力は従来どおりガードを発動します。
+
+```json
+"input_guard": {
+  "enabled": true,
+  "timeout_ms": 2000,
+  "excluded_devices": [
+    { "name": "Cornix", "vendor_id": 57624, "product_id": 1 },
+    "Karabiner"
+  ]
+}
+```
+
+- 各エントリはオブジェクト `{ "name"?: 文字列, "vendor_id"?: 整数または文字列, "product_id"?: 整数または文字列 }`、または短縮文字列（`"Cornix"` のように名前だけを指定）です。
+- **一致ルール**: 指定したフィールドすべてに一致した機器だけを除外します。`name` は **大文字小文字を区別しない部分一致**（例: `"corn"` は `"Cornix"` に一致）、`vendor_id` / `product_id` は数値の完全一致です。`name` だけ、`vendor_id` + `product_id` だけ、すべての組み合わせのいずれも使えます。空の条件（`{}` や `{"name": ""}`）は設定エラーです。
+- `vendor_id` / `product_id` は 10 進整数（`57624`）、10 進文字列（`"57624"`）、または `0x` 付き 16 進文字列（`"0xE118"`）を受け付けます。範囲は 0〜65535 です。`0xE118` は 10 進で **57624** です。
+- `name` は macOS の IOKit / HID が報告する **Product 名** と照合します（`hid.enumerate()` の `product_string` と同じ名前です）。Cornix LP の実機では Product 名 `Cornix`、VendorID `57624`（`0xE118`）、ProductID `1` です（`hid.enumerate(0xE118, 0x0001)` で確認）。確実に除外したい場合は `{ "name": "Cornix", "vendor_id": 57624, "product_id": 1 }` のように組み合わせてください。名前だけの `"Cornix"` でも一致します。
+- **GUI から編集**: メインウィンドウの `動き` ページの `入力ガードの除外機器` セクションで、現在の除外機器を確認・`削除` できます。`機器を追加…`（または `追加…`）を押すと、接続中の HID 入力機器（`hid.enumerate()` から取得し、vendor/product/name でユニーク化、キーボード・マウス・コンシューマ系の Usage Page のみ）が一覧表示され、`追加` で除外できます。すでに同じ条件で除外されている機器は `追加済み` と表示されます。hidapi が USB ID を 0 / 0 としか報告しない内蔵機器は、Product 名だけの条件で追加されます。一覧にない機器は、名前（部分一致）・VendorID・ProductID を手動入力して `手動で追加` できます（`0xE118` などの 16 進表記も可）。追加・削除は `config.json` の `input_guard.excluded_devices` だけをアトミックに書き換え（ほかの設定や未知のフィールドは保持）、稼働中の input guard に **`Reload config` なしで即時反映** されます。追加・削除に失敗した場合はシートや画面にエラーを表示し、ファイルは上書きしません。
+- **デバイスの特定方法**: ポインタイベントごとに、背後の HID イベント（`CGEventCopyIOHIDEvent` / `IOHIDEventGetSenderID`）から送信元の IORegistry エントリ ID を取得し、IORegistry の `Product` / `VendorID` / `ProductID`（必要なら親エントリも）を読み取ります。結果は送信元 ID ごとにキャッシュするので、イベントごとに IORegistry を走査しません。非公開 API が使えない環境・合成イベント・送信元が特定できないイベント（HID の裏付けがない場合）は「除外なし」として従来どおり動作し、クラッシュしません（初回だけログに警告を出します）。この場合も名前や ID の指定自体は設定として保存されます。
+- 設定ファイルに不正な型・値（配列でない、ID が数値でない、範囲外、空の条件など）がある場合は、起動時に分かりやすい `ConfigError` になります。`Reload config` での不正はダイアログで知らせ、動作中の設定をそのまま使い続けます。
 
 ### 注意（権限・キーボード）
 
 - キーボード入力は対象外です。タイピングや Cornix のキー操作だけでは input guard は発動しません。
+- 除外機器の判定は macOS の非公開 API と IORegistry の HID 情報に依存します。イベントから送信元を特定できない場合は、安全側（除外しない）に倒れます。その場合は `name` / `vendor_id` / `product_id` の指定を見直すか、メニューや `headmouse trigger` で代用してください。
 - NSEvent のグローバルモニタをインストールできない場合（権限不足、AppKit が利用できない等）は、クラッシュせず警告をログとメニューの `⚠️ Guard: unavailable (…)` に一度だけ出し、**input guard だけ**を無効にします。カーソル移動、ホットキー、マグネット吸着、Cornix、照度ガードはそのまま動きます。必要に応じてシステム設定 > プライバシーとセキュリティ > 入力監視 / アクセシビリティを確認し、許可を変えたあとはターミナルアプリを再起動してから headmouse を起動し直してください。
 - トラックパッドのスクロール慣性が続いている間はスクロールイベントが届き続けるため、その間は一時停止が延長されます。
 
@@ -498,6 +526,7 @@ uv run headmouse light-watch
 3. トラックパッドから手を離して 2 秒待つと、メニューが `Running` に戻り、カーソルがジャンプせず現在位置から頭の動きに追従し始めることを確認します。無効化中に何度かトラックパッドを触ると、最後に触った時点から 2 秒に延長されることも確認できます。
 4. 頭だけを動かしている間（自前のカーソルワープ中）に `Paused: other input` が一度も出ないことを確認します。
 5. `config.json` の `input_guard.timeout_ms` を `1000` に変えて `Reload config` すると、1 秒で再開するようになります。`--no-input-guard` で起動すると `Guard: off` になり、トラックパッドを操作しても一時停止しません。
+6. 入力ガードの除外機器: メインウィンドウの `動き` ページを開き、`入力ガードの除外機器` に `Cornix`（VendorID 57624 / ProductID 1）が表示されていることを確認します。`機器を追加…` で接続中の HID 機器（Cornix など）を選んで追加・`追加済み` 表示・`削除`・手動入力（`0xE118` など）を試し、変更が `Reload config` なしで `config.json` に保存され即時反映されることを確認します。Cornix LP のマウスクリック系キーを押したときに `Paused: other input` にならず、内蔵トラックパッドやマウスの操作では従来どおり一時停止になることを確認してください。
 6. 手動ポーズ中・dark pause 中・顔を隠している間・Recenter 中にトラックパッドを操作しても、それぞれの状態が優先され、意図せず解除・中断されないことを確認します。fine mode 中にトラックパッドを触ると fine mode が解除され、マグネット吸着も解除されます。
 
 ## 設定ファイル
@@ -540,7 +569,8 @@ uv run headmouse light-watch
   },
   "input_guard": {
     "enabled": true,
-    "timeout_ms": 2000
+    "timeout_ms": 2000,
+    "excluded_devices": []
   },
   "hotkeys": {
     "bindings": {
@@ -599,10 +629,11 @@ uv run headmouse light-watch
 | `fine_mode.gain` | 0.4 | fine mode 中の移動量の倍率（0 より大きい値）。小さいほど遅く細かい |
 | `input_guard.enabled` | true | トラックパッド・マウス入力による一時停止（input guard）を使うか |
 | `input_guard.timeout_ms` | 2000 | 最後のポインティング入力から再開するまで待つ時間（ms、0 より大きい値） |
+| `input_guard.excluded_devices` | `[]` | 入力ガードの対象外にする HID 機器の配列（名前の部分一致・VendorID・ProductID）。[入力ガードの除外機器（`excluded_devices`）](#入力ガードの除外機器excluded_devices) を参照 |
 | `calibration.*` | 下記 | 中立と 4 端の角度（rad）。Simple calibration、Recenter、5 点キャリブレーションで保存されます |
 | `voice_prompts` | true | キャリブレーションおよび `--auto-recenter` の音声案内 |
 
-すでに `~/.config/headmouse/config.json` がある場合、そこに書かれた `magnet.radius_px` / `release_factor` / `max_speed_px_per_s` の古い値（16 / 1.25 / 60 など）が優先されます。新しい既定値を試すには、その項目を削除するか `10` / `1.15` / `40` に書き換えて（`magnet.strength` は未指定なら `0.5`）、`Reload config` または再起動してください。`ambient_light`、`fine_mode`、`input_guard`、`hotkeys`、`cornix` がない場合も、未指定のキーは既定値（`ambient_light`: `enabled: true`、`min_lux: 30`、`resume_lux: 45`、`poll_ms: 2000`、`fine_mode`: `enabled: true`、`gain: 0.4`、`input_guard`: `enabled: true`、`timeout_ms: 2000`、`hotkeys`: 主要 5 コマンドが `⌃⌥⌘H` / `⌃⌥⌘C` / `⌃⌥⌘R` / `⌃⌥⌘M` / `⌃⌥⌘F` でほかは未割り当て、`cornix`: `enabled: true`、`poll_ms: 25`、`hold_ms: 40`、`fine_keys: [{"row": 7, "col": 5}]`）で動きます。
+すでに `~/.config/headmouse/config.json` がある場合、そこに書かれた `magnet.radius_px` / `release_factor` / `max_speed_px_per_s` の古い値（16 / 1.25 / 60 など）が優先されます。新しい既定値を試すには、その項目を削除するか `10` / `1.15` / `40` に書き換えて（`magnet.strength` は未指定なら `0.5`）、`Reload config` または再起動してください。`ambient_light`、`fine_mode`、`input_guard`、`hotkeys`、`cornix` がない場合も、未指定のキーは既定値（`ambient_light`: `enabled: true`、`min_lux: 30`、`resume_lux: 45`、`poll_ms: 2000`、`fine_mode`: `enabled: true`、`gain: 0.4`、`input_guard`: `enabled: true`、`timeout_ms: 2000`、`excluded_devices: []`、`hotkeys`: 主要 5 コマンドが `⌃⌥⌘H` / `⌃⌥⌘C` / `⌃⌥⌘R` / `⌃⌥⌘M` / `⌃⌥⌘F` でほかは未割り当て、`cornix`: `enabled: true`、`poll_ms: 25`、`hold_ms: 40`、`fine_keys: [{"row": 7, "col": 5}]`）で動きます。
 
 初回起動時に作成される `config.json` には `calibration` キーを含めません。Simple calibration、Recenter、5 点キャリブレーションのいずれかを一度保存すると `calibration` が書き込まれ、次回以降の起動で自動読み込みされます。`calibration` の `yaw_min` は左端、`yaw_max` は右端、`pitch_min` は下端、`pitch_max` は上端を向いたときの角度です。既定の角度半幅は yaw ±0.35 rad（約 ±20°）、pitch ±0.21 rad（約 ±12°）です。中立から各端まで 0.03 rad（約 1.7°）以上離れていない値は無効として扱います。
 
@@ -835,6 +866,7 @@ WezTerm など、`headmouse` を起動したターミナルアプリに対して
 10. Cornix 右手スペースの fine mode: まず `uv run headmouse cornix-watch` を実行し、ロックされていれば `Cornix is locked (hold A + S to unlock)` に従って A + S を押し、解除後に Cornix LP の右手スペースを押して `down: row 7 col 5  (in cornix.fine_keys)` と `up:   row 7 col 5` が出ることを確認する（違うセルならその `row` / `col` を `cornix.fine_keys` に書く）。次に通常の headmouse を起動し、ロック中なら画面中央に「Cornix のロックを解除してください」「A と S を同時に押し続けてください」のフローティングパネルがふわっと出て、A + S を押し続けて解除するとフェードアウトして消え、メニューが `Cornix: on` になること。右手スペースを押している間だけメニューが `Fine: on` になって頭の動きが約 0.4 倍に縮み、Layer 2 と同時に fine mode になること。押下から fine mode までおおむね 40〜100ms（典型 70ms 前後）で反応すること。短く押して離したときは fine mode にならないこと。離すと即座に通常の絶対位置へ戻ること。`⌃⌥⌘F` と右手スペースを両方押した場合は両方離すまで fine mode が続くこと。ポーズ・キャリブレーション・顔を隠している間は解除され、顔を戻してキーを押し続けていても勝手に位置がずれないこと。Cornix LP の BLE を切ると `⚠️ Cornix: on (not connected)` になり、警告は一度だけで、頭のカーソル制御と `⌃⌥⌘F` はそのまま動くこと。
 11. 照度センサーと dark pause: `uv run headmouse light-watch` で現在の照度（例: `103 lux`）が表示されることを確認する。`config.json` の `ambient_light` を `min_lux: 1000` / `resume_lux: 1200` / `poll_ms: 500` に一時変更して `Reload config`（または再起動）し、メニューが `Light: 103 lux (too dark)` と `Paused: too dark (103 lux)` になってカーソルが動かなくなること、fine mode とマグネット吸着が解除されることを確認する。`min_lux` / `resume_lux` を現在値より下に戻して `Reload config` すると自動で再開し、再開時にカーソルがジャンプしないこと、顔を隠しているあいだは照度が回復しても動かず、顔を戻すと通常どおり復帰することを確認する。手動ポーズ中は照度が変わってもポーズのままで、解除時に暗ければ `Paused: too dark …` になること、dark pause 中に `⌃⌥⌘H` を押すと手動ポーズに切り替わることも確認する。`uv run headmouse --no-ambient-light` で起動すると `Light: off` で照度に関係なく動くこと、`uv run headmouse trigger status` に `Light:` と `dark pause:` が出ることも確認する。確認後は `ambient_light` を既定（30 / 45 / 2000）に戻す。
 12. 他の入力による一時停止（input guard）: 保存済みキャリブレーションで `uv run headmouse` を起動し、メニューに `Guard: on (2s)` が出ることを確認する。頭を動かしてカーソルが追従している間に、物理トラックパッドを指で動かす/クリックする/スクロールする、またはマウスを動かすと、その瞬間に状態が `Paused: other input`、アイコンが一時停止の表示、Guard 行が `Guard: active (2s)` になり、カーソルが止まることを確認する。無効化中にさらにトラックパッドへ触れるとタイマーがリセットされ、最後の入力から約 2 秒で `Running` に戻り、カーソルがジャンプせず現在位置から頭の動きに追従し始めることを確認する。頭だけを動かしている間（自前のカーソルワープ中）は一度も `Paused: other input` が出ないこと、fine mode 中にトラックパッドへ触れると fine mode とマグネット吸着が解除されること、手動ポーズ中・dark pause 中・顔を隠している間・Recenter 中はそれぞれの状態が優先されることを確認する。`config.json` の `input_guard.timeout_ms` を `1000` に変えて `Reload config` すると 1 秒で再開すること、`uv run headmouse --no-input-guard` で `Guard: off` になりトラックパッド操作で停止しないこと、`uv run headmouse trigger status` に `Guard:` が出ることも確認する。キーボード入力だけでは発動しないことも確認する。
+13. 入力ガードの除外機器（Cornix）: メインウィンドウの `動き` ページの `入力ガードの除外機器` に Cornix（`Cornix` / VendorID `57624` / ProductID `1`）が表示されていることを確認する。Cornix LP のマウスクリック系キーを押してもメニューが `Paused: other input` / `Guard: active` にならずカーソルが止まらないこと、内蔵トラックパッドやマウスの操作では従来どおり `Paused: other input` になることを確認する。`機器を追加…` で接続中の HID 機器から追加・`追加済み` 表示・`削除`・手動入力（`0xE118` など）を試し、`Reload config` なしで `config.json` の `input_guard.excluded_devices` に保存・即時反映されることも確認する。
 
 気に入った値が見つかったら、設定ファイルに書くか、起動コマンドにオプションとして付けてください。
 

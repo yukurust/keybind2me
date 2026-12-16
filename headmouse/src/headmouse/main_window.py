@@ -20,6 +20,20 @@ import objc
 
 from . import __version__, resources
 from .hotkey import relevant_modifiers
+from .input_device import (
+    DeviceExclusionError,
+    ExcludedDevice,
+    HIDDeviceInfo,
+    add_excluded_device,
+    excluded_device_detail,
+    excluded_device_from_detected,
+    excluded_device_title,
+    exclusion_key,
+    hid_device_detail,
+    normalize_excluded_devices,
+    parse_manual_device_exclusion,
+    remove_excluded_device,
+)
 from .ui_model import (
     RECORDER_ASSIGNED,
     RECORDER_CANCELLED,
@@ -1186,6 +1200,493 @@ class ShortcutRecorderSheet(Foundation.NSObject):
         self.close()
 
 
+class DeviceExclusionSheet(Foundation.NSObject):
+    """Sheet for adding an input-guard exclusion from detected HID devices or manually."""
+
+    WIDTH = 564.0
+    MARGIN = 28.0
+    MESSAGE_WIDTH = WIDTH - MARGIN * 2
+
+    @objc.python_method
+    def _setup(
+        self,
+        devices: Any,
+        existing: Any,
+        save_callback: Any,
+        on_saved: Any,
+        on_closed: Any = None,
+    ) -> None:
+        self._devices: tuple[HIDDeviceInfo, ...] = tuple(devices or ())
+        self._existing: tuple[ExcludedDevice, ...] = normalize_excluded_devices(
+            existing or ()
+        )
+        self._save_callback = save_callback
+        self._on_saved = on_saved
+        self._on_closed = on_closed
+        self._window: Any = None
+        self._root: Any = None
+        self._closed = False
+        self._parent_window: Any = None
+        self._detected_buttons: list[Any] = []
+        self._build()
+
+    # ------------------------------------------------------------------ building
+    @objc.python_method
+    def _make_text_field(self, placeholder: str, width: float) -> Any:
+        field = AppKit.NSTextField.alloc().initWithFrame_(
+            AppKit.NSMakeRect(0.0, 0.0, width, 30.0)
+        )
+        field.setPlaceholderString_(placeholder)
+        field.setFont_(AppKit.NSFont.systemFontOfSize_(13.0))
+        field.setBezeled_(True)
+        field.setEditable_(True)
+        field.setSelectable_(True)
+        try:
+            field.setBezelStyle_(AppKit.NSTextFieldRoundedBezel)
+        except Exception:
+            pass
+        field.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        field.heightAnchor().constraintEqualToConstant_(30.0).setActive_(True)
+        field.widthAnchor().constraintEqualToConstant_(width).setActive_(True)
+        return field
+
+    @objc.python_method
+    def _make_device_row(
+        self,
+        title: str,
+        description: str,
+        symbol: str,
+        accessory: Any | None = None,
+        *,
+        min_height: float = 44.0,
+    ) -> Any:
+        row = _hstack(10.0)
+        row.setEdgeInsets_(AppKit.NSEdgeInsetsMake(6.0, 12.0, 6.0, 12.0))
+        row.heightAnchor().constraintGreaterThanOrEqualToConstant_(min_height).setActive_(True)
+        row.addArrangedSubview_(
+            _make_icon_view(symbol, 16.0, tint=AppKit.NSColor.secondaryLabelColor())
+        )
+        text_stack = _vstack(1.0)
+        title_label = _make_label(
+            title,
+            size=13.0,
+            weight=AppKit.NSFontWeightSemibold,
+            color=AppKit.NSColor.labelColor(),
+        )
+        desc_label = _make_label(
+            description,
+            size=11.0,
+            color=AppKit.NSColor.secondaryLabelColor(),
+        )
+        desc_label.setToolTip_(description)
+        text_stack.addArrangedSubview_(title_label)
+        text_stack.addArrangedSubview_(desc_label)
+        _pin_width(desc_label, text_stack)
+        row.addArrangedSubview_(text_stack)
+        row.addArrangedSubview_(_make_spacer(8.0))
+        if accessory is not None:
+            row.addArrangedSubview_(accessory)
+        return row
+
+    @objc.python_method
+    def _device_already_excluded(self, device: HIDDeviceInfo) -> bool:
+        try:
+            rule = excluded_device_from_detected(device)
+        except DeviceExclusionError:
+            return False
+        key = exclusion_key(rule)
+        return any(exclusion_key(item) == key for item in self._existing)
+
+    @objc.python_method
+    def _build(self) -> None:
+        content_w = self.WIDTH - self.MARGIN * 2
+        if self._devices:
+            list_height = max(56.0, min(196.0, len(self._devices) * 44.0 + 8.0))
+        else:
+            list_height = 64.0
+        window_height = 392.0 + list_height
+        rect = AppKit.NSMakeRect(0.0, 0.0, self.WIDTH, window_height)
+        style = AppKit.NSWindowStyleMaskTitled | AppKit.NSWindowStyleMaskFullSizeContentView
+        window = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+            rect, style, AppKit.NSBackingStoreBuffered, False
+        )
+        window.setTitle_("")
+        window.setTitlebarAppearsTransparent_(True)
+        window.setTitleVisibility_(AppKit.NSWindowTitleHidden)
+        window.setReleasedWhenClosed_(False)
+        window.setHasShadow_(True)
+        try:
+            window.setOpaque_(False)
+            window.setBackgroundColor_(AppKit.NSColor.clearColor())
+        except Exception:
+            pass
+
+        root = AppKit.NSVisualEffectView.alloc().initWithFrame_(rect)
+        root.setMaterial_(AppKit.NSVisualEffectMaterialWindowBackground)
+        root.setBlendingMode_(AppKit.NSVisualEffectBlendingModeBehindWindow)
+        root.setState_(AppKit.NSVisualEffectStateActive)
+        root.setWantsLayer_(True)
+        try:
+            layer = root.layer()
+            if layer is not None:
+                layer.setCornerRadius_(16.0)
+                layer.setMasksToBounds_(True)
+        except Exception:
+            log.debug("could not configure device sheet rounding", exc_info=True)
+        window.setContentView_(root)
+        self._window = window
+        self._root = root
+
+        stack = _vstack(10.0, alignment=AppKit.NSLayoutAttributeLeading)
+        root.addSubview_(stack)
+        AppKit.NSLayoutConstraint.activateConstraints_(
+            [
+                stack.leadingAnchor().constraintEqualToAnchor_constant_(
+                    root.leadingAnchor(), self.MARGIN
+                ),
+                stack.trailingAnchor().constraintEqualToAnchor_constant_(
+                    root.trailingAnchor(), -self.MARGIN
+                ),
+                stack.topAnchor().constraintEqualToAnchor_constant_(root.topAnchor(), 24.0),
+                stack.bottomAnchor().constraintLessThanOrEqualToAnchor_constant_(
+                    root.bottomAnchor(), -20.0
+                ),
+            ]
+        )
+
+        caption = _make_label(
+            "入力ガードの除外機器",
+            size=12.0,
+            weight=AppKit.NSFontWeightMedium,
+            color=AppKit.NSColor.secondaryLabelColor(),
+        )
+        title = _make_label(
+            "除外する機器を追加",
+            size=20.0,
+            weight=AppKit.NSFontWeightBold,
+            color=AppKit.NSColor.labelColor(),
+        )
+        lead = _make_label(
+            "ここに追加した機器からのクリック・スクロール・移動では、入力ガードによる"
+            "一時停止が起きなくなります。",
+            size=12.0,
+            color=AppKit.NSColor.secondaryLabelColor(),
+            wraps=True,
+            max_lines=0,
+        )
+        lead.setPreferredMaxLayoutWidth_(content_w)
+        lead.widthAnchor().constraintEqualToConstant_(content_w).setActive_(True)
+        stack.addArrangedSubview_(caption)
+        stack.addArrangedSubview_(title)
+        stack.addArrangedSubview_(lead)
+
+        detected_heading = _make_label(
+            "接続中の HID 機器",
+            size=12.0,
+            weight=AppKit.NSFontWeightSemibold,
+            color=AppKit.NSColor.secondaryLabelColor(),
+        )
+        stack.addArrangedSubview_(detected_heading)
+
+        scroll = AppKit.NSScrollView.alloc().initWithFrame_(
+            AppKit.NSMakeRect(0.0, 0.0, content_w, list_height)
+        )
+        scroll.setDrawsBackground_(False)
+        scroll.setHasVerticalScroller_(True)
+        scroll.setAutohidesScrollers_(True)
+        scroll.setBorderType_(AppKit.NSNoBorder)
+        scroll.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        scroll.widthAnchor().constraintEqualToConstant_(content_w).setActive_(True)
+        scroll.heightAnchor().constraintEqualToConstant_(list_height).setActive_(True)
+        doc = _FlippedStackView.alloc().initWithFrame_(
+            AppKit.NSMakeRect(0.0, 0.0, content_w, 10.0)
+        )
+        doc.setOrientation_(AppKit.NSUserInterfaceLayoutOrientationVertical)
+        doc.setAlignment_(AppKit.NSLayoutAttributeLeading)
+        doc.setSpacing_(0.0)
+        doc.setDetachesHiddenViews_(True)
+        if self._devices:
+            for index, device in enumerate(self._devices):
+                if index:
+                    _add_fill(doc, _make_inset_separator(inset=12.0))
+                already = self._device_already_excluded(device)
+                add_button = _make_button(
+                    "追加済み" if already else "追加",
+                    target=self,
+                    action="onAddDetected:",
+                    tooltip=(
+                        "この機器はすでに除外されています"
+                        if already
+                        else "この機器を入力ガードの除外対象に追加します"
+                    ),
+                    min_width=72.0,
+                )
+                add_button.setTag_(index)
+                add_button.setEnabled_(not already)
+                self._detected_buttons.append(add_button)
+                _add_fill(
+                    doc,
+                    self._make_device_row(
+                        device.display_name,
+                        hid_device_detail(device),
+                        "keyboard",
+                        add_button,
+                    ),
+                )
+        else:
+            _add_fill(
+                doc,
+                self._make_device_row(
+                    "接続中の HID 機器は見つかりませんでした",
+                    "下の手動入力から名前や VendorID / ProductID を指定して追加できます",
+                    "info.circle",
+                ),
+            )
+        doc.layoutSubtreeIfNeeded()
+        fitted = max(1.0, float(doc.fittingSize().height))
+        doc.setFrameSize_(AppKit.NSMakeSize(content_w, fitted))
+        scroll.setDocumentView_(doc)
+        stack.addArrangedSubview_(scroll)
+
+        manual_heading = _make_label(
+            "接続中の機器にない場合（手動で追加）",
+            size=12.0,
+            weight=AppKit.NSFontWeightSemibold,
+            color=AppKit.NSColor.secondaryLabelColor(),
+        )
+        stack.addArrangedSubview_(manual_heading)
+
+        self._name_field = self._make_text_field(
+            "名前（部分一致・大文字小文字は区別しません）", content_w
+        )
+        half = (content_w - 10.0) / 2.0
+        self._vendor_field = self._make_text_field("VendorID（例: 0xE118 / 57624）", half)
+        self._product_field = self._make_text_field("ProductID（例: 0x0001 / 1）", half)
+        fields_row = _hstack(10.0)
+        fields_row.addArrangedSubview_(self._vendor_field)
+        fields_row.addArrangedSubview_(self._product_field)
+        fields_row.widthAnchor().constraintEqualToConstant_(content_w).setActive_(True)
+        stack.addArrangedSubview_(self._name_field)
+        stack.addArrangedSubview_(fields_row)
+
+        manual_hint = _make_label(
+            "名前だけ / VendorID と ProductID だけ / すべて のいずれでも指定できます。"
+            "指定した項目すべてに一致する機器を除外します。",
+            size=11.0,
+            color=AppKit.NSColor.secondaryLabelColor(),
+            wraps=True,
+            max_lines=0,
+        )
+        manual_hint.setPreferredMaxLayoutWidth_(content_w)
+        manual_hint.widthAnchor().constraintEqualToConstant_(content_w).setActive_(True)
+        stack.addArrangedSubview_(manual_hint)
+
+        manual_add = _make_button(
+            "手動で追加",
+            symbol="plus",
+            target=self,
+            action="onManualAdd:",
+            tooltip="入力した条件で機器を除外対象に追加します",
+            min_width=108.0,
+        )
+        manual_row = _hstack(8.0)
+        manual_row.addArrangedSubview_(_make_spacer(1.0))
+        manual_row.addArrangedSubview_(manual_add)
+        manual_row.widthAnchor().constraintEqualToConstant_(content_w).setActive_(True)
+        stack.addArrangedSubview_(manual_row)
+
+        self._message_label = _make_label(
+            "",
+            size=12.0,
+            weight=AppKit.NSFontWeightMedium,
+            color=AppKit.NSColor.systemRedColor(),
+            wraps=True,
+            max_lines=0,
+        )
+        self._message_label.setPreferredMaxLayoutWidth_(content_w)
+        self._message_label.widthAnchor().constraintEqualToConstant_(content_w).setActive_(True)
+        self._message_label.setHidden_(True)
+        stack.addArrangedSubview_(self._message_label)
+
+        close_button = _make_button(
+            "閉じる",
+            target=self,
+            action="onClose:",
+            tooltip="変更せずに閉じます",
+            min_width=84.0,
+        )
+        buttons_row = _hstack(8.0)
+        buttons_row.addArrangedSubview_(_make_spacer(1.0))
+        buttons_row.addArrangedSubview_(close_button)
+        buttons_row.widthAnchor().constraintEqualToConstant_(content_w).setActive_(True)
+        stack.addArrangedSubview_(buttons_row)
+        root.layoutSubtreeIfNeeded()
+
+    # ------------------------------------------------------------------ actions
+    @objc.python_method
+    def _set_message(self, text: str, *, error: bool = True) -> None:
+        label = self._message_label
+        if not text:
+            label.setStringValue_("")
+            label.setHidden_(True)
+        else:
+            label.setStringValue_(text)
+            label.setToolTip_(text)
+            label.setTextColor_(
+                AppKit.NSColor.systemRedColor()
+                if error
+                else AppKit.NSColor.systemOrangeColor()
+            )
+            label.setHidden_(False)
+        try:
+            self._root.layoutSubtreeIfNeeded()
+        except Exception:
+            pass
+
+    @objc.python_method
+    def _commit_device(self, rule: ExcludedDevice) -> bool:
+        key = exclusion_key(rule)
+        if any(exclusion_key(item) == key for item in self._existing):
+            self._set_message("同じ条件の機器はすでに除外されています。", error=False)
+            return False
+        new_list = add_excluded_device(self._existing, rule)
+        if new_list == self._existing:
+            self._set_message("同じ条件の機器はすでに除外されています。", error=False)
+            return False
+        error = None
+        if self._save_callback is not None:
+            try:
+                error = self._save_callback(new_list)
+            except Exception as e:
+                log.exception("guard exclusion save callback failed")
+                error = f"除外機器を保存できませんでした: {e}"
+        if error:
+            self._set_message(str(error), error=True)
+            return False
+        self._existing = new_list
+        if self._on_saved is not None:
+            try:
+                self._on_saved(new_list)
+            except Exception:
+                log.exception("guard exclusion saved callback failed")
+        self.close()
+        return True
+
+    @objc.python_method
+    def add_detected(self, index: int) -> bool:
+        if not 0 <= index < len(self._devices):
+            return False
+        try:
+            rule = excluded_device_from_detected(self._devices[index])
+        except DeviceExclusionError as e:
+            self._set_message(str(e), error=True)
+            return False
+        return self._commit_device(rule)
+
+    @objc.python_method
+    def add_manual(self, name: str, vendor_text: str, product_text: str) -> bool:
+        try:
+            rule = parse_manual_device_exclusion(name, vendor_text, product_text)
+        except DeviceExclusionError as e:
+            self._set_message(str(e), error=True)
+            return False
+        return self._commit_device(rule)
+
+    # ------------------------------------------------------------------ lifecycle
+    @objc.python_method
+    def show(self, parent_window: Any = None) -> None:
+        if self._window is None:
+            return
+        self._parent_window = parent_window
+        if parent_window is not None:
+            try:
+                visible = bool(parent_window.isVisible())
+            except Exception:
+                visible = False
+            if visible:
+                try:
+                    parent_window.beginSheet_completionHandler_(self._window, None)
+                except Exception:
+                    try:
+                        parent_window.beginSheet_completionHandler_(
+                            self._window, lambda _response: None
+                        )
+                    except Exception:
+                        log.debug("could not begin device sheet", exc_info=True)
+                        self._window.makeKeyAndOrderFront_(None)
+                try:
+                    self._window.makeFirstResponder_(self._name_field)
+                except Exception:
+                    pass
+                return
+        self._window.makeKeyAndOrderFront_(None)
+
+    @objc.python_method
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        window = self._window
+        parent = self._parent_window
+        try:
+            if parent is not None and window is not None:
+                try:
+                    if parent.attachedSheet() is window:
+                        parent.endSheet_(window)
+                    else:
+                        window.orderOut_(None)
+                except Exception:
+                    window.orderOut_(None)
+            elif window is not None:
+                window.orderOut_(None)
+        except Exception:
+            log.debug("could not close device sheet", exc_info=True)
+        callback = self._on_closed
+        if callback is not None:
+            try:
+                callback()
+            except Exception:
+                log.debug("device sheet closed callback failed", exc_info=True)
+
+    @objc.python_method
+    def is_open(self) -> bool:
+        return not self._closed
+
+    @objc.python_method
+    def message_text(self) -> str:
+        try:
+            return str(self._message_label.stringValue())
+        except Exception:
+            return ""
+
+    @objc.python_method
+    def detected_devices(self) -> tuple[HIDDeviceInfo, ...]:
+        return self._devices
+
+    @objc.python_method
+    def detected_buttons(self) -> tuple[Any, ...]:
+        return tuple(self._detected_buttons)
+
+    def onAddDetected_(self, sender: Any) -> None:
+        try:
+            index = int(sender.tag())
+        except Exception:
+            return
+        self.add_detected(index)
+
+    def onManualAdd_(self, _sender: Any) -> None:
+        try:
+            name = str(self._name_field.stringValue() or "")
+            vendor = str(self._vendor_field.stringValue() or "")
+            product = str(self._product_field.stringValue() or "")
+        except Exception:
+            return
+        self.add_manual(name, vendor, product)
+
+    def onClose_(self, _sender: Any) -> None:
+        self.close()
+
+
 def _symbol_image_colored(name: str, size: float, color: Any) -> Any | None:
     image = AppKit.NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, None)
     if image is None:
@@ -1812,6 +2313,13 @@ class MainWindowController(Foundation.NSObject):
         self._shortcut_reset_button: Any = None
         self._shortcut_save_error = ""
         self._recorder_sheet: Any = None
+        self._excluded_devices: tuple[ExcludedDevice, ...] = ()
+        self._excluded_devices_signature: tuple[Any, ...] | None = None
+        self._excluded_card_inner: Any = None
+        self._excluded_delete_buttons: list[Any] = []
+        self._excluded_add_button: Any = None
+        self._guard_exclusions_error = ""
+        self._device_sheet: Any = None
         self._last_snapshot: WindowSnapshot | None = None
         self._build_window()
 
@@ -2523,13 +3031,21 @@ class MainWindowController(Foundation.NSObject):
             ),
         )
         self._add_page_section(page, "オン / オフ", box)
+
+        excluded_box, excluded_inner = _make_card()
+        self._excluded_card_inner = excluded_inner
+        self._add_page_section(page, "入力ガードの除外機器", excluded_box)
+        self._refresh_excluded_devices(())
+
         self._add_page_section(
             page,
             None,
             self._make_note_card(
                 "設定について",
                 "ここでの切り替えは、アプリを開いている間だけ有効です。"
-                "元に戻したいときは「このアプリについて」の「設定を再読み込み」を押してください。",
+                "元に戻したいときは「このアプリについて」の「設定を再読み込み」を押してください。"
+                "「入力ガードの除外機器」の変更はすぐに設定ファイルに保存され、"
+                "入力ガードに反映されます。",
             ),
         )
         return page
@@ -3206,6 +3722,171 @@ class MainWindowController(Foundation.NSObject):
         self._on_shortcuts_saved(specs)
         return True
 
+    @objc.python_method
+    def _refresh_excluded_devices(self, devices: Any) -> None:
+        normalized = normalize_excluded_devices(devices or ())
+        inner = self._excluded_card_inner
+        if inner is None:
+            self._excluded_devices = normalized
+            return
+        signature = (normalized, self._guard_exclusions_error)
+        if self._excluded_devices_signature == signature:
+            return
+        self._excluded_devices_signature = signature
+        self._excluded_devices = normalized
+        self._excluded_delete_buttons = []
+        self._excluded_add_button = None
+        for view in list(inner.arrangedSubviews()):
+            inner.removeArrangedSubview_(view)
+            view.removeFromSuperview()
+
+        def add_separator() -> None:
+            _add_fill(inner, _make_inset_separator())
+
+        if self._guard_exclusions_error:
+            error_row, _et, _ed, _ei = self._make_row(
+                "保存できませんでした",
+                self._guard_exclusions_error,
+                symbol="exclamationmark.triangle.fill",
+                min_height=46.0,
+                title_size=13.0,
+            )
+            _add_fill(inner, error_row)
+            add_separator()
+
+        if not normalized:
+            empty_row, _nt, _nd, _ni = self._make_row(
+                "除外している機器はありません",
+                "「機器を追加…」から、入力ガードの対象外にする機器を選べます",
+                symbol="checkmark.shield",
+                min_height=48.0,
+            )
+            _add_fill(inner, empty_row)
+            add_separator()
+        else:
+            for index, device in enumerate(normalized):
+                title = excluded_device_title(device)
+                delete_button = _make_button(
+                    "削除",
+                    target=self,
+                    action="onRemoveExcludedDevice:",
+                    tooltip=f"「{title}」を入力ガードの除外対象から外します",
+                    min_width=60.0,
+                )
+                delete_button.setTag_(index)
+                self._excluded_delete_buttons.append(delete_button)
+                row, _rt, _rd, _ri = self._make_row(
+                    title,
+                    excluded_device_detail(device),
+                    symbol="keyboard",
+                    accessory=delete_button,
+                    min_height=50.0,
+                )
+                _add_fill(inner, row)
+                add_separator()
+
+        add_button = _make_button(
+            "追加…",
+            target=self,
+            action="onAddExcludedDevice:",
+            tooltip="接続中の HID 機器から選ぶか、手動で入力して追加します",
+            min_width=76.0,
+        )
+        self._excluded_add_button = add_button
+        add_row, _at, _ad, _ai = self._make_row(
+            "機器を追加…",
+            "接続中の HID 機器から選ぶか、名前・VendorID・ProductID を手動で入力して追加します",
+            symbol="plus.circle",
+            accessory=add_button,
+            min_height=50.0,
+        )
+        _add_fill(inner, add_row)
+        if self._pages.get("motion") is not None:
+            self._layout_scroll_content()
+
+    @objc.python_method
+    def _apply_excluded_devices(self, snapshot: WindowSnapshot) -> None:
+        self._refresh_excluded_devices(snapshot.guard_excluded_devices)
+
+    @objc.python_method
+    def _on_excluded_devices_saved(self, devices: Any) -> None:
+        self._guard_exclusions_error = ""
+        self._refresh_excluded_devices(devices)
+
+    @objc.python_method
+    def _on_device_sheet_closed(self) -> None:
+        self._device_sheet = None
+
+    @objc.python_method
+    def _apply_guard_exclusions_change(self, devices: Any) -> bool:
+        normalized = normalize_excluded_devices(devices or ())
+        save_callback = self._actions.save_guard_exclusions
+        if save_callback is None:
+            self._guard_exclusions_error = (
+                "除外機器を保存できませんでした: 保存機能が利用できません"
+            )
+            self._refresh_excluded_devices(self._excluded_devices)
+            return False
+        error = None
+        try:
+            error = save_callback(normalized)
+        except Exception as e:
+            log.exception("could not save guard exclusions")
+            error = f"除外機器を保存できませんでした: {e}"
+        if error:
+            self._guard_exclusions_error = str(error)
+            self._refresh_excluded_devices(self._excluded_devices)
+            return False
+        self._guard_exclusions_error = ""
+        self._refresh_excluded_devices(normalized)
+        return True
+
+    @objc.python_method
+    def _remove_excluded_device_at(self, index: int) -> bool:
+        current = self._excluded_devices
+        if not 0 <= index < len(current):
+            return False
+        return self._apply_guard_exclusions_change(
+            remove_excluded_device(current, index)
+        )
+
+    @objc.python_method
+    def _open_add_device_sheet(self) -> Any:
+        if self._device_sheet is not None:
+            try:
+                self._device_sheet.close()
+            except Exception:
+                log.debug("could not close previous device sheet", exc_info=True)
+            self._device_sheet = None
+        devices: list[HIDDeviceInfo] = []
+        lister = self._actions.list_hid_devices
+        if lister is not None:
+            try:
+                devices = list(lister() or [])
+            except Exception:
+                log.debug("could not list HID devices", exc_info=True)
+                devices = []
+        save_callback = self._actions.save_guard_exclusions
+        if save_callback is None:
+            def save_callback(_devices: tuple[ExcludedDevice, ...]) -> str:
+                return "除外機器を保存できませんでした: 保存機能が利用できません"
+        sheet = DeviceExclusionSheet.alloc().init()
+        sheet._setup(
+            tuple(devices),
+            tuple(self._excluded_devices),
+            save_callback,
+            self._on_excluded_devices_saved,
+            self._on_device_sheet_closed,
+        )
+        self._device_sheet = sheet
+        try:
+            sheet.show(self._window)
+        except Exception:
+            log.exception("could not show the device exclusion sheet")
+            self._device_sheet = None
+            return None
+        return sheet
+
     # ------------------------------------------------------------------ AppKit window delegate
     def windowDidResize_(self, _notification: Any) -> None:  # pragma: no cover - AppKit
         self._layout_scroll_content()
@@ -3255,6 +3936,7 @@ class MainWindowController(Foundation.NSObject):
             self._apply_setup(snapshot)
             self._apply_alignment(snapshot)
             self._apply_shortcuts(snapshot)
+            self._apply_excluded_devices(snapshot)
             self._layout_scroll_content()
         except Exception:
             log.exception("could not update main window state")
@@ -3540,6 +4222,22 @@ class MainWindowController(Foundation.NSObject):
             self._reset_all_shortcuts()
         except Exception:
             log.exception("could not reset shortcuts")
+
+    def onAddExcludedDevice_(self, _sender: Any) -> None:
+        try:
+            self._open_add_device_sheet()
+        except Exception:
+            log.exception("could not open the device exclusion sheet")
+
+    def onRemoveExcludedDevice_(self, sender: Any) -> None:
+        try:
+            index = int(sender.tag())
+        except Exception:
+            return
+        try:
+            self._remove_excluded_device_at(index)
+        except Exception:
+            log.exception("could not remove excluded device")
 
     def onBackToApp_(self, _sender: Any) -> None:
         try:

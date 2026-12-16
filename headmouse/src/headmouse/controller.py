@@ -37,6 +37,7 @@ from .config import Config, HotkeyConfig
 from .cornix import CornixCell, CornixMonitor, format_unlock_combo
 from .cursor import Cursor, accessibility_trusted
 from .filters import OneEuroFilter
+from .input_device import ExcludedDevice
 from .input_guard import InputGuardMonitor, format_guard_status
 from .magnet import AXProvider, MagnetSnapper
 from .mapping import (
@@ -419,6 +420,24 @@ class Controller:
             val = not self._guard_requested
             self._guard_requested = val
             self._commands.append(("set_input_guard", val))
+
+    def request_set_guard_exclusions(
+        self, excluded_devices: tuple[ExcludedDevice, ...]
+    ) -> None:
+        """Apply saved input-guard device exclusions immediately (no reload needed)."""
+        with self._lock:
+            settings = replace(
+                self.config.input_guard,
+                excluded_devices=tuple(excluded_devices),
+            )
+            self.config = replace(self.config, input_guard=settings)
+            monitor = self._input_guard
+            self._commands.append(("set_guard_exclusions", tuple(excluded_devices)))
+        if monitor is not None:
+            try:
+                monitor.configure(settings)
+            except Exception:
+                log.debug("could not apply guard exclusions to monitor", exc_info=True)
 
     def request_set_fine_mode(self, active: bool) -> None:
         """Hold-to-slow fine mode on/off (pressed/released hotkey or IPC)."""
@@ -1001,6 +1020,20 @@ class Controller:
                     self._guard_active = False
                 self._update_status()
                 log.info("input guard: %s", "on" if enabled else "off")
+            elif name == "set_guard_exclusions":
+                assert isinstance(arg, tuple)
+                settings = replace(
+                    self.config.input_guard, excluded_devices=tuple(arg)
+                )
+                self.config = replace(self.config, input_guard=settings)
+                if self._input_guard is not None:
+                    try:
+                        self._input_guard.configure(settings)
+                    except Exception:
+                        log.debug(
+                            "could not configure input guard exclusions", exc_info=True
+                        )
+                self._update_status()
             elif name == "set_fine":
                 requested = bool(arg)
                 if requested and (

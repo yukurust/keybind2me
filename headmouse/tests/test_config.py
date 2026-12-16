@@ -14,9 +14,11 @@ from headmouse.config import (
     load_config_state,
     save_calibration,
     save_hotkeys,
+    save_input_guard_exclusions,
     write_config,
 )
 from headmouse.hotkey import DEFAULT_HOTKEY_SPECS, HOTKEY_ACTION_IDS
+from headmouse.input_device import ExcludedDevice
 from headmouse.input_guard import InputGuardSettings
 from headmouse.mapping import Calibration
 
@@ -336,7 +338,11 @@ def test_input_guard_defaults_round_trip_and_override(tmp_path):
     cfg = config_from_dict({})
     assert cfg.input_guard.enabled is True
     assert cfg.input_guard.timeout_ms == 2000.0
-    assert Config().to_dict()["input_guard"] == {"enabled": True, "timeout_ms": 2000.0}
+    assert Config().to_dict()["input_guard"] == {
+        "enabled": True,
+        "timeout_ms": 2000.0,
+        "excluded_devices": [],
+    }
 
     custom = config_from_dict({"input_guard": {"enabled": False, "timeout_ms": 750}})
     assert custom.input_guard == InputGuardSettings(enabled=False, timeout_ms=750.0)
@@ -605,3 +611,164 @@ def test_hotkey_config_from_action_specs_validates_normalizes_and_defaults():
     with pytest.raises(ConfigError):
         HotkeyConfig.from_action_specs({"does-not-exist": "F13"})
     assert HotkeyConfig.from_action_specs({}).to_action_specs() == DEFAULT_HOTKEY_SPECS
+
+
+CORNIX = ExcludedDevice(name="Cornix", vendor_id=57624, product_id=1)
+
+
+def test_input_guard_excluded_devices_defaults_and_roundtrip(tmp_path):
+    cfg = config_from_dict({})
+    assert cfg.input_guard.excluded_devices == ()
+    assert Config().to_dict()["input_guard"] == {
+        "enabled": True,
+        "timeout_ms": 2000.0,
+        "excluded_devices": [],
+    }
+
+    custom = config_from_dict(
+        {
+            "input_guard": {
+                "enabled": False,
+                "timeout_ms": 900,
+                "excluded_devices": [
+                    "Cornix",
+                    {"vendor_id": "0xE118", "product_id": "0x0001"},
+                    {"name": "Trackpad", "vendor_id": 1452},
+                    "cornix",  # duplicate of the first entry after normalization
+                ],
+            }
+        }
+    )
+    assert custom.input_guard.enabled is False
+    assert custom.input_guard.timeout_ms == 900.0
+    assert custom.input_guard.excluded_devices == (
+        ExcludedDevice(name="Cornix"),
+        ExcludedDevice(vendor_id=57624, product_id=1),
+        ExcludedDevice(name="Trackpad", vendor_id=1452),
+    )
+    serialized = custom.to_dict()["input_guard"]
+    assert serialized["excluded_devices"] == [
+        {"name": "Cornix"},
+        {"vendor_id": 57624, "product_id": 1},
+        {"name": "Trackpad", "vendor_id": 1452},
+    ]
+    path = tmp_path / "config.json"
+    write_config(custom, path)
+    loaded = load_config(path)
+    assert loaded.input_guard == custom.input_guard
+    assert loaded.input_guard.excluded_devices[1] == ExcludedDevice(
+        vendor_id=57624, product_id=1
+    )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"input_guard": {"excluded_devices": "Cornix"}},
+        {"input_guard": {"excluded_devices": [123]}},
+        {"input_guard": {"excluded_devices": [{}]}},
+        {"input_guard": {"excluded_devices": [{"name": ""}]}},
+        {"input_guard": {"excluded_devices": [{"name": 5}]}},
+        {"input_guard": {"excluded_devices": [{"vendor_id": "0xZZ"}]}},
+        {"input_guard": {"excluded_devices": [{"vendor_id": -1}]}},
+        {"input_guard": {"excluded_devices": [{"vendor_id": 65536}]}},
+        {"input_guard": {"excluded_devices": [{"product_id": True}]}},
+        {"input_guard": {"excluded_devices": [""]}},
+        {"input_guard": {"excluded_devices": ["   "]}},
+    ],
+)
+def test_input_guard_rejects_bad_excluded_devices(bad):
+    with pytest.raises(ConfigError, match="excluded_devices"):
+        config_from_dict(bad)
+
+
+def test_save_input_guard_exclusions_preserves_everything_else(tmp_path):
+    path = tmp_path / "config.json"
+    original = {
+        "gain_x": 1.25,
+        "note": "mine",
+        "magnet": {"enabled": False, "radius_px": 25},
+        "calibration": CAL.as_dict(),
+        "hotkeys": {"pause": "F13"},
+        "input_guard": {
+            "enabled": False,
+            "timeout_ms": 1500,
+            "keep_me": "yes",
+            "excluded_devices": [
+                {"name": "Cornix", "vendor_id": 57624, "product_id": 1, "note": "keep"}
+            ],
+        },
+    }
+    path.write_text(json.dumps(original))
+    result = save_input_guard_exclusions(
+        (
+            ExcludedDevice(name="  Cornix  ", vendor_id=57624, product_id=1),
+            ExcludedDevice(name="Cornix", vendor_id=57624, product_id=1),
+        ),
+        path,
+    )
+    assert result == (CORNIX,)
+    data = json.loads(path.read_text())
+    assert data["gain_x"] == 1.25
+    assert data["note"] == "mine"
+    assert data["magnet"] == {"enabled": False, "radius_px": 25}
+    assert data["calibration"] == CAL.as_dict()
+    assert data["hotkeys"] == {"pause": "F13"}
+    assert data["input_guard"] == {
+        "enabled": False,
+        "timeout_ms": 1500,
+        "keep_me": "yes",
+        "excluded_devices": [
+            {"note": "keep", "name": "Cornix", "vendor_id": 57624, "product_id": 1}
+        ],
+    }
+    loaded = load_config(path)
+    assert loaded.input_guard == InputGuardSettings(
+        enabled=False, timeout_ms=1500.0, excluded_devices=(CORNIX,)
+    )
+    assert [p.name for p in tmp_path.iterdir()] == ["config.json"]
+
+
+def test_save_input_guard_exclusions_creates_file_and_refuses_unsafe_ones(tmp_path):
+    new_path = tmp_path / "nested" / "config.json"
+    normalized = save_input_guard_exclusions((CORNIX,), new_path)
+    assert normalized == (CORNIX,)
+    data = json.loads(new_path.read_text())
+    assert "calibration" not in data
+    assert data["input_guard"]["excluded_devices"] == [
+        {"name": "Cornix", "vendor_id": 57624, "product_id": 1}
+    ]
+    assert load_config(new_path).input_guard.excluded_devices == (CORNIX,)
+
+    broken = tmp_path / "broken.json"
+    broken.write_text("{ not json")
+    with pytest.raises(ConfigError):
+        save_input_guard_exclusions((CORNIX,), broken)
+    assert broken.read_text() == "{ not json"
+
+    non_object = tmp_path / "list.json"
+    non_object.write_text("[]")
+    with pytest.raises(ConfigError):
+        save_input_guard_exclusions((CORNIX,), non_object)
+    assert non_object.read_text() == "[]"
+
+    bad_section = tmp_path / "bad_section.json"
+    original_section = {"input_guard": "oops", "note": "keep"}
+    bad_section.write_text(json.dumps(original_section))
+    with pytest.raises(ConfigError, match="input_guard"):
+        save_input_guard_exclusions((CORNIX,), bad_section)
+    assert json.loads(bad_section.read_text()) == original_section
+
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text(json.dumps({"gain_x": 0, "note": "keep"}))
+    with pytest.raises(ConfigError, match="refusing to save invalid config"):
+        save_input_guard_exclusions((CORNIX,), invalid)
+    assert json.loads(invalid.read_text()) == {"gain_x": 0, "note": "keep"}
+
+    invalid_id = tmp_path / "invalid_id.json"
+    invalid_id.write_text(json.dumps({"note": "keep"}))
+    with pytest.raises(ConfigError):
+        save_input_guard_exclusions(
+            (ExcludedDevice(name="Bad", vendor_id=70000),), invalid_id
+        )
+    assert json.loads(invalid_id.read_text()) == {"note": "keep"}

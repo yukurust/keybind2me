@@ -7,7 +7,7 @@ import logging
 import math
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -40,6 +40,14 @@ from .hotkey import (
     HotkeyBindings,
     HotkeyError,
     parse_hotkey,
+)
+from .input_device import (
+    DeviceExclusionError,
+    ExcludedDevice,
+    excluded_device_from_config,
+    excluded_devices_from_config,
+    exclusion_key,
+    normalize_excluded_devices,
 )
 from .input_guard import DEFAULT_TIMEOUT_MS as DEFAULT_INPUT_GUARD_TIMEOUT_MS
 from .input_guard import InputGuardSettings
@@ -270,6 +278,10 @@ class Config:
             "input_guard": {
                 "enabled": self.input_guard.enabled,
                 "timeout_ms": self.input_guard.timeout_ms,
+                "excluded_devices": [
+                    device.to_config_entry()
+                    for device in self.input_guard.excluded_devices
+                ],
             },
             "hotkeys": self.hotkeys.to_dict(),
             "voice_prompts": self.voice_prompts,
@@ -480,7 +492,15 @@ def _input_guard_from_dict(data: dict[str, Any]) -> InputGuardConfig:
         raise ConfigError(
             f"'input_guard.timeout_ms' must be > 0, got {timeout_raw!r}"
         )
-    return InputGuardConfig(enabled=enabled, timeout_ms=float(timeout_raw))
+    try:
+        excluded_devices = excluded_devices_from_config(raw.get("excluded_devices", []))
+    except DeviceExclusionError as e:
+        raise ConfigError(f"'input_guard.excluded_devices': {e}") from e
+    return InputGuardConfig(
+        enabled=enabled,
+        timeout_ms=float(timeout_raw),
+        excluded_devices=excluded_devices,
+    )
 
 
 def _cornix_cell_from_dict(entry: Any, index: int) -> CornixCell:
@@ -709,6 +729,71 @@ def save_hotkeys(config: HotkeyConfig, path: Path = CONFIG_PATH) -> None:
     except ConfigError as e:
         raise ConfigError(f"refusing to save invalid config: {e}") from e
     _atomic_write(path, json.dumps(data, indent=2) + "\n")
+
+
+def save_input_guard_exclusions(
+    excluded_devices: Iterable[ExcludedDevice],
+    path: Path = CONFIG_PATH,
+) -> tuple[ExcludedDevice, ...]:
+    """Atomically store only ``input_guard.excluded_devices`` in the config file.
+
+    Other ``input_guard`` fields (enabled / timeout_ms), unknown fields and every other
+    section are kept exactly as the user wrote them. A missing file is created from the
+    defaults (without a calibration); a broken or invalid file is never overwritten.
+    """
+    path = Path(path)
+    normalized = normalize_excluded_devices(excluded_devices)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ConfigError(f"{path}: top level is not an object; not overwriting it")
+    except FileNotFoundError:
+        data = Config().to_dict()
+        del data["calibration"]
+    except json.JSONDecodeError as e:
+        raise ConfigError(f"{path} is not valid JSON ({e}); not overwriting it") from e
+
+    raw_section = data.get("input_guard")
+    raw_excluded: Any = None
+    if raw_section is None:
+        section: dict[str, Any] = {}
+    elif isinstance(raw_section, dict):
+        section = dict(raw_section)
+        raw_excluded = section.get("excluded_devices")
+    else:
+        raise ConfigError(
+            f"'input_guard' must be an object, got {raw_section!r}; not overwriting it"
+        )
+    # Preserve unknown fields attached to existing entries with the same condition.
+    extras_by_key: dict[tuple[int | None, int | None, str], dict[str, Any]] = {}
+    if isinstance(raw_excluded, list):
+        for raw_entry in raw_excluded:
+            if not isinstance(raw_entry, dict):
+                continue
+            try:
+                parsed = excluded_device_from_config(raw_entry)
+            except DeviceExclusionError:
+                continue
+            extras = {
+                key: value
+                for key, value in raw_entry.items()
+                if key not in ("name", "vendor_id", "product_id")
+            }
+            if extras:
+                extras_by_key[exclusion_key(parsed)] = extras
+    entries: list[dict[str, Any]] = []
+    for device in normalized:
+        entry = dict(extras_by_key.get(exclusion_key(device), {}))
+        entry.update(device.to_config_entry())
+        entries.append(entry)
+    section["excluded_devices"] = entries
+    data["input_guard"] = section
+    try:
+        config_from_dict(data)
+    except ConfigError as e:
+        raise ConfigError(f"refusing to save invalid config: {e}") from e
+    _atomic_write(path, json.dumps(data, indent=2) + "\n")
+    return normalized
 
 
 def save_cornix_fine_keys(

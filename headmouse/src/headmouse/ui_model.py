@@ -23,6 +23,11 @@ from .hotkey import (
     parse_key_event,
     relevant_modifiers,
 )
+from .input_device import (
+    ExcludedDevice,
+    HIDDeviceInfo,
+    excluded_devices_summary,
+)
 from .permissions import PermissionSnapshot, privacy_settings_url
 
 # Tone names used by the AppKit renderer to pick system colours / symbols.
@@ -580,6 +585,7 @@ class WindowSnapshot:
     can_control: bool
     shortcuts: tuple[ShortcutRow, ...] = ()
     shortcut_warning: str = ""
+    guard_excluded_devices: tuple[ExcludedDevice, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -599,6 +605,10 @@ class WindowActions:
     open_privacy_settings: Callable[[str], bool]
     open_project: Callable[[], None]
     save_shortcuts: Callable[[dict[str, str]], str | None] | None = None
+    save_guard_exclusions: (
+        Callable[[tuple[ExcludedDevice, ...]], str | None] | None
+    ) = None
+    list_hid_devices: Callable[[], list[HIDDeviceInfo]] | None = None
 
 
 # Matches the existing English status labels the controller exposes.
@@ -1063,6 +1073,11 @@ def build_window_snapshot(
         f"マウスやトラックパッドを操作したとき、{format_seconds(ctx.input_guard.timeout_ms)}"
         "間カーソルを止めます"
     )
+    excluded_devices = tuple(ctx.input_guard.excluded_devices)
+    if excluded_devices:
+        guard_caption = (
+            f"{guard_caption}（除外中: {excluded_devices_summary(excluded_devices)}）"
+        )
     fine_hotkey = ctx.hotkeys.fine_mode
     fine_caption = "キーを押している間、ゆっくり動かします"
     if fine_hotkey:
@@ -1088,4 +1103,5 @@ def build_window_snapshot(
         can_control=not fatal,
         shortcuts=shortcut_rows(ctx.hotkeys),
         shortcut_warning=" / ".join(ctx.hotkeys.warnings),
+        guard_excluded_devices=excluded_devices,
     )

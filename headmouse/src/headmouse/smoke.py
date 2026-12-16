@@ -28,7 +28,8 @@ def main() -> int:
     from .config import Config
     from .controller import Controller
     from .cursor import ScreenRect, VirtualCursor
-    from .main_window import ShortcutRecorderSheet, create_main_window
+    from .input_device import ExcludedDevice, HIDDeviceInfo
+    from .main_window import DeviceExclusionSheet, ShortcutRecorderSheet, create_main_window
     from .ui_model import (
         WindowActions,
         build_window_snapshot,
@@ -86,6 +87,16 @@ def main() -> int:
     if recorder._window is None:
         raise RuntimeError("shortcut recorder sheet was not created")
     recorder.close()
+    device_sheet = DeviceExclusionSheet.alloc().init()
+    device_sheet._setup(
+        (HIDDeviceInfo(name="Cornix", vendor_id=0xE118, product_id=1),),
+        (ExcludedDevice(name="Cornix", vendor_id=0xE118, product_id=1),),
+        lambda _devices: None,
+        lambda _devices: None,
+    )
+    if device_sheet._window is None:
+        raise RuntimeError("device exclusion sheet was not created")
+    device_sheet.close()
 
     refs = app_menus.install_standard_main_menu(app, on_open_window=noop, on_quit=noop)
     if not refs or refs.get("main_menu") is None:

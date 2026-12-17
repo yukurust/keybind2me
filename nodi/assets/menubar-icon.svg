@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- Monochrome template image for the macOS menu bar:
+       N monogram with nodding motion arcs above and below, no text. -->
+  <g fill="none" stroke="#000000" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 18 49 L 18 16 L 46 49 L 46 16" stroke-width="7"/>
+    <path d="M 21 8.5 Q 32 3.5 43 8.5" stroke-width="3.4"/>
+    <path d="M 21 55.5 Q 32 60.5 43 55.5" stroke-width="3.4"/>
+  </g>
+</svg>

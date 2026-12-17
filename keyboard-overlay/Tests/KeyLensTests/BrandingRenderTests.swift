@@ -29,7 +29,7 @@ final class BrandingRenderTests: XCTestCase {
         XCTAssertFalse(AppInfo.build.isEmpty)
     }
 
-    func testKeyLensIconHasBlackSquareRainbowRingAndKeyboardGlyph() throws {
+    func testKeyLensIconHasBlackSquareRainbowLensAndKeycap() throws {
         let url = try XCTUnwrap(BrandAssets.appIconURL())
         let rep = try XCTUnwrap(NSBitmapImageRep(data: try Data(contentsOf: url)))
         let width = rep.pixelsWide
@@ -42,7 +42,7 @@ final class BrandingRenderTests: XCTestCase {
         XCTAssertLessThan(corner.alpha, 0.05)
 
         // Black interior above the glyph.
-        let interior = try XCTUnwrap(srgb(rep.colorAt(x: 512, y: 240)))
+        let interior = try XCTUnwrap(srgb(rep.colorAt(x: 512, y: 180)))
         XCTAssertGreaterThan(interior.alpha, 0.95)
         XCTAssertLessThan(max(interior.red, interior.green, interior.blue), 0.12)
 
@@ -54,13 +54,19 @@ final class BrandingRenderTests: XCTestCase {
         let right = try XCTUnwrap(srgb(rep.colorAt(x: 950, y: 512)))
         XCTAssertGreaterThan(abs(left.red - right.red) + abs(left.green - right.green) + abs(left.blue - right.blue), 0.4)
 
-        // Keyboard glyph: gradient frame and keycaps.
-        let frameTop = try XCTUnwrap(srgb(rep.colorAt(x: 512, y: 342)))
-        XCTAssertGreaterThan(frameTop.saturation, 0.25)
-        let keycap = try XCTUnwrap(srgb(rep.colorAt(x: 360, y: 446)))
-        XCTAssertGreaterThan(keycap.saturation, 0.25)
-        let gapBetweenKeycaps = try XCTUnwrap(srgb(rep.colorAt(x: 512, y: 470)))
-        XCTAssertLessThan(max(gapBetweenKeycaps.red, gapBetweenKeycaps.green, gapBetweenKeycaps.blue), 0.2)
+        // KeyLens glyph: a rainbow magnifying lens (ring + handle) focusing a keycap.
+        let lensRing = try XCTUnwrap(srgb(rep.colorAt(x: 450, y: 270)))
+        XCTAssertGreaterThan(lensRing.saturation, 0.25, "lens ring should be rainbow colored")
+        let lensHole = try XCTUnwrap(srgb(rep.colorAt(x: 450, y: 315)))
+        XCTAssertLessThan(max(lensHole.red, lensHole.green, lensHole.blue), 0.15)
+        let keycap = try XCTUnwrap(srgb(rep.colorAt(x: 420, y: 410)))
+        XCTAssertGreaterThan(keycap.saturation, 0.25, "keycap inside the lens should be rainbow colored")
+        let gapBetweenKeycapAndLens = try XCTUnwrap(srgb(rep.colorAt(x: 450, y: 340)))
+        XCTAssertLessThan(max(gapBetweenKeycapAndLens.red, gapBetweenKeycapAndLens.green, gapBetweenKeycapAndLens.blue), 0.15)
+        let handle = try XCTUnwrap(srgb(rep.colorAt(x: 658, y: 653)))
+        XCTAssertGreaterThan(handle.saturation, 0.25, "lens handle should be rainbow colored")
+        let outsideGlyph = try XCTUnwrap(srgb(rep.colorAt(x: 820, y: 512)))
+        XCTAssertLessThan(max(outsideGlyph.red, outsideGlyph.green, outsideGlyph.blue), 0.15)
     }
 
     // MARK: - Offscreen renders (monochrome theme)

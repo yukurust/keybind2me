@@ -1,7 +1,7 @@
-# KeyOverlay
+# KeyLens
 
 <p align="center">
-  <img src="docs/screenshots/app-icon.png" width="128" alt="KeyOverlay app icon">
+  <img src="docs/screenshots/keylens-icon.png" width="128" alt="KeyLens app icon">
 </p>
 
 macOS 26（Tahoe）以降向けの、メニューバー常駐型キーボードオーバーレイアプリです。物理キーボードの打鍵に連動して、選択中のレイアウトのキーを画面下部に **Liquid Glass のキー単体オーバーレイ**として表示します。
@@ -54,14 +54,14 @@ macOS 26（Tahoe）以降向けの、メニューバー常駐型キーボード�
 
 ## ダウンロードして使う（GitHub Releases）
 
-1. このリポジトリの **Releases** ページから、最新の `KeyOverlay-<version>.zip` または `KeyOverlay-<version>.dmg` をダウンロードします。
-2. zip を展開するか dmg を開き、`KeyOverlay.app` を `/Applications` などに配置します。
-3. `KeyOverlay.app` を起動します。ad-hoc 署名・未公証のため、初回に Gatekeeper の警告が出る場合があります。Finder で `KeyOverlay.app` を右クリック →「開く」を選ぶか、システム設定の「プライバシーとセキュリティ」から起動を許可してください。
-4. 「入力監視の許可が必要です」と表示されたら、案内に従って **システム設定 > プライバシーとセキュリティ > 入力監視** を開き、**KeyOverlay** を ON にします。一覧にない場合は「+」でアプリを追加してください。
-5. 許可後に KeyOverlay を一度終了して再起動します（またはメニュー／設定の「入力監視を再開始」）。
+1. このリポジトリの **Releases** ページから、最新の `KeyLens-<version>.zip` または `KeyLens-<version>.dmg` をダウンロードします。
+2. zip を展開するか dmg を開き、`KeyLens.app` を `/Applications` などに配置します。
+3. `KeyLens.app` を起動します。ad-hoc 署名・未公証のため、初回に Gatekeeper の警告が出る場合があります。Finder で `KeyLens.app` を右クリック →「開く」を選ぶか、システム設定の「プライバシーとセキュリティ」から起動を許可してください。
+4. 「入力監視の許可が必要です」と表示されたら、案内に従って **システム設定 > プライバシーとセキュリティ > 入力監視** を開き、**KeyLens** を ON にします。一覧にない場合は「+」でアプリを追加してください。
+5. 許可後に KeyLens を一度終了して再起動します（またはメニュー／設定の「入力監視を再開始」）。
 6. キーボードを押すと画面下部中央にオーバーレイが表示されます。メニューバーアイコンから「設定…」を開き、レイアウトやオプションを変更できます。
 
-> **署名について**: このアプリは Apple Developer ID 署名・公証（notarization）を行っていません。ad-hoc 署名のため、アプリを再ビルドして差し替えると macOS が入力監視の許可を無効にすることがあります。その場合はシステム設定で KeyOverlay を OFF → ON し直すか、削除して再追加し、アプリを再起動してください。
+> **署名について**: このアプリは Apple Developer ID 署名・公証（notarization）を行っていません。ad-hoc 署名のため、アプリを再ビルドして差し替えると macOS が入力監視の許可を無効にすることがあります。その場合はシステム設定で KeyLens を OFF → ON し直すか、削除して再追加し、アプリを再起動してください。
 
 > **既存ユーザー向けの変更**: 一般ユーザー向けの既定として、**Vial Raw HID 連携**と **Karabiner-Elements 連携**は既定 OFF になりました。以前と同じ動作にしたい場合は、設定の「入力・連携」またはメニューでそれぞれのトグルを ON にしてください。旧来の Vial HID 監視設定は新しい既定 OFF に合わせて自動移行されません。既存の Cornix LP プリセット・`.vil` ファイル・手動レイヤー・F13〜F19 フォールバックは引き続き利用できます。
 
@@ -69,8 +69,8 @@ macOS 26（Tahoe）以降向けの、メニューバー常駐型キーボード�
 
 1. 初回起動時に `IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)` で入力監視の状態を確認します。未許可の場合は「入力監視の許可が必要です」という簡潔な案内ウィンドウを表示します。
 2. 「許可をリクエスト」を押すか、「システム設定を開く」から **システム設定 > プライバシーとセキュリティ > 入力監視** を開きます。
-3. 一覧で **KeyOverlay** を ON にします（表示されない場合は「+」でアプリを追加）。
-4. KeyOverlay を一度終了して再起動します。許可後に反応しない場合は、メニューまたは設定の「入力監視を再開始」を押してください。
+3. 一覧で **KeyLens** を ON にします（表示されない場合は「+」でアプリを追加）。
+4. KeyLens を一度終了して再起動します。許可後に反応しない場合は、メニューまたは設定の「入力監視を再開始」を押してください。
 
 入力監視以外の権限（アクセシビリティ、画面収録など）は不要です。グローバルショートカット（Carbon `RegisterEventHotKey`）とオプションの Karabiner 設定監視にも追加権限は必要ありません。
 
@@ -114,19 +114,19 @@ macOS 26（Tahoe）以降向けの、メニューバー常駐型キーボード�
 
 ## オプションと設定一覧
 
-設定は `UserDefaults`（bundle id `com.yukurust.KeyOverlay`、未バンドル実行時は標準ドメイン）に保存されます。
+設定は `UserDefaults`（bundle id `com.yukurust.keylens`、未バンドル実行時は標準ドメイン）に保存されます。
 
 | 設定 | 既定 | 説明 | 永続化キー |
 | --- | --- | --- | --- |
-| レイアウト | `standard_jis` | 表示するレイアウト | `keyoverlay.layoutSelection` |
-| フェードアウト時間 | `1.4` 秒 | 最後のキーを離してから非表示になるまで | `keyoverlay.fadeOutDelay` |
-| F13〜F19 レイヤーフォールバック | ON | F13〜F19 押下中を Layer 1〜7 として扱う | `keyoverlay.fallbackFnLayerEnabled` |
-| 手動レイヤー | `0` | 手動選択中のレイヤー | `keyoverlay.manualLayerIndex` |
-| Vial Raw HID 連携 | **OFF** | Cornix LP の Raw HID 監視・Vial 取得・BLE 入力元判定 | `keyoverlay.vialRawHIDEnabled` |
-| Karabiner-Elements 連携 | **OFF** | `karabiner.json` 監視・リマップ・変数レイヤー | `keyoverlay.karabinerIntegrationEnabled` |
-| Vial キーマップ（.vil） | なし | 読み込んだ `.vil` のパス（読み取り専用参照） | `keyoverlay.vialKeymapPath` |
-| カスタムバインディング JSON | なし | 読み込んだカスタム JSON のパス | `keyoverlay.customLayoutPath` |
-| 表示位置 | 保存なし | 位置調整を OFF にした際の座標と画面 ID | `keyoverlay.position.x` / `.y` / `.screenID` / `.hasStored` |
+| レイアウト | `standard_jis` | 表示するレイアウト | `keylens.layoutSelection` |
+| フェードアウト時間 | `1.4` 秒 | 最後のキーを離してから非表示になるまで | `keylens.fadeOutDelay` |
+| F13〜F19 レイヤーフォールバック | ON | F13〜F19 押下中を Layer 1〜7 として扱う | `keylens.fallbackFnLayerEnabled` |
+| 手動レイヤー | `0` | 手動選択中のレイヤー | `keylens.manualLayerIndex` |
+| Vial Raw HID 連携 | **OFF** | Cornix LP の Raw HID 監視・Vial 取得・BLE 入力元判定 | `keylens.vialRawHIDEnabled` |
+| Karabiner-Elements 連携 | **OFF** | `karabiner.json` 監視・リマップ・変数レイヤー | `keylens.karabinerIntegrationEnabled` |
+| Vial キーマップ（.vil） | なし | 読み込んだ `.vil` のパス（読み取り専用参照） | `keylens.vialKeymapPath` |
+| カスタムバインディング JSON | なし | 読み込んだカスタム JSON のパス | `keylens.customLayoutPath` |
+| 表示位置 | 保存なし | 位置調整を OFF にした際の座標と画面 ID | `keylens.position.x` / `.y` / `.screenID` / `.hasStored` |
 
 不正な保存値（未知のレイアウト ID、負のレイヤー番号、0 以下のフェード時間、読めないカスタム JSON など）はクラッシュせず、標準 JIS・0 レイヤー・既定の 1.4 秒などへフォールバックします。
 
@@ -134,7 +134,7 @@ macOS 26（Tahoe）以降向けの、メニューバー常駐型キーボード�
 
 設定の「入力・連携」→「カスタムバインディング JSON」、またはメニューの「カスタムバインディング JSON を読み込む…」から任意の JSON ファイルを読み込めます。ファイルは読み取り専用で参照し、保存するのはパスのみです。読み込みに失敗した場合は現在のレイアウトを維持し、診断情報にエラーを表示します。
 
-同梱サンプル: [`Sources/KeyOverlayCore/Resources/Examples/custom_keyboard_example.json`](Sources/KeyOverlayCore/Resources/Examples/custom_keyboard_example.json)
+同梱サンプル: [`Sources/KeyLensCore/Resources/Examples/custom_keyboard_example.json`](Sources/KeyLensCore/Resources/Examples/custom_keyboard_example.json)
 
 ### トップレベル
 
@@ -276,6 +276,10 @@ ON にすると、`~/.config/karabiner/karabiner.json` を `DispatchSourceFileSy
 - Vial Raw HID 連携を ON にした場合、実機から取得したキーマップはセッション中の表示にのみ使用します（ディスクへは保存しません）。
 - 診断表示・診断 CLI（開発者向け）はデバイス数・コールバック数・`IOReturn`・集計レポート数などを扱います。CLI を明示的に実行した場合に限り、Vial 確認用のキーマップ例や押下セル位置を出力しますが、入力内容をディスクへ保存しません。
 
+## ライセンス
+
+[MIT License](LICENSE) で提供しています。
+
 ## 開発者向け
 
 ### 必要なもの
@@ -287,7 +291,6 @@ ON にすると、`~/.config/karabiner/karabiner.json` を `DispatchSourceFileSy
 ### ビルドとテスト
 
 ```bash
-cd keyboard-overlay
 swift build
 swift test
 ```
@@ -301,14 +304,14 @@ swift test --disable-sandbox
 
 ### 開発用プレビュー（実 HID・権限なしで描画確認）
 
-`KEYOVERLAY_PREVIEW` で隔離された `UserDefaults` とモック HID を使い、オーバーレイだけを表示できます。
+`KEYLENS_PREVIEW` で隔離された `UserDefaults` とモック HID を使い、オーバーレイだけを表示できます。
 
 ```bash
-KEYOVERLAY_PREVIEW=standard swift run KeyOverlay   # 標準 JIS（省略時は standard）
-KEYOVERLAY_PREVIEW=us       swift run KeyOverlay   # 標準 US
-KEYOVERLAY_PREVIEW=magic    swift run KeyOverlay   # Magic Keyboard (JIS)
-KEYOVERLAY_PREVIEW=cornix   swift run KeyOverlay   # Cornix LP (48)（手動レイヤー）
-KEYOVERLAY_PREVIEW=custom   swift run KeyOverlay   # 同梱のカスタム JSON サンプル
+KEYLENS_PREVIEW=standard swift run KeyLens   # 標準 JIS（省略時は standard）
+KEYLENS_PREVIEW=us       swift run KeyLens   # 標準 US
+KEYLENS_PREVIEW=magic    swift run KeyLens   # Magic Keyboard (JIS)
+KEYLENS_PREVIEW=cornix   swift run KeyLens   # Cornix LP (48)（手動レイヤー）
+KEYLENS_PREVIEW=custom   swift run KeyLens   # 同梱のカスタム JSON サンプル
 ```
 
 `--preview standard` のような引数でも指定できます。
@@ -316,18 +319,17 @@ KEYOVERLAY_PREVIEW=custom   swift run KeyOverlay   # 同梱のカスタム JSON 
 ### `.app` バンドルと GitHub Releases 用成果物
 
 ```bash
-cd keyboard-overlay
 ./scripts/build-app.sh
-open dist/KeyOverlay.app
+open dist/KeyLens.app
 ```
 
 `scripts/build-app.sh` は以下を行います。
 
 1. SwiftPM で release ビルド（`CONFIGURATION=debug` で変更可能）
-2. `dist/KeyOverlay.app` を組み立て、実行ファイル・`KeyOverlay_KeyOverlayCore.bundle`（プリセット、サンプル、ブランディング画像）・`AppIcon.icns`・`Info.plist` を配置
+2. `dist/KeyLens.app` を組み立て、実行ファイル・`KeyLens_KeyLensCore.bundle`（プリセット、サンプル、ブランディング画像）・`KeyLens.icns`・`Info.plist` を配置
 3. ネストしたリソースバンドルとアプリ本体を `codesign --force --sign -` で ad-hoc 署名し、`codesign --verify --deep --strict` で検証
-4. `dist/KeyOverlay-<version>.zip` を作成し、展開後のアプリの署名・Info.plist・アイコンを再検証
-5. `dist/KeyOverlay-<version>.dmg` を作成し、`hdiutil verify` で検証（`MAKE_DMG=0` で省略可能）
+4. `dist/KeyLens-<version>.zip` を作成し、展開後のアプリの署名・Info.plist・アイコンを再検証
+5. `dist/KeyLens-<version>.dmg` を作成し、`hdiutil verify` で検証（`MAKE_DMG=0` で省略可能）
 
 主な環境変数:
 
@@ -339,7 +341,7 @@ open dist/KeyOverlay.app
 | `BUILD_NUMBER` | `scripts/Info.plist` の値 | `CFBundleVersion` を上書き |
 | `MAKE_DMG` | `1` | `0` で dmg 作成を省略 |
 | `VERIFY_APP` | `1` | `0` で追加検証を省略 |
-| `KEYOVERLAY_DISABLE_SWIFTPM_SANDBOX` | `0` | `1` で SwiftPM に `--disable-sandbox` を渡す |
+| `KEYLENS_DISABLE_SWIFTPM_SANDBOX` | `0` | `1` で SwiftPM に `--disable-sandbox` を渡す |
 
 **GitHub Releases の作成手順（例）**:
 
@@ -347,9 +349,9 @@ open dist/KeyOverlay.app
 git tag v1.0.0
 git push origin v1.0.0
 gh release create v1.0.0 \
-  keyboard-overlay/dist/KeyOverlay-1.0.0.zip \
-  keyboard-overlay/dist/KeyOverlay-1.0.0.dmg \
-  --title "KeyOverlay 1.0.0" \
+  dist/KeyLens-1.0.0.zip \
+  dist/KeyLens-1.0.0.dmg \
+  --title "KeyLens 1.0.0" \
   --notes "初回公開リリース。標準キーボード JIS/US に対応し、Vial / Karabiner 連携は既定 OFF のオプションに変更しました。"
 ```
 
@@ -357,27 +359,26 @@ gh release create v1.0.0 \
 
 ### アイコンとブランディング
 
-- アプリアイコン: `Resources/AppIcon.icns`、元データ `Resources/AppIcon-1024.png`、SVG ソース [`Resources/IconSources/KeyOverlayIcon.svg`](Resources/IconSources/KeyOverlayIcon.svg)
-- メニューバー用テンプレート画像: [`Resources/IconSources/MenuBarIconTemplate.svg`](Resources/IconSources/MenuBarIconTemplate.svg) から生成した PNG（`Sources/KeyOverlayCore/Resources/Branding/`）
+- アプリアイコン: `Resources/KeyLens.icns`、元データ `Resources/KeyLensIcon-1024.png`、SVG ソース [`Resources/IconSources/KeyLensIcon.svg`](Resources/IconSources/KeyLensIcon.svg)
+- メニューバー用テンプレート画像: [`Resources/IconSources/KeyLensMenuBarIconTemplate.svg`](Resources/IconSources/KeyLensMenuBarIconTemplate.svg) から生成した PNG（`Sources/KeyLensCore/Resources/Branding/`）
 - 再生成: `./scripts/make-icon.sh`（`rsvg-convert`、`sips`、`iconutil` を使用）
-- `scripts/Info.plist` の `CFBundleIconFile` / `CFBundleIconName` は `AppIcon` を指定しています。
+- `scripts/Info.plist` の `CFBundleIconFile` / `CFBundleIconName` は `KeyLens` を指定しています。
 
 ### QA 用の環境変数
 
 | 変数 | 説明 |
 | --- | --- |
-| `KEYOVERLAY_OPEN_SETTINGS=general\|appearance\|integrations\|about` | 起動時に設定ウィンドウを指定タブで開く（`--settings` 引数も可） |
-| `KEYOVERLAY_APPEARANCE=light\|dark` | ライト／ダーク外観を強制（スクリーンショット確認用） |
-| `KEYOVERLAY_DISABLE_PERMISSION_ALERT=1` | 初回の権限案内ウィンドウを抑止 |
-| `KEYOVERLAY_SCREENSHOT_DIR=/path/to/dir` | `swift test --filter testExportScreenshotsWhenRequested` でオフスクリーン描画のスクリーンショットを書き出す |
+| `KEYLENS_OPEN_SETTINGS=general\|appearance\|integrations\|about` | 起動時に設定ウィンドウを指定タブで開く（`--settings` 引数も可） |
+| `KEYLENS_APPEARANCE=light\|dark` | ライト／ダーク外観を強制（スクリーンショット確認用） |
+| `KEYLENS_DISABLE_PERMISSION_ALERT=1` | 初回の権限案内ウィンドウを抑止 |
+| `KEYLENS_SCREENSHOT_DIR=/path/to/dir` | `swift test --filter testExportScreenshotsWhenRequested` でオフスクリーン描画のスクリーンショットを書き出す |
 
 ### 診断 CLI（開発者向け）
 
 同じ `IOKitKeyboardMonitor` / `IOKitRawHIDTransport` / `VialRawHIDService` を使って、標準 HID のデバイス列挙、`IOHIDManagerOpen` の戻り値、値／キーコールバック数、Raw HID のオープン結果、Vial unlock 状態、レイヤー数とキーコード例、行列の押下セル変化、応答選別カウンタを確認できます（入力内容は保存しません）。
 
 ```bash
-cd keyboard-overlay
-swift run KeyOverlayHIDDiagnose 30
+swift run KeyLensHIDDiagnose 30
 ```
 
 診断 CLI は Raw HID / Vial を直接確認する開発者向けツールです。一般ユーザーは設定／メニューの「状態と診断」で状態を確認できます。
@@ -385,24 +386,25 @@ swift run KeyOverlayHIDDiagnose 30
 ## ファイル構成
 
 ```
-keyboard-overlay/
-├── Package.swift                        # Swift Package（macOS 26+、KeyOverlayCore + KeyOverlay + KeyOverlayHIDDiagnose）
+.
+├── Package.swift                        # Swift Package（macOS 26+、KeyLensCore + KeyLens + KeyLensHIDDiagnose）
+├── LICENSE                              # MIT License
 ├── README.md
 ├── docs/screenshots/                    # README 用スクリーンショット
 ├── Resources/
-│   ├── AppIcon.icns                     # アプリアイコン（全サイズ）
-│   ├── AppIcon-1024.png
+│   ├── KeyLens.icns                     # アプリアイコン（全サイズ）
+│   ├── KeyLensIcon-1024.png
 │   └── IconSources/                     # SVG ソース（アプリアイコン / メニューバーテンプレート）
 ├── scripts/
 │   ├── build-app.sh                     # .app / zip / dmg 生成・ad-hoc 署名・検証
 │   ├── make-icon.sh                     # SVG から icns / PNG を再生成
-│   └── Info.plist                       # Info.plist テンプレート（LSUIElement / AppIcon）
+│   └── Info.plist                       # Info.plist テンプレート（LSUIElement / KeyLens）
 ├── Sources/
-│   ├── KeyOverlay/
-│   │   └── KeyOverlayApp.swift          # @main SwiftUI App、MenuBarExtra（テンプレートアイコン）
-│   ├── KeyOverlayHIDDiagnose/
+│   ├── KeyLens/
+│   │   └── KeyLensApp.swift          # @main SwiftUI App、MenuBarExtra（テンプレートアイコン）
+│   ├── KeyLensHIDDiagnose/
 │   │   └── main.swift                   # 実機 HID / Vial 診断 CLI
-│   └── KeyOverlayCore/
+│   └── KeyLensCore/
 │       ├── Models/
 │       │   ├── HIDTypes.swift           # HIDDeviceInfo, KeyboardHIDEvent, MatrixPosition
 │       │   ├── KeyLayout.swift          # JSON スキーマ、KeyDefinition、KeyLayoutPreset、LayoutGeometry
@@ -448,8 +450,8 @@ keyboard-overlay/
 │       └── Resources/
 │           ├── Presets/                 # standard_jis.json / standard_us.json / magic_keyboard_jis.json / cornix_lp_48.json
 │           ├── Examples/                # custom_keyboard_example.json
-│           └── Branding/                # AppIcon-1024.png / MenuBarIconTemplate*.png
-└── Tests/KeyOverlayTests/
+│           └── Branding/                # KeyLensIcon-1024.png / KeyLensMenuBarIconTemplate*.png
+└── Tests/KeyLensTests/
     ├── JISTests.swift                   # JIS / US ラベル、HID usage 対応
     ├── PresetTests.swift                # 同梱プリセットの完全性、座標、スキーマ検証
     ├── VialTests.swift                  # .vil パーサー、レイヤー解決、Vial プロトコル
@@ -468,7 +470,6 @@ keyboard-overlay/
 ## テスト
 
 ```bash
-cd keyboard-overlay
 swift test
 ```
 
@@ -482,14 +483,14 @@ swift test
 - カスタム JSON の読み込み、レイヤー、`hidUsage` による長押しレイヤー、任意ラベル、部分レイヤーのフォールバック、不正 JSON 時の維持・リセット
 - 設定の `UserDefaults` 永続化と、不正値・存在しないカスタム JSON からのフォールバック
 - 新アイコンの黒スクエア・レインボーリング・キーボードグリフ、テンプレートのメニューバー画像、設定／権限案内／オーバーレイのオフスクリーン描画（ライト／ダーク）
-- `dist/KeyOverlay.app` が存在する場合の Info.plist・アイコン・codesign 済みバンドルの起動確認（未ビルド時はスキップ）
+- `dist/KeyLens.app` が存在する場合の Info.plist・アイコン・codesign 済みバンドルの起動確認（未ビルド時はスキップ）
 
 カバレッジ確認やスクリーンショット再生成は、ビルド済みアプリと以下のテストで行えます。
 
 ```bash
 ./scripts/build-app.sh
 swift test                                               # 全テスト + built app smoke test
-KEYOVERLAY_SCREENSHOT_DIR="$HOME/Downloads/KeyOverlay-screenshots" \
+KEYLENS_SCREENSHOT_DIR="$HOME/Downloads/KeyLens-screenshots" \
   swift test --filter testExportScreenshotsWhenRequested  # オフスクリーン版スクリーンショット
 ```
 
@@ -499,7 +500,7 @@ KEYOVERLAY_SCREENSHOT_DIR="$HOME/Downloads/KeyOverlay-screenshots" \
 - **macOS 26 以降専用**: Liquid Glass API のため、macOS 15 以前では動作しません。
 - **非 App Sandbox 前提**: グローバル HID 監視とオプションの Raw HID / Karabiner 設定監視のためサンドボックス化していません。entitlements は付与していません。
 - **Vial Raw HID が開けない環境**: BLE 接続制約やファームウェアの違いで Usage Page `0xFF60` / Usage `0x61` が開けないことがあります。その場合は F13〜F19 フォールバック（Vial ON かつ Raw HID 未接続時）または手動レイヤー切替を使ってください。Cornix LP のマトリクスは 8x7 固定、Vial プロトコルは 32 バイトレポート前提です。
-- **Vial ロック中**: Vial ファームウェアのロック中は VIA コマンドが無効なため、行列・キーマップは取得できません。KeyOverlay は自動アンロックせず、ロック中と解除コンボを表示して約 1 秒ごとに再確認します。解除後に自動再開します。
+- **Vial ロック中**: Vial ファームウェアのロック中は VIA コマンドが無効なため、行列・キーマップは取得できません。KeyLens は自動アンロックせず、ロック中と解除コンボを表示して約 1 秒ごとに再確認します。解除後に自動再開します。
 - **Karabiner が物理デバイスを排他使用中の自動判定**: 物理イベントは Karabiner の仮想キーボード経由になるため、HID デバイス名から元の物理キーボードを区別できません。Vial Raw HID 連携 ON の場合は Cornix BLE キーボードの `HandleReportCount` 差分（または Raw HID マトリクス）で判定します。判定できない環境ではメニューでレイアウトを手動固定してください。
 - **Karabiner の未対応範囲**: `from.simultaneous`、`frontmost_application_if/unless` などの未対応条件を含むマニピュレータは一致しません。`type` が `basic` 以外、`to_delayed_action`、遅延タイミング評価、`fn_function_keys` のラベル反映は未対応です。`devices` の全デバイス向け（identifiers 空）は無視されます。
 - **古い Headmouse / `vial.rocks` との併用**: 旧排他版 Headmouse が Raw HID を排他使用している間は Vial の Raw HID 接続ができません。排他クライアント名が診断に表示され、Vial オプションを ON にしていればバックオフ再試行します。`vial.rocks`（WebHID）使用中は Vial Raw HID 連携を OFF にしてください。

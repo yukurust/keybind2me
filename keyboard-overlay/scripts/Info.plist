@@ -5,19 +5,19 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>ja</string>
 	<key>CFBundleDisplayName</key>
-	<string>KeyOverlay</string>
+	<string>KeyLens</string>
 	<key>CFBundleExecutable</key>
-	<string>KeyOverlay</string>
+	<string>KeyLens</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.yukurust.KeyOverlay</string>
+	<string>com.yukurust.keylens</string>
 	<key>CFBundleIconFile</key>
-	<string>AppIcon</string>
+	<string>KeyLens</string>
 	<key>CFBundleIconName</key>
-	<string>AppIcon</string>
+	<string>KeyLens</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>KeyOverlay</string>
+	<string>KeyLens</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

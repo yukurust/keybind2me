@@ -2,19 +2,19 @@
 import PackageDescription
 
 let package = Package(
-    name: "KeyOverlay",
+    name: "KeyLens",
     platforms: [
         .macOS(.v26)
     ],
     products: [
-        .executable(name: "KeyOverlay", targets: ["KeyOverlay"]),
-        .executable(name: "KeyOverlayHIDDiagnose", targets: ["KeyOverlayHIDDiagnose"]),
-        .library(name: "KeyOverlayCore", targets: ["KeyOverlayCore"])
+        .executable(name: "KeyLens", targets: ["KeyLens"]),
+        .executable(name: "KeyLensHIDDiagnose", targets: ["KeyLensHIDDiagnose"]),
+        .library(name: "KeyLensCore", targets: ["KeyLensCore"])
     ],
     targets: [
         .target(
-            name: "KeyOverlayCore",
-            path: "Sources/KeyOverlayCore",
+            name: "KeyLensCore",
+            path: "Sources/KeyLensCore",
             resources: [
                 .copy("Resources/Presets"),
                 .copy("Resources/Examples"),
@@ -28,19 +28,19 @@ let package = Package(
             ]
         ),
         .executableTarget(
-            name: "KeyOverlay",
-            dependencies: ["KeyOverlayCore"],
-            path: "Sources/KeyOverlay"
+            name: "KeyLens",
+            dependencies: ["KeyLensCore"],
+            path: "Sources/KeyLens"
         ),
         .executableTarget(
-            name: "KeyOverlayHIDDiagnose",
-            dependencies: ["KeyOverlayCore"],
-            path: "Sources/KeyOverlayHIDDiagnose"
+            name: "KeyLensHIDDiagnose",
+            dependencies: ["KeyLensCore"],
+            path: "Sources/KeyLensHIDDiagnose"
         ),
         .testTarget(
-            name: "KeyOverlayTests",
-            dependencies: ["KeyOverlayCore"],
-            path: "Tests/KeyOverlayTests"
+            name: "KeyLensTests",
+            dependencies: ["KeyLensCore"],
+            path: "Tests/KeyLensTests"
         )
     ]
 )

@@ -1,0 +1,6 @@
+[submodule "nodi"]
+	path = nodi
+	url = https://github.com/yukurust/nodi.git
+[submodule "keylens"]
+	path = keylens
+	url = https://github.com/yukurust/keylens.git

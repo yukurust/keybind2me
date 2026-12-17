@@ -140,7 +140,7 @@ AeroSpace で選んだ前面ウィンドウの中を操作します。`WezTerm` 
 ## そのほかのアプリ
 
 - **Nodi** — 頭の向きだけで macOS のカーソルを動かすアプリ（カメラとアクセシビリティだけで即使える一般向け配布版あり）。詳しくは [`nodi/README.md`](nodi/README.md) を参照してください。
-- **KeyOverlay** — 物理キーボードの打鍵を画面上に表示するメニューバー常駐アプリ。詳しくは [`keyboard-overlay/README.md`](keyboard-overlay/README.md) を参照してください。
+- **KeyLens** — 物理キーボードの打鍵やレイヤーを画面上に表示するメニューバー常駐アプリ。詳しくは [`keylens/README.md`](keylens/README.md) を参照してください。
 
 ---
 

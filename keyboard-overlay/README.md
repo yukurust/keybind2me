@@ -231,6 +231,8 @@ macOS 26（Tahoe）以降向けの、メニューバー常駐型キーボード�
 
 **既定では OFF** です。OFF の間は Raw HID 用の `IOHIDManager` を生成・オープンせず、`0xFF60/0x61` への Vial リクエストも送信せず、Cornix BLE レポートカウンタも読み取りません。入力監視の権限だけで動作します。
 
+**ON にすると、レイアウトが標準キーボード (JIS / US) のままなら自動的に「自動判定」へ切り替わります。** Cornix LP の自動判定は「自動判定」レイアウトでのみ動作するため、Vial Raw HID 連携を ON にしたときに標準レイアウトのままだと Cornix LP が 48 キーレイアウトへ切り替わらないためです。既に Vial が ON の状態で設定やメニューから明示的に標準キーボードを選び直した場合は、その選択を維持しつつ「自動判定に切り替える」案内を表示します。Cornix LP / Magic Keyboard / カスタム JSON を手動選択している場合は、その選択を変更しません。
+
 ON にすると、既存の Cornix LP / Vial 連携が有効になります。
 
 - **Raw HID 共有** — 専用の `IOHIDManager`（Usage Page `0xFF60` / Usage `0x61`）を非排他（`kIOHIDOptionsTypeNone`）で開き、Headmouse / CornixShow などと同じインターフェースを共有します。`IOHIDManagerOpen` が `kIOReturnExclusiveAccess` 等で失敗した場合は、詳細（IOReturn と排他クライアント）を状態に残しつつ 0.5 秒〜最大 5 秒の指数バックオフで再試行します。オーバーレイ表示時やメニューの「Raw HID を再接続（Vial 再取得）」でも即時再試行します。

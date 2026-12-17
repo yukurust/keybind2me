@@ -68,6 +68,14 @@ public final class AppModel: ObservableObject {
         didSet {
             guard oldValue != vialRawHIDEnabled else { return }
             settings.vialRawHIDEnabled = vialRawHIDEnabled
+            // Turning Vial Raw HID integration ON enables Cornix LP source
+            // detection, which only runs in automatic layout mode. If the
+            // generic standard layout is still selected, switch to automatic
+            // so Cornix LP / Magic Keyboard are detected without extra setup.
+            if !oldValue, vialRawHIDEnabled,
+               Self.shouldSwitchToAutomaticLayoutForVial(layoutSelection) {
+                layoutSelection = .automatic
+            }
             applyVialMonitoringChange()
         }
     }
@@ -179,7 +187,19 @@ public final class AppModel: ObservableObject {
         self.cornixDefaultKeymap = fallbackKeymap
         self.vialKeymaps[.cornixLP42] = fallbackKeymap
 
-        let selection = store.layoutSelection
+        let storedSelection = store.layoutSelection
+        let selection: LayoutSelection
+        if store.vialRawHIDEnabled,
+           Self.shouldSwitchToAutomaticLayoutForVial(storedSelection) {
+            // Existing/upgraded installs may have Vial enabled while the
+            // layout choice is still the default standard JIS/US. Automatic
+            // detection is required for Cornix LP behind Karabiner's virtual
+            // keyboard, so normalize it on launch as well.
+            selection = .automatic
+            store.layoutSelection = .automatic
+        } else {
+            selection = storedSelection
+        }
         self.layoutSelection = selection
         let initialLayout = selection.presetID ?? .standardJIS
         self.activeLayoutID = initialLayout
@@ -403,6 +423,18 @@ public final class AppModel: ObservableObject {
             description: "missing preset",
             keys: []
         )
+    }
+
+    /// True when Vial Raw HID integration is ON but the generic standard layout
+    /// is still selected, which disables Cornix LP automatic detection. The
+    /// settings window and menu surface this to offer a one-click switch to
+    /// automatic layout.
+    public var recommendsAutomaticLayoutForVial: Bool {
+        vialRawHIDEnabled && Self.shouldSwitchToAutomaticLayoutForVial(layoutSelection)
+    }
+
+    private static func shouldSwitchToAutomaticLayoutForVial(_ selection: LayoutSelection) -> Bool {
+        selection == .standardJIS || selection == .standardUS
     }
 
     public var isKarabinerWatcherActive: Bool {

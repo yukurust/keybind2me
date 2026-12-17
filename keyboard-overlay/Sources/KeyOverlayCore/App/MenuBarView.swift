@@ -55,6 +55,12 @@ public struct MenuBarView: View {
                 }
             }
         }
+        if model.recommendsAutomaticLayoutForVial {
+            Text("Vial Raw HID 連携 ON: レイアウトが標準キーボードのため Cornix LP を自動判定しません")
+            Button("レイアウトを自動判定に切り替える") {
+                model.layoutSelection = .automatic
+            }
+        }
 
         Menu("手動レイヤー: \(model.manualLayerIndex)（全 \(max(1, model.layerCount)) レイヤー）") {
             Button("前のレイヤー  \(shortcut(.previousLayer))") {

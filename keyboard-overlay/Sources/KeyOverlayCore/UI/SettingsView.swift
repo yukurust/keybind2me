@@ -254,8 +254,40 @@ public struct SettingsView: View {
                         infoPill(label: "デバイス", value: device)
                     }
                 }
+                if model.recommendsAutomaticLayoutForVial {
+                    HStack(alignment: .center, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(BrandPalette.textPrimary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Vial Raw HID 連携が ON です")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(BrandPalette.textPrimary)
+                            Text("レイアウトが標準キーボードのままのため、Cornix LP の自動判定が働きません。自動判定に切り替えると、Cornix LP を打鍵したときに 48 キーレイアウトへ自動で切り替わります。")
+                                .font(BrandTypography.small)
+                                .foregroundStyle(BrandPalette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Button("自動判定に切り替える") {
+                            model.layoutSelection = .automatic
+                        }
+                        .buttonStyle(.brandPrimary)
+                    }
+                    .padding(10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(BrandPalette.controlBackground)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(BrandPalette.controlBorder, lineWidth: 1)
+                    )
+                }
                 if model.layoutSelection == .automatic {
-                    Text("自動判定は接続・打鍵したデバイスに合わせて Magic Keyboard / Cornix LP を切り替えます。汎用レイアウトを固定したい場合は「標準キーボード (JIS)」または「標準キーボード (US)」を選択してください。")
+                    Text(model.vialRawHIDEnabled
+                        ? "Vial Raw HID 連携が ON のため、接続・打鍵したデバイスに合わせて Cornix LP / Magic Keyboard を自動で切り替えます（Cornix LP は 48 キーレイアウトで表示）。"
+                        : "自動判定は接続・打鍵したデバイスに合わせて Magic Keyboard / Cornix LP を切り替えます。汎用レイアウトを固定したい場合は「標準キーボード (JIS)」または「標準キーボード (US)」を選択してください。")
                         .font(BrandTypography.small)
                         .foregroundStyle(BrandPalette.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -406,6 +438,28 @@ public struct SettingsView: View {
                     } else {
                         statusLine("Raw HID は未使用です（標準キーボード入力のみ）。")
                     }
+                }
+                if model.recommendsAutomaticLayoutForVial {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text("レイアウトが標準キーボードのままです。Cornix LP を自動で表示するには自動判定に切り替えてください。")
+                            .font(BrandTypography.small)
+                            .foregroundStyle(BrandPalette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Button("自動判定に切り替える") {
+                            model.layoutSelection = .automatic
+                        }
+                        .buttonStyle(.brandSecondary)
+                    }
+                    .padding(10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(BrandPalette.controlBackground)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(BrandPalette.controlBorder, lineWidth: 1)
+                    )
                 }
                 HStack(spacing: 8) {
                     Button("Raw HID を再接続（Vial 再取得）") {

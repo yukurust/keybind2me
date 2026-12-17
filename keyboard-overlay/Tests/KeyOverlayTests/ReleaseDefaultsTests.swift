@@ -529,8 +529,11 @@ final class ReleaseDefaultsTests: XCTestCase {
         defer { model.stop() }
         XCTAssertTrue(model.vialRawHIDEnabled)
         XCTAssertTrue(model.karabinerIntegrationEnabled)
-        XCTAssertEqual(model.layoutSelection, .standardUS)
-        XCTAssertEqual(model.activeLayoutID, .standardUS)
+        // Vial ON with a persisted generic standard layout normalizes to
+        // automatic detection so Cornix LP is recognized on launch.
+        XCTAssertEqual(model.layoutSelection, .automatic)
+        XCTAssertEqual(model.activeLayoutID, .standardJIS)
+        XCTAssertEqual(SettingsStore(defaults: defaults).layoutSelection, .automatic)
         model.start()
         XCTAssertEqual(transport.startCount, 1)
     }
@@ -564,20 +567,198 @@ final class ReleaseDefaultsTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = makeModel(defaults: defaults)
         defer { model.stop() }
-        model.layoutSelection = .standardUS
         model.vialRawHIDEnabled = true
+        XCTAssertEqual(model.layoutSelection, .automatic)
         model.karabinerIntegrationEnabled = true
+        // An explicit standard selection after Vial ON is allowed and surfaces
+        // the automatic-layout recommendation in the UI.
+        model.layoutSelection = .standardUS
         model.fallbackFnLayerEnabled = false
         model.setFadeOutDelay(3.0)
         model.positionAdjustmentEnabled = true
         model.positionAdjustmentEnabled = false
         model.selectManualLayer(0)
 
+        XCTAssertTrue(model.recommendsAutomaticLayoutForVial)
         let store = SettingsStore(defaults: defaults)
         XCTAssertEqual(store.layoutSelection, .standardUS)
         XCTAssertTrue(store.vialRawHIDEnabled)
         XCTAssertTrue(store.karabinerIntegrationEnabled)
         XCTAssertFalse(store.fallbackFnLayerEnabled)
         XCTAssertEqual(store.fadeOutDelay, 3.0, accuracy: 0.0001)
+    }
+
+    // MARK: - Vial ON automatic layout migration
+
+    private static let virtualKeyboard = HIDDeviceInfo(
+        vendorID: 0x05AC,
+        productID: 0x024F,
+        productName: "Karabiner DriverKit VirtualHIDKeyboard 1.8.0",
+        manufacturer: "pqrs.org"
+    )
+
+    private func keyEvent(
+        usage: UInt32,
+        isDown: Bool,
+        device: HIDDeviceInfo,
+        timestamp: TimeInterval = Date().timeIntervalSince1970
+    ) -> KeyboardHIDEvent {
+        KeyboardHIDEvent(
+            device: device,
+            usagePage: 0x07,
+            usage: usage,
+            value: isDown ? 1 : 0,
+            isDown: isDown,
+            timestamp: timestamp
+        )
+    }
+
+    func testTurningVialOnFromDefaultStandardSwitchesToAutomaticAndPersists() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        let model = makeModel(defaults: defaults, monitor: monitor, transport: transport)
+        defer { model.stop() }
+
+        XCTAssertEqual(model.layoutSelection, .standardJIS)
+        XCTAssertFalse(model.recommendsAutomaticLayoutForVial)
+        model.start()
+
+        // Turning Vial ON from the default standard JIS layout must enable
+        // automatic detection automatically.
+        model.vialRawHIDEnabled = true
+        XCTAssertEqual(model.layoutSelection, .automatic)
+        XCTAssertFalse(model.recommendsAutomaticLayoutForVial)
+        XCTAssertEqual(SettingsStore(defaults: defaults).layoutSelection, .automatic)
+        XCTAssertEqual(transport.startCount, 1)
+
+        // Same behavior when the generic US layout was selected while Vial was OFF.
+        model.vialRawHIDEnabled = false
+        model.layoutSelection = .standardUS
+        XCTAssertEqual(model.layoutSelection, .standardUS)
+        model.vialRawHIDEnabled = true
+        XCTAssertEqual(model.layoutSelection, .automatic)
+        XCTAssertEqual(SettingsStore(defaults: defaults).layoutSelection, .automatic)
+
+        // A manual standard choice while Vial is ON is preserved, but the model
+        // recommends automatic layout so the UI can guide the user.
+        model.layoutSelection = .standardJIS
+        XCTAssertEqual(model.layoutSelection, .standardJIS)
+        XCTAssertTrue(model.recommendsAutomaticLayoutForVial)
+        model.layoutSelection = .standardUS
+        XCTAssertTrue(model.recommendsAutomaticLayoutForVial)
+        model.layoutSelection = .automatic
+        XCTAssertFalse(model.recommendsAutomaticLayoutForVial)
+
+        // Manual non-standard layouts (Cornix / Magic / custom) are not changed.
+        model.layoutSelection = .cornixLP42
+        model.vialRawHIDEnabled = false
+        model.vialRawHIDEnabled = true
+        XCTAssertEqual(model.layoutSelection, .cornixLP42)
+        XCTAssertFalse(model.recommendsAutomaticLayoutForVial)
+    }
+
+    func testPersistedVialOnWithoutLayoutStartsAutomaticAndDetectsCornix48Keys() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Simulate the owner report: Vial is ON, layoutSelection was never saved.
+        defaults.set(true, forKey: SettingsKey.vialRawHIDEnabled)
+        defaults.removeObject(forKey: SettingsKey.layoutSelection)
+
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        let counter = MockCornixKeyboardReportCounter(
+            sample: CornixReportCounterSample(serviceID: 7, reportCount: 100)
+        )
+        let model = makeModel(defaults: defaults, monitor: monitor, transport: transport, counter: counter)
+        defer { model.stop() }
+
+        XCTAssertTrue(model.vialRawHIDEnabled)
+        XCTAssertEqual(model.layoutSelection, .automatic)
+        XCTAssertEqual(model.activeLayoutID, .standardJIS)
+        XCTAssertEqual(SettingsStore(defaults: defaults).layoutSelection, .automatic)
+        XCTAssertFalse(model.recommendsAutomaticLayoutForVial)
+
+        model.start()
+        XCTAssertEqual(transport.startCount, 1)
+        XCTAssertEqual(monitor.startCount, 1)
+
+        // Cornix LP typing behind Karabiner's virtual keyboard increments the
+        // BLE report counter, so automatic detection switches to Cornix LP (48).
+        counter.sampleValue = CornixReportCounterSample(serviceID: 7, reportCount: 102)
+        monitor.onEvent?(keyEvent(usage: 0x14, isDown: true, device: Self.virtualKeyboard)) // Q
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        XCTAssertEqual(model.currentPreset.keys.count, 48)
+        XCTAssertEqual(model.layerCount, 10)
+        XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "Q")
+        XCTAssertEqual(model.keyPresentation(for: "L01")?.isPressed, true)
+        XCTAssertTrue(model.keyboardSourceStatusText.contains("Cornix LP"))
+        monitor.onEvent?(keyEvent(usage: 0x14, isDown: false, device: Self.virtualKeyboard))
+    }
+
+    func testVialAndKarabinerOnAutoDetectsCornixAndShows48KeysThenMagic() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KeyOverlayAutoKarabiner-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configURL = directory.appendingPathComponent("karabiner.json")
+        try Data("{}".utf8).write(to: configURL)
+        var loaderCalls = 0
+        let loader: (URL) throws -> KarabinerConfig = { url in
+            loaderCalls += 1
+            let data = try Data(contentsOf: url)
+            return try KarabinerParser.parse(data: data)
+        }
+        defaults.set(true, forKey: SettingsKey.vialRawHIDEnabled)
+        defaults.set(true, forKey: SettingsKey.karabinerIntegrationEnabled)
+        defaults.removeObject(forKey: SettingsKey.layoutSelection)
+
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        let counter = MockCornixKeyboardReportCounter(
+            sample: CornixReportCounterSample(serviceID: 9, reportCount: 200)
+        )
+        let model = makeModel(
+            defaults: defaults,
+            monitor: monitor,
+            transport: transport,
+            counter: counter,
+            karabinerFileURL: configURL,
+            karabinerConfigLoader: loader
+        )
+        defer { model.stop() }
+
+        XCTAssertEqual(model.layoutSelection, .automatic)
+        XCTAssertTrue(model.vialRawHIDEnabled)
+        XCTAssertTrue(model.karabinerIntegrationEnabled)
+        model.start()
+        XCTAssertTrue(model.isKarabinerWatcherActive)
+        XCTAssertGreaterThanOrEqual(loaderCalls, 1)
+        XCTAssertEqual(transport.startCount, 1)
+
+        // Cornix LP behind the Karabiner virtual keyboard -> Cornix LP (48 keys).
+        counter.sampleValue = CornixReportCounterSample(serviceID: 9, reportCount: 203)
+        monitor.onEvent?(keyEvent(usage: 0x14, isDown: true, device: Self.virtualKeyboard)) // Q
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        XCTAssertEqual(model.currentPreset.keys.count, 48)
+        XCTAssertEqual(model.layerCount, 10)
+        XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "Q")
+        XCTAssertEqual(model.keyPresentation(for: "L01")?.isPressed, true)
+        XCTAssertTrue(model.keyboardSourceStatusText.contains("Cornix LP"))
+        monitor.onEvent?(keyEvent(usage: 0x14, isDown: false, device: Self.virtualKeyboard))
+
+        // After the attribution window, an unchanged BLE counter means another
+        // keyboard (Magic Keyboard) -> automatic layout switches back.
+        try? await Task.sleep(nanoseconds: 40_000_000)
+        monitor.onEvent?(keyEvent(usage: 0x16, isDown: true, device: Self.virtualKeyboard)) // S
+        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+        XCTAssertEqual(model.currentPreset.keys.count, 81)
+        XCTAssertEqual(model.keyPresentation(for: "s")?.mainLabel, "S")
+        XCTAssertEqual(model.keyPresentation(for: "s")?.isPressed, true)
+        XCTAssertTrue(model.keyboardSourceStatusText.contains("Magic Keyboard"))
+        monitor.onEvent?(keyEvent(usage: 0x16, isDown: false, device: Self.virtualKeyboard))
     }
 }

@@ -50,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/yukurust/keybind2me/main/install.sh
 ### インストーラが行う処理
 1. `~/repos/github/keybind2me` に本リポジトリを clone（または最新化）
 2. `~/.aerospace.toml` および `~/.config/wezterm/` にシンボリックリンクを作成
-3. `hud.swift` / `cheatsheet.swift` をネイティブコンパイルして `~/.config/aerospace/` に配置
+3. HUD を `~/.config/aerospace/` に配置し、チートシートが未導入なら `/Applications/Keybind2me.app` をインストール
 4. `JankyBorders` (`borders`) をインストール（Homebrew 失敗時はソースから自動ビルド）
 5. AeroSpace の設定を即時リロードし、`borders` を起動
 6. `vimium/key-mappings` を `~/.config/aerospace/vimium-key-mappings` にリンクし、Zen が終了していれば Vimium に書き込む
@@ -73,17 +73,11 @@ curl -fsSL https://raw.githubusercontent.com/yukurust/keybind2me/main/install.sh
   色や太さを永続変更したい場合は [`aerospace/aerospace.toml`](aerospace/aerospace.toml) の `after-startup-command` を編集して `aerospace reload-config`（および `killall borders` 後に再起動）してください。
 - **マウス追従**: `Option + H/J/K/L` などでフォーカスを移動すると、マウスカーソルが自動で移動先ウィンドウの中央（`move-mouse window-lazy-center`）へ追従します。
 
-### 2. チートシートウィジェットの起動・終了
-Dock の左右に、同じガラス枠でキーバインド一覧を表示します。左が AeroSpace / WezTerm、右が Vimium です。
+### 2. チートシートの起動と終了
 
-```bash
-# 起動
-nohup ~/.config/aerospace/cheatsheet >/dev/null 2>&1 &
+Finder や Raycast で「Keybind2me」を開くと、AeroSpace、WezTerm、Vimium のキーを検索できます。もう一度開くか Esc を押すと検索画面が閉じ、Dock の左右に一覧が残ります。アプリを終了するには検索画面で ⌘Q を押します。
 
-# 終了
-killall cheatsheet
-```
-※ Dock のアイコン数やサイズ変更、`システム設定 > 外観 > Liquid Glass` の透明度変更に自動で追従します。右側の文言は `vimium/key-mappings` 先頭の `sheet:` 行です。
+[単体での導入方法と操作ガイド](cheatsheet/README.md)
 
 ### 3. Vimium のキーを変える
 [`vimium/key-mappings`](vimium/key-mappings) を編集します。`unmapAll` より下に書いた割り当てだけが有効です。反映するには Zen を終了してから次を実行します。

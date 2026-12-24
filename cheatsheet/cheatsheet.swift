@@ -40,7 +40,7 @@ enum VimiumSheet {
             title: "スクロール",
             titleColor: palette[0],
             items: [
-                CheatSheetItem(key: "j/k/h/l", detail: "スクロール"),
+                CheatSheetItem(key: "k/t/n/s", detail: "スクロール"),
                 CheatSheetItem(key: "gg / G", detail: "先頭 / 末尾"),
                 CheatSheetItem(key: "d / u", detail: "半ページ"),
                 CheatSheetItem(key: "f / F", detail: "リンクを開く"),
@@ -59,8 +59,8 @@ enum VimiumSheet {
     ]
 
     static func load() -> [CheatSheetSection] {
-        guard let text = read(), !parse(text).isEmpty else { return fallback }
-        return parse(text)
+        let sections = read().map(parse) ?? []
+        return sections.isEmpty ? fallback : sections
     }
 
     static func sourceURL() -> URL? {
@@ -322,45 +322,48 @@ final class CheatSheetPlate {
     }
 }
 
+enum Shortcuts {
+    static func sections(onishi: Bool) -> [CheatSheetSection] {
+        let directions = onishi ? "k/t/n/s" : "h/j/k/l"
+        return [
+            CheatSheetSection(
+                title: "⌥ AeroSpace",
+                titleColor: NSColor(red: 0.35, green: 0.78, blue: 0.98, alpha: 1.0),
+                items: [
+                    CheatSheetItem(key: directions.uppercased(), detail: "フォーカス移動"),
+                    CheatSheetItem(key: "Shift+" + directions.uppercased(), detail: "窓位置入れ替え"),
+                    CheatSheetItem(key: "- / ; / Shift+-", detail: "サイズ/等倍"),
+                    CheatSheetItem(key: "F / Z / ⇧Z", detail: "浮く / 全画面 / アコーディオン"),
+                ]
+            ),
+            CheatSheetSection(
+                title: "⌃Q WezTerm",
+                titleColor: NSColor(red: 0.60, green: 0.90, blue: 0.45, alpha: 1.0),
+                items: [
+                    CheatSheetItem(key: "d / r", detail: "縦/横分割"),
+                    CheatSheetItem(key: directions, detail: "ペイン移動"),
+                    CheatSheetItem(key: onishi ? "S → k/t/n/s" : "s → hjkl", detail: "サイズ変更"),
+                    CheatSheetItem(key: "z / x", detail: "最大化/閉じる"),
+                ]
+            ),
+        ]
+    }
+}
+
 class AppDelegate: NSObject, NSApplicationDelegate {
+    let guide = GuideModel()
+    lazy var panel = GuidePanel(model: guide)
     var plates: [CheatSheetPlate] = []
     var updateTimer: Timer?
     private var vimiumMtime: Date?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let material = DockGlassMaterial.make()
-        let leading = CheatSheetPlate(
-            edge: .leading,
-            sections: [
-                CheatSheetSection(
-                    title: "⌥ AeroSpace",
-                    titleColor: NSColor(red: 0.35, green: 0.78, blue: 0.98, alpha: 1.0),
-                    items: [
-                        CheatSheetItem(key: "H/J/K/L", detail: "フォーカス移動"),
-                        CheatSheetItem(key: "Shift+H/J/K/L", detail: "窓位置入れ替え"),
-                        CheatSheetItem(key: "- / ; / Shift+-", detail: "サイズ/等倍"),
-                        CheatSheetItem(key: "F / Z / ⇧Z", detail: "浮く / 全画面 / アコーディオン"),
-                    ]
-                ),
-                CheatSheetSection(
-                    title: "⌃Q WezTerm",
-                    titleColor: NSColor(red: 0.60, green: 0.90, blue: 0.45, alpha: 1.0),
-                    items: [
-                        CheatSheetItem(key: "d / r", detail: "縦/横分割"),
-                        CheatSheetItem(key: "h/j/k/l", detail: "ペイン移動"),
-                        CheatSheetItem(key: "s → hjkl", detail: "サイズ変更"),
-                        CheatSheetItem(key: "z / x", detail: "最大化/閉じる"),
-                    ]
-                ),
-            ],
-            material: material
-        )
-        let trailing = CheatSheetPlate(edge: .trailing, sections: VimiumSheet.load(), material: material)
+        let leading = CheatSheetPlate(edge: .leading, sections: guide.fixed, material: material)
+        let trailing = CheatSheetPlate(edge: .trailing, sections: guide.vimium, material: material)
         plates = [leading, trailing]
-        if !AXIsProcessTrusted() {
-            let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-            AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
-        }
+        panel.installMenus()
+        panel.showGuide()
         updateLayout()
 
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -378,6 +381,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         updateTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             self?.updateLayout()
         }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if panel.isVisible { panel.dismissGuide() } else { panel.showGuide() }
+        return false
     }
 
     @objc func handleAppChange() {
@@ -416,7 +424,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func updateLayout() {
         guard let screen = NSScreen.main else { return }
         reloadVimiumSheet()
-        let dock = dockGeometry()
+        let dock = AXIsProcessTrusted() ? dockGeometry() : nil
         for plate in plates {
             plate.update(screen: screen, dock: dock)
         }
@@ -427,7 +435,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         if mtime == vimiumMtime { return }
         vimiumMtime = mtime
-        plates.first { $0.edge == .trailing }?.render(VimiumSheet.load())
+        guide.vimium = VimiumSheet.load()
+        plates.first { $0.edge == .trailing }?.render(guide.vimium)
     }
 }
 
@@ -445,6 +454,7 @@ final class ClearHostingView<Content: View>: NSHostingView<Content> {
     override var isOpaque: Bool { false }
 }
 
+#if arch(arm64)
 enum DockGlassMaterial {
     // macOS 27.0 (26A428) の SwiftUI にある Material._GlassVariant.dock。
     // この getter が DesignLibrary.GlassMaterialProvider.Configuration.dock を組む。
@@ -452,6 +462,12 @@ enum DockGlassMaterial {
     private static let glassFunctionOffset = 0x0137EFC4
 
     static func make() -> Material? {
+        // Private offsets are only valid for this exact OS build.
+        var length = 0
+        guard sysctlbyname("kern.osversion", nil, &length, nil, 0) == 0 else { return nil }
+        var build = [CChar](repeating: 0, count: length)
+        guard sysctlbyname("kern.osversion", &build, &length, nil, 0) == 0,
+              String(cString: build) == "26A428" else { return nil }
         guard let base = swiftUIBase() else { return nil }
         guard let sites = thunkSites(base: base) else { return nil }
         let glass = base.advanced(by: glassFunctionOffset)
@@ -526,8 +542,8 @@ func dock_call_tail(_ tail: UnsafeRawPointer, _ global: UnsafeRawPointer, _ glob
 @_silgen_name("dock_call_glass")
 func dock_call_glass(_ glass: UnsafeRawPointer, _ variant: UnsafeRawPointer, _ ret: UnsafeMutableRawPointer)
 
-let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
-let delegate = AppDelegate()
-app.delegate = delegate
-app.run()
+#else
+enum DockGlassMaterial {
+    static func make() -> Material? { nil }
+}
+#endif

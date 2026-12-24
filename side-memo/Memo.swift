@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 struct Memo {
@@ -111,5 +112,106 @@ struct Guide {
           Esc    終了
           """),
     ]
+  }
+}
+
+enum Placement: String, Codable, CaseIterable {
+  case left = "左"
+  case center = "中央"
+  case right = "右"
+  case fill = "均等"
+
+  func frames(in area: CGRect, count: Int) -> [CGRect] {
+    let gap = area.width * 0.014
+    let usable = area.width - gap * CGFloat(count - 1)
+    let width =
+      self == .fill
+      ? usable / CGFloat(count) : min(usable / CGFloat(count) * 0.8, area.width * 0.46)
+    let remainder = usable - CGFloat(count) * width
+    let start = area.minX + (self == .right ? remainder : self == .center ? remainder / 2 : 0)
+    return (0..<count).map { i in
+      CGRect(x: start + CGFloat(i) * (width + gap), y: area.minY, width: width, height: area.height)
+    }
+  }
+}
+
+enum Ink: String, Codable, CaseIterable {
+  case auto = "自動"
+  case ocean = "青"
+  case forest = "緑"
+  case berry = "紫"
+  case rust = "赤"
+}
+
+struct Note: Codable, Identifiable, Equatable {
+  var id = UUID()
+  var columns = [""]
+  var size = 18
+  var ink = Ink.auto
+  var placement = Placement.fill
+  var modified = Date()
+  var title: String {
+    for column in columns {
+      if let line = column.split(whereSeparator: \.isNewline).first {
+        return String(line.prefix(60))
+      }
+    }
+    return "新しいメモ"
+  }
+}
+
+struct Library: Codable, Equatable {
+  var version = 1
+  var notes: [Note]
+  var active: Int
+  var note: Note {
+    get { notes[active] }
+    set { notes[active] = newValue }
+  }
+  mutating func create() {
+    notes.insert(Note(), at: 0)
+    active = 0
+  }
+}
+
+extension Memo {
+  var archive: URL { directory.appendingPathComponent("Library.json") }
+
+  func load() throws -> Library {
+    let data: Data
+    do { data = try Data(contentsOf: archive) } catch CocoaError.fileReadNoSuchFile {
+      let library = Library(notes: [Note(columns: [try read()])], active: 0)
+      try store(library)
+      return library
+    }
+    let library = try JSONDecoder().decode(Library.self, from: data)
+    guard library.version == 1, library.notes.indices.contains(library.active),
+      Set(library.notes.map(\.id)).count == library.notes.count,
+      library.notes.allSatisfy({ (1...6).contains($0.columns.count) && (12...36).contains($0.size) }
+      )
+    else { throw CocoaError(.fileReadCorruptFile) }
+    return library
+  }
+
+  func store(_ library: Library) throws {
+    try FileManager.default.createDirectory(
+      at: directory, withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700])
+    try JSONEncoder().encode(library).write(to: archive, options: .atomic)
+  }
+}
+
+struct MemoFrames {
+  let edge: CGRect
+  let center: CGRect
+  init(area: CGRect, left: Bool) {
+    let space = area.insetBy(dx: 14, dy: 14)
+    let width = min(space.width, space.height * 1.6, 1280)
+    let height = width / 1.6
+    center = CGRect(
+      x: area.midX - width / 2, y: area.midY - height / 2, width: width, height: height)
+    let small = min(width * 0.44, 384)
+    edge = CGRect(
+      x: left ? space.minX : space.maxX - small, y: space.minY, width: small, height: small / 1.6)
   }
 }

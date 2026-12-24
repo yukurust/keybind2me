@@ -8,7 +8,7 @@ plutil -lint Info.plist
 cp Info.plist "$app/Contents/"
 xcrun swift Icon.swift
 iconutil -c icns build/Memo.iconset -o "$app/Contents/Resources/Memo.icns"
-xcrun swiftc Memo.swift main.swift -o "$app/Contents/MacOS/DockMemo"
+xcrun swiftc Memo.swift Views.swift main.swift -o "$app/Contents/MacOS/DockMemo"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 xcrun swiftc Memo.swift Tests.swift -o build/Tests

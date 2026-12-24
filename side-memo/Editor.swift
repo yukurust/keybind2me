@@ -197,7 +197,10 @@ final class MemoCard: MemoSurface {
   private func scaleContents() {
     guard base.width > 0, !bounds.isEmpty else { return }
     fitGlass(to: base)
-    columns.frame = bounds
+    // A reference page grows taller than the memo during a crossfade.
+    // Keep text at a uniform scale until it has faded out.
+    columns.frame = CGRect(
+      x: 0, y: 0, width: bounds.width, height: base.height * bounds.width / base.width)
     columns.bounds = CGRect(origin: .zero, size: base)
   }
 }

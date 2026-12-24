@@ -7,12 +7,13 @@ final class Panel: NSPanel {
   override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
     frameRect
   }
+  let visibility = Motion()
   var editing = false
   override var canBecomeKey: Bool { editing }
 }
 
 final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSearchFieldDelegate,
-  NSLayoutManagerDelegate
+  NSLayoutManagerDelegate, NSWindowDelegate
 {
   let prefs = UserDefaults.standard
   let memo = Memo(
@@ -66,7 +67,9 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
   var editor: NSTextView { editors[focused] }
   var focused = 0
   var expanded = false
-  var transition: Timer?
+  let browserMotion = Motion()
+  let zoom = Motion()
+  var transition: Timer? { zoom.timer }
   var note: Note {
     get { shelf.library.note }
     set { shelf.library.note = newValue }
@@ -88,6 +91,11 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     shelf.left = left
     shelf.selected = shelf.library.active
     window.title = "DockMemo"
+    // Match our borderless utility panels. AeroSpace 0.21.3 otherwise tiles
+    // the library as a document, resizing both it and the user's other apps.
+    window.setAccessibilitySubrole(.unknown)
+    window.animationBehavior = .none
+    window.delegate = self
     window.titlebarAppearsTransparent = true
     window.titleVisibility = .hidden
     window.isOpaque = false
@@ -116,7 +124,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     closePanel.contentView?.addSubview(closeView)
     closeView.autoresizingMask = [.width, .height]
     closeView.button.target = self
-    closeView.button.action = #selector(collapse)
+    closeView.button.action = #selector(closeButton(_:))
     for (index, panel) in panels.enumerated() {
       panel.contentView?.autoresizesSubviews = false
       panel.contentView?.addSubview(cards[index])
@@ -153,7 +161,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       button("sidebar.left", "左右を切り替え", #selector(switchSide), side),
       button("pin", "固定", #selector(togglePin), pin),
       button("ellipsis.circle", "設定と資料", #selector(options)),
-      button("xmark", "閉じる（⌘W）", #selector(collapse)),
+      button("xmark", "閉じる（⌘W）", #selector(closeButton(_:))),
     ])
     guides = Guide.builtins(home: FileManager.default.homeDirectoryForCurrentUser)
     reloadPages()
@@ -184,7 +192,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       button("arrow.left", "選択中のカラムを左へ", #selector(moveLeft)),
       button("arrow.right", "選択中のカラムを右へ", #selector(moveRight)),
     ]
-    formatting.forEach { tools.addArrangedSubview($0) }
+    for control in formatting { tools.addArrangedSubview(control) }
     sizes.toolTip = "文字サイズ"
     inks.toolTip = "文字の色"
     footer.font = .systemFont(ofSize: 11, weight: .medium)
@@ -252,6 +260,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     add.isEnabled = editors.count < 6
   }
   @objc func formatNote() {
+    Motion.dissolve(card.columns)
     note.size = sizes.indexOfSelectedItem + 12
     note.ink = Ink.allCases[inks.indexOfSelectedItem]
     note.placement = Placement.allCases[placement.selectedSegment]
@@ -265,6 +274,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
   }
   @objc func addColumn() {
     guard editors.count < 6 else { return }
+    Motion.dissolve(card.columns)
     note.columns.append("")
     changed()
     reloadNote()
@@ -282,6 +292,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       NSSound.beep()
       return
     }
+    Motion.dissolve(card.columns)
     note.columns.swapAt(focused, target)
     card.moveColumn(from: focused, to: target)
     focused = target
@@ -296,40 +307,46 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
   func openSide(_ target: Bool, column: Int, offset: Int) {
     guard let i = shelf.library.index(left: target) else { return }
     shelf.left = target
-    choose(i, true)
-    guard expanded, left == target, editors.indices.contains(column) else { return }
-    focused = column
-    editor.setSelectedRange(NSRange(location: min(offset, editor.string.utf16.count), length: 0))
-    if transition == nil { panel.makeFirstResponder(editor) }
+    choose(i, true) { [self] in
+      guard expanded, left == target, editors.indices.contains(column) else { return }
+      focused = column
+      editor.setSelectedRange(NSRange(location: min(offset, editor.string.utf16.count), length: 0))
+      if transition == nil { panel.makeFirstResponder(editor) }
+    }
   }
-  func choose(_ index: Int?, _ edit: Bool) {
+  func choose(_ index: Int?, _ edit: Bool, selected: @escaping () -> Void = {}) {
     save()
     guard !dirty else {
       NSSound.beep()
       return
     }
+    if shelf.left != left && (expanded || transition != nil) {
+      // Return the previous card to its own slot before lifting the next one.
+      let destination = shelf.left
+      animate(false) { [self] in
+        shelf.left = destination
+        choose(index, edit, selected: selected)
+      }
+      return
+    }
     var next = shelf.library
     if index == nil { next.create() }
     next.assign(index ?? next.active, left: shelf.left)
-    let changing = shelf.left != left
     if next != shelf.library {
       do { try memo.store(next) } catch {
         alert(error)
         return
       }
     }
-    if changing || transition != nil {
-      panel.makeFirstResponder(nil)
-      transition?.invalidate()
-      transition = nil
-      expanded = false
-    }
+    if next.leftID != shelf.library.leftID { Motion.dissolve(cards[0].columns) }
+    if next.rightID != shelf.library.rightID { Motion.dissolve(cards[1].columns) }
     shelf.library = next
     shelf.selected = next.active
     reloadNote()
     hidden = false
     if !expanded { position() }
     if edit { expand() } else { collapse() }
+    selected()
   }
   func layoutManager(
     _ layoutManager: NSLayoutManager, lineSpacingAfterGlyphAt glyphIndex: Int,
@@ -350,11 +367,14 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       p.editing = editing
       p.level = editing || pinned ? .floating : .normal
     }
+  }
+
+  func updateClose(alpha: CGFloat = 1) {
     // Keep the original hit area separate from the moving, click-through editor.
     // The button tracks a new mouse down, never the release of the opening click.
     let edge = layout.frames(left: left).edge
-    if expanded && !hidden && DockLayout.fitsMemo(edge) {
-      closeView.alphaValue = 1
+    if expanded && !hidden && !layout.area.isEmpty && DockLayout.fitsMemo(edge) {
+      closeView.alphaValue = alpha
       closePanel.setFrame(edge, display: true)
       // Match the compact panel's rectangular target, even at transparent corners.
       closePanel.ignoresMouseEvents = false
@@ -364,11 +384,15 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     }
   }
   func position(_ measured: DockLayout = .current()) {
-    transition?.invalidate()
-    transition = nil
+    zoom.cancel()
     layout = measured
     updateButtons()
-    guard !layout.area.isEmpty else { return }
+    updateClose()
+    settlePage()
+    guard !layout.area.isEmpty else {
+      for p in panels { p.visibility.fade(p, visible: false, immediate: true) }
+      return
+    }
     for (i, p) in panels.enumerated() {
       let leading = i == 0
       let frames = layout.frames(left: leading)
@@ -379,23 +403,24 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
         shelf.library.notes[index], trailing: !leading, size: frames.base, delegate: self)
       view.editing = p.editing
       if p.editing {
+        p.visibility.fade(p, visible: true)
         presentEditor()
       } else {
         view.columns.isHidden = false
         if toolbar.window === p { toolbar.removeFromSuperview() }
         if scroll.window === p { scroll.removeFromSuperview() }
         guard !hidden, DockLayout.fitsMemo(frames.edge) else {
-          p.orderOut(nil)
+          p.visibility.fade(p, visible: false, immediate: !DockLayout.fitsMemo(frames.edge))
           continue
         }
         p.setFrame(frames.edge, display: true)
         view.frame = CGRect(origin: .zero, size: frames.edge.size)
-        p.orderFrontRegardless()
+        p.visibility.fade(p, visible: true)
       }
     }
   }
 
-  func presentEditor() {
+  private func editorFrames() -> (body: CGRect, bar: CGRect) {
     let guide = pages.indexOfSelectedItem != 0
     var body = layout.frames(left: left).expanded
     if guide { body.size.height = min(420, layout.area.height - 100) }
@@ -408,44 +433,99 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       tools.removeFromSuperview()
       row.insertArrangedSubview(tools, at: 1)
     }
-    let frame = CGRect(
-      x: left ? body.minX : body.maxX - width, y: body.minY,
-      width: width, height: body.height + (stacked ? 94 : 56))
-    panel.setFrame(frame, display: true)
-    let local = body.offsetBy(dx: -frame.minX, dy: -frame.minY)
-    card.frame = local
-    card.editing = true
-    toolbar.frame = CGRect(
-      x: 0, y: local.maxY + 6, width: frame.width, height: frame.height - local.height - 6)
+    let bar = CGRect(
+      x: left ? body.minX : body.maxX - width, y: body.maxY + 6,
+      width: width, height: stacked ? 88 : 50)
     if toolbar.window !== panel { panel.contentView?.addSubview(toolbar) }
-    scroll.frame = local.insetBy(dx: 24, dy: 14)
     if scroll.window !== panel { panel.contentView?.addSubview(scroll) }
+    return (body, bar)
+  }
+
+  func presentEditor() {
+    let (body, bar) = editorFrames()
+    let frame = body.union(bar)
+    panel.setFrame(frame, display: false)
+    card.frame = body.offsetBy(dx: -frame.minX, dy: -frame.minY)
+    card.editing = true
+    toolbar.frame = bar.offsetBy(dx: -frame.minX, dy: -frame.minY)
+    scroll.frame = card.frame.insetBy(dx: 24, dy: 14)
     if panel.firstResponder === panel || panel.firstResponder == nil {
       panel.makeFirstResponder(current)
     }
   }
 
-  func animate(_ opening: Bool) {
-    let frames = layout.frames(left: left)
-    transition?.invalidate()
-    expanded = opening
-    updateButtons()
+  private func settlePage() {
+    let guide = current === reference
+    scroll.isHidden = !guide
+    card.columns.isHidden = guide
+    tools.isHidden = guide
+    scroll.alphaValue = 1
+    card.columns.alphaValue = 1
+    toolbar.alphaValue = 1
+  }
+
+  func animate(_ opening: Bool, then: @escaping () -> Void = {}) {
+    zoom.cancel()
     let moving = card
     let origin = panel.convertToScreen(moving.frame)
-    let end = opening ? frames.expanded : frames.edge
-    panel.ignoresMouseEvents = true
-    toolbar.removeFromSuperview()
-    scroll.removeFromSuperview()
-    if !opening {
+    let previousBar = toolbar.window === panel ? panel.convertToScreen(toolbar.frame) : nil
+    let barAlpha = previousBar == nil ? 0 : toolbar.alphaValue
+    let buttonAlpha = closePanel.isVisible ? closeView.alphaValue : 0
+    let guideAlpha = scroll.isHidden ? 0 : scroll.alphaValue
+    let memoAlpha = moving.columns.isHidden ? 0 : moving.columns.alphaValue
+    let switching = opening && expanded
+    expanded = opening
+    updateButtons()
+    if opening {
+      updateClose(alpha: buttonAlpha)
+      panel.visibility.fade(panel, visible: true)
+    } else {
       panel.makeFirstResponder(nil)
-      card.editing = false
+      moving.editing = false
+      pages.selectItem(at: 0)
+      search.stringValue = ""
+      updateFooter()
     }
 
-    func finish() {
-      transition?.invalidate()
-      transition = nil
+    let edge = layout.frames(left: left).edge
+    let (end, barEnd) = opening ? editorFrames() : (edge, previousBar ?? origin)
+    let barStart = previousBar ?? barEnd.offsetBy(dx: 0, dy: -8)
+    let guide = opening && current === reference
+    // AppKit rounds the window to a device pixel. Round outwards first so
+    // reversing mid-flight preserves the card's fractional screen position.
+    let region = origin.union(end).union(barStart).union(barEnd).integral
+    // Only the glass moves through the Dock. The stationary window passes
+    // clicks through, and the origin remains clickable throughout the zoom.
+    panel.setFrame(region, display: false)
+    panel.ignoresMouseEvents = true
+    panel.orderFront(nil)
+    if closePanel.isVisible { closePanel.orderFrontRegardless() }
+    moving.columns.isHidden = false
+    scroll.isHidden = !guide && guideAlpha == 0
+    tools.isHidden = guide
+    let duration = switching ? 0.21 : 0.32
+    zoom.run(DockLayout.fitsMemo(edge) ? duration : 0) { [self] t in
+      let progress = Motion.ease(t)
+      let lift = opening ? 1 - pow(1 - progress, 3) : pow(progress, 3)
+      var body = Motion.rect(origin, end, progress)
+      body.origin.y = Motion.mix(origin.minY, end.minY, lift)
+      moving.frame = body.offsetBy(dx: -region.minX, dy: -region.minY)
+      let barTime = switching ? progress : Motion.ease(opening ? (t - 0.38) / 0.62 : t / 0.52)
+      let bar =
+        opening
+        ? Motion.rect(barStart, barEnd, barTime) : barStart.offsetBy(dx: 0, dy: -8 * barTime)
+      toolbar.frame = bar.offsetBy(dx: -region.minX, dy: -region.minY)
+      toolbar.alphaValue = Motion.mix(barAlpha, opening ? 1 : 0, barTime)
+      closeView.alphaValue = Motion.mix(buttonAlpha, opening ? 1 : 0, Motion.ease(t / 0.68))
+      scroll.frame = moving.frame.insetBy(dx: 24, dy: 14)
+      let outgoing = Motion.ease(t / 0.54)
+      let incoming = Motion.ease((t - 0.46) / 0.54)
+      scroll.alphaValue = Motion.mix(guideAlpha, guide ? 1 : 0, guide ? incoming : outgoing)
+      moving.columns.alphaValue = Motion.mix(memoAlpha, guide ? 0 : 1, guide ? outgoing : incoming)
+    } finish: { [self] in
       panel.ignoresMouseEvents = false
       if opening {
+        settlePage()
         presentEditor()
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(current)
@@ -454,39 +534,15 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
         position()
       }
       focusSearch = false
+      then()
     }
-    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || origin == end
-      || !DockLayout.fitsMemo(frames.edge)
-    {
-      finish()
-      return
+  }
+  @objc func closeButton(_ sender: NSButton) {
+    if sender === closeView.button && !expanded && transition != nil {
+      expand()
+    } else {
+      collapse()
     }
-    // Move the original card inside a stationary, click-through window. Its outside
-    // edge stays fixed and its bottom clears the Dock early in the expansion.
-    let region = origin.union(end)
-    panel.setFrame(region, display: false)
-    moving.frame = origin.offsetBy(dx: -region.minX, dy: -region.minY)
-    panel.orderFront(nil)
-    if opening && closePanel.isVisible {
-      // A quick second click must reach the button even before the card clears it.
-      closeView.alphaValue = 0
-      closePanel.orderFrontRegardless()
-    }
-    let start = ProcessInfo.processInfo.systemUptime
-    let timer = Timer(timeInterval: 1 / 60, repeats: true) { _ in
-      let t = min(1, (ProcessInfo.processInfo.systemUptime - start) / 0.32)
-      let progress = t * t * (3 - 2 * t)
-      let lift = opening ? 1 - pow(1 - progress, 3) : pow(progress, 3)
-      if opening { self.closeView.alphaValue = lift * lift }
-      func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * progress }
-      moving.frame = CGRect(
-        x: mix(origin.minX, end.minX) - region.minX,
-        y: origin.minY + (end.minY - origin.minY) * lift - region.minY,
-        width: mix(origin.width, end.width), height: mix(origin.height, end.height))
-      if t >= 1 { finish() }
-    }
-    transition = timer
-    RunLoop.main.add(timer, forMode: .common)
   }
   func expand() {
     NSApp.activate(ignoringOtherApps: true)
@@ -501,10 +557,6 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     guard !dirty else {
       NSSound.beep()
       return
-    }
-    if current === reference {
-      pages.selectItem(at: 0)
-      changePage()
     }
     if expanded { animate(false) } else { position() }
   }
@@ -534,11 +586,16 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       toggle()
     }
   }
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    browserMotion.fade(sender, visible: false)
+    return false
+  }
   @objc func show() {
     if expanded { collapse() }
     shelf.left = left
     NSApp.activate(ignoringOtherApps: true)
     if window.isMiniaturized { window.deminiaturize(nil) }
+    browserMotion.fade(window, visible: true)
     window.makeKeyAndOrderFront(nil)
   }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
@@ -559,6 +616,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     search.stringValue = ""
     let index = pages.indexOfSelectedItem
     if index > 0 {
+      Motion.dissolve(reference)
       if index <= guides.count {
         reference.string = guides[index - 1].body
       } else {
@@ -571,10 +629,12 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       reference.textColor = .labelColor
       reference.setSelectedRange(NSRange(location: 0, length: 0))
     }
-    scroll.isHidden = index == 0
-    card.columns.isHidden = index != 0
-    tools.isHidden = index != 0
-    if expanded && transition == nil { presentEditor() }
+    if expanded && (scroll.isHidden != (index == 0) || transition != nil) {
+      Motion.dissolve(bar)
+      animate(true)
+    } else {
+      settlePage()
+    }
     if index > 0 {
       reference.setFrameSize(scroll.contentSize)
       reference.sizeToFit()
@@ -618,6 +678,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
 
   @objc func addFiles() {
     let picker = NSOpenPanel()
+    picker.setAccessibilitySubrole(.unknown)
     picker.allowsMultipleSelection = true
     picker.allowedContentTypes = [.plainText, .text]
     picker.beginSheetModal(for: panel) { result in
@@ -649,7 +710,11 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       }
     } catch { alert(error) }
   }
-  func alert(_ error: Error) { NSAlert(error: error).runModal() }
+  func alert(_ error: Error) {
+    let alert = NSAlert(error: error)
+    alert.window.setAccessibilitySubrole(.unknown)
+    alert.runModal()
+  }
 
   func updateFooter() {
     if dirty {
@@ -693,6 +758,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     save()
     if !dirty { return .terminateNow }
     let warning = NSAlert()
+    warning.window.setAccessibilitySubrole(.unknown)
     warning.messageText = "メモを保存できませんでした"
     warning.informativeText = "終了すると未保存の変更が失われます。"
     warning.addButton(withTitle: "戻る")

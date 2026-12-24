@@ -49,6 +49,8 @@ struct Browser: View {
   @ObservedObject var shelf: Shelf
   let create: () -> Void
   let choose: (Int, Bool) -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  private var fade: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.16) }
   @State private var query = ""
   var body: some View {
     let book = shelf.library
@@ -91,7 +93,7 @@ struct Browser: View {
                 }.buttonStyle(.plain)
               }
             }
-          }
+          }.animation(fade, value: query).animation(fade, value: shelf.selected)
         }
       }.padding(16).frame(width: 250).shelfGlass()
       VStack(alignment: .leading, spacing: 16) {
@@ -122,8 +124,8 @@ struct Browser: View {
               )
               .position(x: rect.midX, y: rect.midY)
           }
-        }
-      }.padding(12)
+        }.id(note.id).transition(.opacity)
+      }.padding(12).animation(fade, value: note.id)
     }.padding(18).background(
       LinearGradient(
         colors: [.cyan.opacity(0.09), .indigo.opacity(0.14)], startPoint: .topLeading,

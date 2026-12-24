@@ -149,8 +149,9 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
       to: directory.appendingPathComponent(".aerospace.toml"), atomically: true, encoding: .utf8)
     precondition(Guide.builtins(home: directory)[0].body.contains("k t n s"))
     testZoom()
+    testMotion()
     testCloseButton()
-    print("DockMemo, anchored editing, close button and guide tests passed")
+    print("DockMemo, motion, anchored editing, close button and guide tests passed")
   }
 
   static func testCloseButton() {
@@ -173,6 +174,32 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     precondition(DockLayout.fitsMemo(CGRect(x: 0, y: 0, width: 100, height: 24)))
     precondition(!DockLayout.fitsMemo(CGRect(x: 0, y: 0, width: 99, height: 24)))
     precondition(!DockLayout.fitsMemo(CGRect(x: 0, y: 0, width: 100, height: 23)))
+  }
+
+  static func testMotion() {
+    let start = CGRect(x: 1653, y: 5, width: 636, height: 71)
+    let end = CGRect(x: 1017, y: 77, width: 1272, height: 142)
+    precondition(Motion.ease(-1) == 0 && Motion.ease(2) == 1)
+    precondition(Motion.rect(start, end, Motion.ease(0)) == start)
+    precondition(Motion.rect(start, end, Motion.ease(1)) == end)
+    let mid = Motion.rect(start, end, Motion.ease(0.5))
+    precondition(mid.maxX == start.maxX && mid.width == 954)
+    precondition(Motion.rect(mid, start, 0) == mid)
+    let motion = Motion()
+    var completions = [Int]()
+    if !Motion.reduced {
+      motion.run(1) { _ in
+      } finish: {
+        completions.append(1)
+      }
+    }
+    let interrupted = motion.timer
+    motion.run(0) {
+      precondition($0 == 1)
+    } finish: {
+      completions.append(2)
+    }
+    precondition(interrupted?.isValid != true && motion.timer == nil && completions == [2])
   }
 
   static func testZoom() {
@@ -203,6 +230,8 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
         precondition(card.editors[i] === sameEditors[i] && card.editors[i].isEditable)
         precondition(card.editors[i].attributedString().isEqual(to: original[i]))
       }
+      card.setFrameSize(CGSize(width: 1272, height: 320))
+      precondition(card.columns.frame.size == CGSize(width: 1272, height: 142))
       card.editing = false
       card.setFrameSize(base)
       precondition(card.editors.map(\.string) == sample.columns)

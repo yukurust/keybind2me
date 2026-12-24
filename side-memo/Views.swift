@@ -20,12 +20,41 @@ extension Ink {
   }
 }
 
+// Borderless utility panels don't get the window frame's inner separator.
+// Keep it inside the material, with the system's appearance-dependent color.
+final class GlassControlContent: NSView {
+  var radius: CGFloat = 0 {
+    didSet { if oldValue != radius { needsDisplay = true } }
+  }
+
+  override var wantsUpdateLayer: Bool { true }
+  override func updateLayer() {
+    guard #available(macOS 26, *) else { return }
+    layer?.cornerCurve = .continuous
+    layer?.cornerRadius = radius
+    layer?.borderWidth = 1 / (window?.backingScaleFactor ?? 1)
+    layer?.borderColor = NSColor.separatorColor.cgColor
+  }
+
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    needsDisplay = true
+  }
+}
+
 func glass(_ content: NSView, radius: CGFloat = 30) -> NSView {
   content.autoresizingMask = [.width, .height]
   if #available(macOS 26, *) {
     let effect = NSGlassEffectView(frame: content.frame)
     effect.style = .regular
     effect.cornerRadius = radius
+    if let control = content as? GlassControlContent {
+      control.radius = radius
+      control.wantsLayer = true
+      #if compiler(>=6.4)
+        if #available(macOS 27, *) { effect.effectIsInteractive = true }
+      #endif
+    }
     effect.contentView = content
     return effect
   }

@@ -1,9 +1,8 @@
 import AppKit
 
-// Let AppKit draw the entire material, including its rim and contrast. Keep
-// the close control's hit target independent of the one-pixel glass inset.
+// Keep the close control's hit target independent of the one-pixel glass inset.
 class MemoSurface: NSView {
-  let material = glass(NSView())
+  let material = glass(GlassControlContent())
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(material)
@@ -16,11 +15,13 @@ class MemoSurface: NSView {
     guard base.width > 0, !bounds.isEmpty else { return }
     let radius = Self.radius(for: base) * bounds.width / base.width
     let pixel = 1 / (window?.backingScaleFactor ?? 1)
-    // Leave one pixel inside the window for Liquid Glass's outer hairline.
-    material.frame = bounds.insetBy(dx: pixel, dy: 0)
     if #available(macOS 26, *), let glass = material as? NSGlassEffectView {
+      // The outside hairline extends one physical pixel beyond all four edges.
+      glass.frame = bounds.insetBy(dx: pixel, dy: pixel)
       glass.cornerRadius = radius
+      (glass.contentView as? GlassControlContent)?.radius = radius
     } else {
+      material.frame = bounds.insetBy(dx: pixel, dy: 0)
       material.layer?.cornerRadius = radius
     }
   }
@@ -172,6 +173,11 @@ final class MemoCard: MemoSurface {
   override func setFrameSize(_ newSize: NSSize) {
     super.setFrameSize(newSize)
     scaleContents()
+  }
+
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    fitGlass(to: base)
   }
 
   private func scaleContents() {

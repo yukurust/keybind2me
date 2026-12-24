@@ -209,7 +209,19 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
       if #available(macOS 26, *) {
         let material = view as! NSGlassEffectView
         precondition(material.style == .regular && material.tintColor == nil)
+        precondition(material.frame == surface.bounds.insetBy(dx: 1, dy: 1))
         precondition(material.cornerRadius == MemoSurface.radius(for: size))
+        let content = material.contentView as! GlassControlContent
+        content.updateLayer()
+        precondition(content.layer?.borderWidth == 1)
+        precondition(content.layer?.cornerRadius == material.cornerRadius)
+        precondition(content.layer?.backgroundColor == nil)
+        #if compiler(>=6.4)
+          if #available(macOS 27, *) { precondition(material.effectIsInteractive) }
+        #endif
+        surface.setFrameSize(CGSize(width: 2 * size.width, height: 2 * size.height))
+        surface.fitGlass(to: size)
+        precondition(content.radius == MemoSurface.radius(for: size) * 2)
       } else {
         precondition((view as? NSVisualEffectView)?.blendingMode == .behindWindow)
       }

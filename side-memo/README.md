@@ -28,6 +28,8 @@ DockMemo は画面下に Dock を常時表示する設定を想定していま�
 
 macOS 26 以降では、メモ、「閉じる」ボタン、編集ツール、一覧に [AppKit 標準の Liquid Glass](https://developer.apple.com/documentation/appkit/nsglasseffectview) を使います。色合い、透け方、縁の光沢は macOS が描画します。画面収録や追加の権限は不要です。
 
+メモと「閉じる」ボタンでは、ガラスの縁が上下左右で切れないようにしています。縁の内側と編集ツールには、明暗に応じて色が変わるシステムの区切り線を 1 px 入れました。macOS 27 では [操作に反応するガラス](https://developer.apple.com/documentation/appkit/nsglasseffectview/effectisinteractive)も有効です。背後のアプリが動くとガラス越しの背景も変わります。縁での歪みは Dock より弱く見えることがあります。
+
 macOS 27 で色合いを変えるには、「システム設定」→「外観」→「Liquid Glass」のスライダを使います。「アイコンとウィジェットのスタイル」は別の設定です。スライダの位置は不透明度の百分率を示すものではありません。背景、ライト／ダークの外観、「透明度を下げる」「コントラストを上げる」の設定によっても[見え方が変わります](https://developer.apple.com/videos/play/wwdc2026/102/?id=506)。
 
 ## 保存と移行

@@ -56,7 +56,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
 
   let controls = NSStackView()
   let row = NSStackView()
-  let bar = NSView()
+  let bar = GlassControlContent()
   lazy var toolbar = glass(bar, radius: 22)
   let sizes = NSPopUpButton()
   let inks = NSPopUpButton()

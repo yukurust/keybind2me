@@ -81,17 +81,27 @@ class Surface: NSView {
   }
 }
 
-func plate(_ view: Preview) -> NSView {
-  let effect = glass(view, radius: 28)
+func plate(_ view: Preview, pixel: CGFloat) -> NSView {
+  // Liquid Glass draws a hairline outside its sides. Keep it inside the window.
+  let canvas = NSView(frame: view.frame)
+  view.autoresizingMask = [.width, .height]
+  let frame = canvas.bounds.insetBy(dx: pixel, dy: 0)
+  let background = NSView(frame: CGRect(origin: .zero, size: frame.size))
+  let effect = glass(background, radius: view.radius)
+  effect.frame = frame
+  effect.autoresizingMask = [.width, .height]
   effect.appearance = NSAppearance(named: .darkAqua)
   if #available(macOS 26, *), let glass = effect as? NSGlassEffectView {
     glass.style = .clear
-    let amount = min(1, max(0, UserDefaults.standard.double(forKey: "NSGlassTintAmount")))
-    let alpha =
-      NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 0.92 : amount * 0.65
-    if alpha > 0.01 { glass.tintColor = NSColor(white: 0.12, alpha: alpha) }
+    // Clear glass blurs more than the Dock. Let some of the backdrop through without
+    // reducing the opacity of the text or highlights.
+    let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    glass.tintColor = NSColor(white: 0.21, alpha: reduced ? 0.92 : 0.26)
+    glass.alphaValue = reduced ? 1 : 0.8
   }
-  return effect
+  canvas.addSubview(effect)
+  canvas.addSubview(view)
+  return canvas
 }
 
 final class Preview: NSView {
@@ -108,7 +118,8 @@ final class Preview: NSView {
   }
   var note = Note() { didSet { needsDisplay = true } }
   var trailing = false
-  var baseWidth: CGFloat = 380
+  var baseWidth: CGFloat = 1
+  var radius: CGFloat = 0
   var open: (() -> Void)?
   override var isFlipped: Bool { true }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -116,11 +127,34 @@ final class Preview: NSView {
   override func resetCursorRects() {
     if open != nil { addCursorRect(bounds, cursor: .pointingHand) }
   }
+  private func drawRim() {
+    // The Dock has a narrow highlight on its horizontal edges, fading over the next 6 pt.
+    NSGraphicsContext.saveGraphicsState()
+    NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).addClip()
+    let pixel = 1 / (window?.backingScaleFactor ?? 1)
+    let gradient = NSGradient(starting: .white.withAlphaComponent(0.08), ending: .clear)
+    for (edge, direction) in [(bounds.minY, CGFloat(1)), (bounds.maxY, CGFloat(-1))] {
+      NSColor.white.withAlphaComponent(0.35).setFill()
+      CGRect(x: 0, y: min(edge, edge + direction * pixel), width: bounds.width, height: pixel)
+        .fill()
+      gradient?.draw(
+        from: CGPoint(x: 0, y: edge + direction * pixel),
+        to: CGPoint(x: 0, y: edge + direction * 6), options: [])
+    }
+    // Soften the shadow into the corners without adding a rectangular window shadow.
+    let shadow = NSGradient(colors: [.clear, .black.withAlphaComponent(0.30), .clear])
+    for x in [bounds.minX, bounds.maxX - pixel] {
+      let side = CGRect(x: x, y: bounds.height / 5, width: pixel, height: bounds.height * 0.6)
+      shadow?.draw(in: side, angle: 90)
+    }
+    NSGraphicsContext.restoreGraphicsState()
+  }
   override func draw(_ dirtyRect: NSRect) {
+    drawRim()
     let scale = max(0.6, bounds.width / max(1, baseWidth))
-    let area = bounds.insetBy(dx: 16 * scale, dy: 3 * scale)
-    let gap = 16 * scale
+    let area = bounds.insetBy(dx: max(16, radius) * scale, dy: 4 * scale)
     let count = note.columns.count
+    let gap = min(16 * scale, area.width / CGFloat(count * 2))
     let rects = note.placement.frames(in: area, count: count)
     let size = CGFloat(note.size) * scale * 9.5 / 14
     // Give a long key/description pair room when its neighbor has space.
@@ -152,12 +186,15 @@ final class Preview: NSView {
       }
       guard rect.width > 0 else { continue }
       NSGraphicsContext.saveGraphicsState()
-      NSBezierPath(rect: rect).addClip()
+      NSBezierPath(rect: rect.insetBy(dx: -1, dy: -1)).addClip()
+      NSGraphicsContext.current?.cgContext.setShadow(
+        offset: CGSize(width: 0, height: -0.5), blur: 1.5,
+        color: NSColor.black.withAlphaComponent(0.72).cgColor)
       let text = column.isEmpty ? "メモを書く…" : column
       let color = note.ink == .auto ? NSColor.white : note.ink.color
       var y = rect.minY
       for (lineNumber, line) in text.components(separatedBy: "\n").enumerated() {
-        if y >= rect.maxY { break }
+        if y + size > rect.maxY { break }
         let parts = line.components(separatedBy: "  ")
         let pair = parts.count == 2 && !parts[0].isEmpty && !parts[1].isEmpty
         let title = lineNumber == 0 && !pair
@@ -170,20 +207,16 @@ final class Preview: NSView {
         ]
         if pair {
           let key = parts[0] as NSString
-          key.draw(at: CGPoint(x: rect.minX, y: y), withAttributes: attrs)
-          let x = rect.minX + key.size(withAttributes: attrs).width + 6 * scale
+          let x = key.size(withAttributes: attrs).width + 6 * scale
           let detail = parts[1] as NSString
           let detailFont = NSFont.systemFont(ofSize: size)
-          let fit = min(
-            1,
-            max(
-              0.01, (rect.maxX - x) / max(1, detail.size(withAttributes: [.font: detailFont]).width)
-            ))
+          let width = x + detail.size(withAttributes: [.font: detailFont]).width
           NSGraphicsContext.saveGraphicsState()
-          NSGraphicsContext.current?.cgContext.translateBy(x: x, y: y)
-          NSGraphicsContext.current?.cgContext.scaleBy(x: fit, y: 1)
+          NSGraphicsContext.current?.cgContext.translateBy(x: rect.minX, y: y)
+          NSGraphicsContext.current?.cgContext.scaleBy(x: min(1, rect.width / width), y: 1)
+          key.draw(at: .zero, withAttributes: attrs)
           detail.draw(
-            at: .zero,
+            at: CGPoint(x: x, y: 0),
             withAttributes: [.font: detailFont, .foregroundColor: color.withAlphaComponent(0.88)])
           NSGraphicsContext.restoreGraphicsState()
         } else {

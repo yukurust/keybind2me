@@ -24,7 +24,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
   let previews = [Preview(), Preview()]
   var panel: Panel { panels[left ? 0 : 1] }
   var preview: Preview { previews[left ? 0 : 1] }
-  var dock: CGRect?
+  var layout = DockLayout.current()
   var hidden = false
   let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   let pages = NSPopUpButton()
@@ -62,7 +62,6 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
   var focused = 0
   var expanded = false
   var transition: Timer?
-  var display: NSScreen?
   var note: Note {
     get { shelf.library.note }
     set { shelf.library.note = newValue }
@@ -83,7 +82,6 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     }
     shelf.left = left
     shelf.selected = shelf.library.active
-    display = NSScreen.main
     window.title = "DockMemo"
     window.titlebarAppearsTransparent = true
     window.titleVisibility = .hidden
@@ -203,8 +201,10 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     ])
     reloadNote()
     position()
-    Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
-      self?.refreshDock()
+    Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+      guard let self, self.transition == nil else { return }
+      let measured = DockLayout.current(previous: self.layout)
+      if measured != self.layout { self.position(measured) }
     }
   }
 
@@ -357,58 +357,20 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       p.hasShadow = editing
     }
   }
-  var frames: MemoFrames { geometry(left) }
-  func geometry(_ leading: Bool) -> MemoFrames {
-    let screen = display ?? NSScreen.main!
-    return MemoFrames(screen: screen.frame, area: screen.visibleFrame, dock: dock, left: leading)
-  }
-  func dockRect() -> CGRect? {
-    guard AXIsProcessTrusted(), let screen = display, let primary = NSScreen.screens.first,
-      let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
-        .first
-    else { return nil }
-    var children: CFTypeRef?
-    AXUIElementCopyAttributeValue(
-      AXUIElementCreateApplication(app.processIdentifier), kAXChildrenAttribute as CFString,
-      &children)
-    for child in children as? [AXUIElement] ?? [] {
-      var pos: CFTypeRef?
-      var size: CFTypeRef?
-      AXUIElementCopyAttributeValue(child, kAXPositionAttribute as CFString, &pos)
-      AXUIElementCopyAttributeValue(child, kAXSizeAttribute as CFString, &size)
-      var point = CGPoint.zero
-      var extent = CGSize.zero
-      guard let pos, let size, CFGetTypeID(pos) == AXValueGetTypeID(),
-        CFGetTypeID(size) == AXValueGetTypeID(),
-        AXValueGetValue(pos as! AXValue, .cgPoint, &point),
-        AXValueGetValue(size as! AXValue, .cgSize, &extent),
-        extent.height > 20, extent.width > extent.height
-      else { continue }
-      let r = CGRect(
-        x: point.x, y: primary.frame.maxY - point.y - extent.height, width: extent.width,
-        height: extent.height)
-      if screen.frame.intersects(r) && r.midY < screen.visibleFrame.minY { return r }
-    }
-    return nil
-  }
-  func refreshDock() {
-    guard !expanded, transition == nil else { return }
-    if dockRect() != dock { position() }
-  }
-  func position() {
+  func position(_ measured: DockLayout = .current()) {
     transition?.invalidate()
     transition = nil
-    if !NSScreen.screens.contains(where: { $0 == display }) { display = NSScreen.main }
-    dock = dockRect()
+    layout = measured
     updateButtons()
     for (i, p) in panels.enumerated() {
       let leading = i == 0
       p.ignoresMouseEvents = false
       if expanded && leading == left {
-        p.setFrame(frames.center, display: true)
-        presentEditor()
+        guard !layout.area.isEmpty else { continue }
+        p.setFrame(layout.frames(left: leading).center, display: true)
+        if workspace.window !== p { presentEditor() }
       } else {
-        let edge = geometry(leading).edge
+        let edge = layout.frames(left: leading).edge
         guard !hidden, edge.width >= 100, edge.height >= 24 else {
           p.orderOut(nil)
           continue
@@ -425,9 +387,10 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     let view = previews[i]
     guard let index = shelf.library.index(left: leading) else { return }
     view.baseWidth = p.frame.width
+    view.radius = min(view.baseWidth / 2, p.frame.height * 0.31)
     view.note = shelf.library.notes[index]
     view.frame = CGRect(origin: .zero, size: p.frame.size)
-    let effect = plate(view)
+    let effect = plate(view, pixel: layout.pixel)
     p.contentView = effect
   }
   func presentEditor() {
@@ -436,6 +399,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     panel.makeFirstResponder(current)
   }
   func animate(_ opening: Bool) {
+    let frames = layout.frames(left: left)
     transition?.invalidate()
     expanded = opening
     updateButtons()
@@ -444,21 +408,22 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       ? panel.frame : panel.convertToScreen(preview.convert(preview.bounds, to: nil))
     let end = opening ? frames.center : frames.edge
     panel.ignoresMouseEvents = true
-    panel.orderFront(nil)
     func finish() {
       transition?.invalidate()
       transition = nil
       panel.ignoresMouseEvents = false
-      panel.setFrame(end, display: true)
       if !opening { position() }
       if opening {
+        panel.setFrame(end, display: true)
         presentEditor()
         panel.makeKeyAndOrderFront(nil)
         if focusSearch { search.selectText(nil) }
       }
       focusSearch = false
     }
-    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || origin == end {
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || origin == end
+      || frames.edge.width < 100 || frames.edge.height < 24
+    {
       finish()
       return
     }
@@ -466,12 +431,14 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     let region = origin.union(end)
     let canvas = NSView(frame: CGRect(origin: .zero, size: region.size))
     preview.note = note
-    let card = plate(preview)
+    preview.frame = CGRect(origin: .zero, size: origin.size)
+    let card = plate(preview, pixel: layout.pixel)
     card.frame = origin.offsetBy(dx: -region.minX, dy: -region.minY)
     canvas.addSubview(card)
     panel.contentView = nil
     panel.setFrame(region, display: false)
     panel.contentView = canvas
+    panel.orderFront(nil)
     panel.invalidateShadow()
     let start = ProcessInfo.processInfo.systemUptime
     let timer = Timer(timeInterval: 1 / 60, repeats: true) { [self] _ in

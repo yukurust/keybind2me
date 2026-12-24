@@ -230,20 +230,3 @@ extension Memo {
     try JSONEncoder().encode(library).write(to: archive, options: .atomic)
   }
 }
-
-struct MemoFrames {
-  let edge: CGRect
-  let center: CGRect
-  init(screen: CGRect, area: CGRect, dock: CGRect?, left: Bool) {
-    let band = area.minY - screen.minY
-    let height = min(max(0, band - 1), dock?.height ?? max(0, band - 6))
-    let bottom = min(area.minY - 1 - height, max(screen.minY, (dock?.minY ?? screen.minY + 6) - 1))
-    let available = dock.map { left ? $0.minX - screen.minX : screen.maxX - $0.maxX }
-    let width = max(0, available ?? min(380, screen.width / 3))
-    edge = CGRect(
-      x: left ? screen.minX : screen.maxX - width, y: bottom, width: width, height: height)
-    let w = min(area.width - 48, 2100)
-    let h = min(area.height - 48, max(320, w * height / max(1, width)))
-    center = CGRect(x: area.midX - w / 2, y: area.midY - h / 2, width: w, height: h)
-  }
-}

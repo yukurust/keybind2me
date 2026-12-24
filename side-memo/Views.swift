@@ -33,7 +33,8 @@ final class GlassControlContent: NSView {
     layer?.cornerCurve = .continuous
     layer?.cornerRadius = radius
     layer?.borderWidth = 1 / (window?.backingScaleFactor ?? 1)
-    layer?.borderColor = NSColor.separatorColor.cgColor
+    // Match the Dock's brighter upper and lower edges without tinting the face.
+    layer?.borderColor = NSColor.tertiaryLabelColor.cgColor
   }
 
   override func viewDidChangeBackingProperties() {

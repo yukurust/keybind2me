@@ -9,7 +9,8 @@ class MemoSurface: NSView {
   }
   required init?(coder: NSCoder) { fatalError() }
 
-  static func radius(for size: CGSize) -> CGFloat { min(size.width / 2, size.height * 0.31) }
+  // The closest match to the Dock's visible corner on a 71 pt shelf was 21.3 pt.
+  static func radius(for size: CGSize) -> CGFloat { min(size.width / 2, size.height * 0.30) }
 
   func fitGlass(to base: CGSize) {
     guard base.width > 0, !bounds.isEmpty else { return }

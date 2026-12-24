@@ -199,8 +199,10 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
   }
 
   static func testGlass() {
+    let size = CGSize(width: 746, height: 71)
+    precondition(abs(MemoSurface.radius(for: size) - 21.3) < 0.01)
+    precondition(MemoSurface.radius(for: CGSize(width: 28, height: 71)) == 14)
     for surface in [MemoCard(), MemoCloseView()] as [MemoSurface] {
-      let size = CGSize(width: 636, height: 71)
       surface.setFrameSize(size)
       surface.fitGlass(to: size)
       let view = surface.material

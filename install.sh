@@ -34,15 +34,15 @@ HUD_WRAPPER
 chmod +x "${HOME}/.config/aerospace/hud"
 
 # 4. Keep existing installations and legacy LaunchAgents intact.
-APP=/Applications/Keybind2me.app
+APP=/Applications/KeySheet.app
 LAUNCHER="$HOME/.config/aerospace/cheatsheet"
 if [[ -e "$APP" || -L "$APP" || -e "$LAUNCHER" || -L "$LAUNCHER" ||
       -e "$HOME/Library/LaunchAgents/com.yukurust.keybind2me.cheatsheet.plist" ]]; then
     echo "==> Skipping existing CheatSheet installation. See cheatsheet/README.md."
 else
     "$TARGET_DIR/cheatsheet/build.sh"
-    ditto "$TARGET_DIR/cheatsheet/build/Keybind2me.app" "$APP"
-    printf '%s\n' '#!/bin/sh' 'exec /usr/bin/open /Applications/Keybind2me.app' > "$LAUNCHER"
+    ditto "$TARGET_DIR/cheatsheet/build/KeySheet.app" "$APP"
+    printf '%s\n' '#!/bin/sh' 'exec /usr/bin/open /Applications/KeySheet.app' > "$LAUNCHER"
     chmod +x "$LAUNCHER"
 fi
 
@@ -111,5 +111,5 @@ fi
 echo ""
 echo "✨ keybind2me installation complete!"
 if [[ -d "$APP" ]]; then
-    echo "Run 'open /Applications/Keybind2me.app' to toggle the guide."
+    echo "Run 'open /Applications/KeySheet.app' to toggle the guide."
 fi

@@ -96,7 +96,7 @@ private struct GuideView: View {
                         } catch { failure = error.localizedDescription }
                     }
                     Divider()
-                    Button("Keybind2me を終了") { NSApp.terminate(nil) }.keyboardShortcut("q")
+                    Button("KeySheet を終了") { NSApp.terminate(nil) }.keyboardShortcut("q")
                 } label: { Image(systemName: "gearshape") }
                 .menuStyle(.borderlessButton).fixedSize().help("設定")
                 Button(action: dismiss) { Image(systemName: "xmark.circle.fill") }
@@ -136,7 +136,7 @@ private struct GuideView: View {
             }
             Divider()
             HStack {
-                Label("Keybind2me", systemImage: "keyboard").fontWeight(.semibold)
+                Label("KeySheet", systemImage: "keyboard").fontWeight(.semibold)
                 Text(model.onishi ? "大西配列  k t n s" : "h j k l")
                 Spacer()
                 Text("\(rows.count) 件     ↑ ↓ 移動     ⌘F 検索     Esc 閉じる")
@@ -153,7 +153,7 @@ private struct GuideView: View {
 }
 
 private extension Notification.Name {
-    static let guideSearch = Notification.Name("Keybind2me.Search")
+    static let guideSearch = Notification.Name("KeySheet.Search")
 }
 
 final class GuidePanel: NSPanel {
@@ -163,7 +163,7 @@ final class GuidePanel: NSPanel {
     init(model: GuideModel) {
         self.model = model
         super.init(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
-        title = "Keybind2me"
+        title = "KeySheet"
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true

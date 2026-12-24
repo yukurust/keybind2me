@@ -50,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/yukurust/keybind2me/main/install.sh
 ### インストーラが行う処理
 1. `~/repos/github/keybind2me` に本リポジトリを clone（または最新化）
 2. `~/.aerospace.toml` および `~/.config/wezterm/` にシンボリックリンクを作成
-3. HUD を `~/.config/aerospace/` に配置し、チートシートが未導入なら `/Applications/Keybind2me.app` をインストール
+3. HUD を `~/.config/aerospace/` に配置し、チートシートが未導入なら `/Applications/KeySheet.app` をインストール
 4. `JankyBorders` (`borders`) をインストール（Homebrew 失敗時はソースから自動ビルド）
 5. AeroSpace の設定を即時リロードし、`borders` を起動
 6. `vimium/key-mappings` を `~/.config/aerospace/vimium-key-mappings` にリンクし、Zen が終了していれば Vimium に書き込む
@@ -75,7 +75,7 @@ curl -fsSL https://raw.githubusercontent.com/yukurust/keybind2me/main/install.sh
 
 ### 2. チートシートの起動と終了
 
-Finder や Raycast で「Keybind2me」を開くと、AeroSpace、WezTerm、Vimium のキーを検索できます。もう一度開くか Esc を押すと検索画面が閉じ、Dock の左右に一覧が残ります。アプリを終了するには検索画面で ⌘Q を押します。
+Finder や Raycast で「KeySheet」を開くと、AeroSpace、WezTerm、Vimium のキーを検索できます。もう一度開くか Esc を押すと検索画面が閉じ、Dock の左右に一覧が残ります。アプリを終了するには検索画面で ⌘Q を押します。
 
 [単体での導入方法と操作ガイド](cheatsheet/README.md)
 

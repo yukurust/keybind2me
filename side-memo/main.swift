@@ -24,7 +24,8 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
   }
   let cards = [MemoCard(), MemoCard()]
   let closePanel = Panel(
-    contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+    contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
+    defer: false)
   let closeView = MemoCloseView()
   var panel: Panel { panels[left ? 0 : 1] }
   var card: MemoCard { cards[left ? 0 : 1] }
@@ -75,6 +76,8 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     set { shelf.library.note = newValue }
   }
   func applicationDidFinishLaunching(_ notification: Notification) {
+    // A user can still opt out for the compact cards with the pin or ⌘P.
+    prefs.register(defaults: ["pinned": true])
     do { shelf.library = try memo.load() } catch {
       alert(error)
       NSApp.terminate(nil)
@@ -121,6 +124,8 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       panel.animationBehavior = .none
     }
     closePanel.level = .floating
+    // A nonactivating panel otherwise advertises itself as a system dialog.
+    closePanel.setAccessibilitySubrole(.unknown)
     closePanel.contentView?.addSubview(closeView)
     closeView.autoresizingMask = [.width, .height]
     closeView.button.target = self
@@ -306,6 +311,8 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
   }
   func openSide(_ target: Bool, column: Int, offset: Int) {
     guard let i = shelf.library.index(left: target) else { return }
+    // Request focus only on the click, never from a delayed side switch.
+    NSApp.activate()
     shelf.left = target
     choose(i, true) { [self] in
       guard expanded, left == target, editors.indices.contains(column) else { return }
@@ -527,9 +534,12 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       if opening {
         settlePage()
         presentEditor()
-        panel.makeKeyAndOrderFront(nil)
-        panel.makeFirstResponder(current)
-        if focusSearch { search.selectText(nil) }
+        // Don't take focus back if the user switched apps during the zoom.
+        if NSApp.isActive {
+          panel.makeKeyAndOrderFront(nil)
+          panel.makeFirstResponder(current)
+          if focusSearch { search.selectText(nil) }
+        }
       } else {
         position()
       }
@@ -539,15 +549,15 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
   }
   @objc func closeButton(_ sender: NSButton) {
     if sender === closeView.button && !expanded && transition != nil {
+      NSApp.activate()
       expand()
     } else {
       collapse()
     }
   }
   func expand() {
-    NSApp.activate(ignoringOtherApps: true)
     if expanded {
-      panel.makeKeyAndOrderFront(nil)
+      if NSApp.isActive { panel.makeKeyAndOrderFront(nil) }
       return
     }
     animate(true)

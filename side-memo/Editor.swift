@@ -1,30 +1,61 @@
 import AppKit
+import CoreImage.CIFilterBuiltins
 
 private func memoGlass() -> NSView {
   let effect = glass(NSView())
   effect.appearance = NSAppearance(named: .darkAqua)
   if #available(macOS 26, *), let glass = effect as? NSGlassEffectView {
     glass.style = .clear
-    // Clear glass blurs more than the Dock. Let some of the backdrop through without
-    // reducing the opacity of the text or highlights.
-    let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-    glass.tintColor = NSColor(white: 0.21, alpha: reduced ? 0.92 : 0.26)
-    glass.alphaValue = reduced ? 1 : 0.8
   }
   return effect
+}
+
+// Bend the live material only. TextKit, buttons and the rim are sibling views
+// and keep their original geometry. No pixels are read back into the app.
+enum MemoLens {
+  static func filters(size: CGSize, cornerRadius: CGFloat) -> [CIFilter] {
+    let radius = min(size.height / 2, size.width / 4, cornerRadius * 1.6)
+    guard radius > 1 else { return [] }
+    let middle = size.height / 2
+    let strip = CIFilter.bumpDistortionLinear()
+    strip.center = CGPoint(x: size.width / 2, y: middle)
+    strip.angle = 0
+    strip.radius = Float(radius * 0.89)
+    strip.scale = 0.46
+    func cap(x: CGFloat) -> CIFilter {
+      let lens = CIFilter.bumpDistortion()
+      lens.center = CGPoint(x: x, y: middle)
+      lens.radius = Float(radius)
+      lens.scale = 0.97
+      return lens
+    }
+    return [strip, cap(x: radius), cap(x: size.width - radius)]
+  }
 }
 
 // The close button occupies the vacated card, including the same glass and rim.
 class MemoSurface: NSView {
   private let material = memoGlass()
   private let rim = MemoRim()
+  private var lensSize = CGSize.zero
+  private var lensRadius: CGFloat = 0
   override init(frame: CGRect) {
     super.init(frame: frame)
     appearance = NSAppearance(named: .darkAqua)
     addSubview(material)
     addSubview(rim)
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(updateMaterial(_:)),
+      name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
   }
   required init?(coder: NSCoder) { fatalError() }
+
+  @objc private func updateMaterial(_ notification: Notification? = nil) {
+    guard #available(macOS 26, *), let glass = material as? NSGlassEffectView else { return }
+    let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    glass.tintColor = NSColor(white: 0.15, alpha: reduced ? 0.92 : 0.22)
+    glass.contentFilters = reduced ? [] : MemoLens.filters(size: lensSize, cornerRadius: lensRadius)
+  }
 
   static func radius(for size: CGSize) -> CGFloat { min(size.width / 2, size.height * 0.31) }
 
@@ -36,6 +67,11 @@ class MemoSurface: NSView {
     material.frame = bounds.insetBy(dx: pixel, dy: 0)
     if #available(macOS 26, *), let glass = material as? NSGlassEffectView {
       glass.cornerRadius = radius
+      if lensSize != material.bounds.size || lensRadius != radius {
+        lensSize = material.bounds.size
+        lensRadius = radius
+        updateMaterial()
+      }
     } else {
       material.layer?.cornerRadius = radius
     }

@@ -150,8 +150,9 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     precondition(Guide.builtins(home: directory)[0].body.contains("k t n s"))
     testZoom()
     testMotion()
+    testMemoLens()
     testCloseButton()
-    print("DockMemo, motion, anchored editing, close button and guide tests passed")
+    print("DockMemo, refraction, motion, anchored editing, close button and guide tests passed")
   }
 
   static func testCloseButton() {
@@ -174,6 +175,36 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     precondition(DockLayout.fitsMemo(CGRect(x: 0, y: 0, width: 100, height: 24)))
     precondition(!DockLayout.fitsMemo(CGRect(x: 0, y: 0, width: 99, height: 24)))
     precondition(!DockLayout.fitsMemo(CGRect(x: 0, y: 0, width: 100, height: 23)))
+  }
+
+  static func testMemoLens() {
+    // A blur can soften a stripe but cannot move its center. Render two test
+    // positions through the same filters as the material and measure both ends.
+    let rect = CGRect(x: 0, y: 0, width: 280, height: 72)
+    let context = CIContext()
+    let width = Int(rect.width)
+    func stripe(_ x: Int) -> [Int] {
+      var sample = CIImage(color: .black).cropped(to: rect)
+      for start in [x, width / 2 - 2, width - x - 4] {
+        let bar = CGRect(x: start, y: 0, width: 4, height: Int(rect.height))
+        sample = CIImage(color: .white).cropped(to: bar).composited(over: sample)
+      }
+      for filter in MemoLens.filters(size: rect.size, cornerRadius: 22) {
+        filter.setValue(sample, forKey: kCIInputImageKey)
+        sample = filter.outputImage!
+      }
+      var row = [UInt8](repeating: 0, count: width * 4)
+      context.render(
+        sample, toBitmap: &row, rowBytes: row.count,
+        bounds: CGRect(x: 0, y: 36, width: width, height: 1), format: .RGBA8, colorSpace: nil)
+      return (0..<width).filter { row[$0 * 4] > 127 }
+    }
+    let a = stripe(16)
+    let b = stripe(22)
+    precondition(a.contains(width / 2) && b.contains(width / 2))
+    precondition(a.first! < 14 && a.last! > width - 15)
+    precondition(b.first! > a.first! && b.last! < a.last!)
+    precondition(MemoLens.filters(size: .zero, cornerRadius: 0).isEmpty)
   }
 
   static func testMotion() {

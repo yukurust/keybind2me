@@ -10,6 +10,8 @@ struct DockLayout: Equatable {
 
   var pixel: CGFloat { 1 / scale }
 
+  static func fitsMemo(_ edge: CGRect) -> Bool { edge.width >= 100 && edge.height >= 24 }
+
   func frames(left: Bool) -> (edge: CGRect, expanded: CGRect, base: CGSize) {
     var edge = CGRect.zero
     if let dock {
@@ -24,7 +26,7 @@ struct DockLayout: Equatable {
     }
     // The outside edge stays fixed. Lift the lower edge just clear of the Dock before
     // extending inward. Reserve room for the controls above the glass.
-    let base = edge.width >= 100 && edge.height >= 24 ? edge.size : CGSize(width: 480, height: 96)
+    let base = Self.fitsMemo(edge) ? edge.size : CGSize(width: 480, height: 96)
     let margin = edge.isEmpty ? 5 : max(pixel, edge.minY - screen.minY)
     let leftEdge = max(area.minX, screen.minX + margin)
     let rightEdge = min(area.maxX, screen.maxX - margin)

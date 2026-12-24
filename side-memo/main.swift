@@ -22,6 +22,9 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     Panel(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
   }
   let cards = [MemoCard(), MemoCard()]
+  let closePanel = Panel(
+    contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+  let closeView = MemoCloseView()
   var panel: Panel { panels[left ? 0 : 1] }
   var card: MemoCard { cards[left ? 0 : 1] }
   var layout = DockLayout.current()
@@ -100,16 +103,23 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     browser.frame = window.contentView!.bounds
     window.contentView = glass(browser)
     window.center()
-    for (index, panel) in panels.enumerated() {
+    for panel in panels + [closePanel] {
       panel.isOpaque = false
       panel.backgroundColor = .clear
       panel.hasShadow = false
-      panel.contentView?.autoresizesSubviews = false
-      panel.contentView?.addSubview(cards[index])
       panel.hidesOnDeactivate = false
       panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
       panel.isReleasedWhenClosed = false
       panel.animationBehavior = .none
+    }
+    closePanel.level = .floating
+    closePanel.contentView?.addSubview(closeView)
+    closeView.autoresizingMask = [.width, .height]
+    closeView.button.target = self
+    closeView.button.action = #selector(collapse)
+    for (index, panel) in panels.enumerated() {
+      panel.contentView?.autoresizesSubviews = false
+      panel.contentView?.addSubview(cards[index])
       cards[index].open = { [weak self] column, offset in
         self?.openSide(index == 0, column: column, offset: offset)
       }
@@ -340,6 +350,18 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       p.editing = editing
       p.level = editing || pinned ? .floating : .normal
     }
+    // Keep the original hit area separate from the moving, click-through editor.
+    // The button tracks a new mouse down, never the release of the opening click.
+    let edge = layout.frames(left: left).edge
+    if expanded && !hidden && DockLayout.fitsMemo(edge) {
+      closeView.alphaValue = 1
+      closePanel.setFrame(edge, display: true)
+      // Match the compact panel's rectangular target, even at transparent corners.
+      closePanel.ignoresMouseEvents = false
+      closePanel.orderFrontRegardless()
+    } else {
+      closePanel.orderOut(nil)
+    }
   }
   func position(_ measured: DockLayout = .current()) {
     transition?.invalidate()
@@ -362,7 +384,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
         view.columns.isHidden = false
         if toolbar.window === p { toolbar.removeFromSuperview() }
         if scroll.window === p { scroll.removeFromSuperview() }
-        guard !hidden, frames.edge.width >= 100, frames.edge.height >= 24 else {
+        guard !hidden, DockLayout.fitsMemo(frames.edge) else {
           p.orderOut(nil)
           continue
         }
@@ -434,7 +456,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       focusSearch = false
     }
     if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || origin == end
-      || frames.edge.width < 100 || frames.edge.height < 24
+      || !DockLayout.fitsMemo(frames.edge)
     {
       finish()
       return
@@ -445,11 +467,17 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     panel.setFrame(region, display: false)
     moving.frame = origin.offsetBy(dx: -region.minX, dy: -region.minY)
     panel.orderFront(nil)
+    if opening && closePanel.isVisible {
+      // A quick second click must reach the button even before the card clears it.
+      closeView.alphaValue = 0
+      closePanel.orderFrontRegardless()
+    }
     let start = ProcessInfo.processInfo.systemUptime
     let timer = Timer(timeInterval: 1 / 60, repeats: true) { _ in
       let t = min(1, (ProcessInfo.processInfo.systemUptime - start) / 0.32)
       let progress = t * t * (3 - 2 * t)
       let lift = opening ? 1 - pow(1 - progress, 3) : pow(progress, 3)
+      if opening { self.closeView.alphaValue = lift * lift }
       func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * progress }
       moving.frame = CGRect(
         x: mix(origin.minX, end.minX) - region.minX,

@@ -14,16 +14,75 @@ private func memoGlass() -> NSView {
   return effect
 }
 
-// Both sizes use the same TextKit views. The document remains in the coordinate
-// system of the compact memo, including its line breaks and column widths.
-final class MemoCard: NSView {
+// The close button occupies the vacated card, including the same glass and rim.
+class MemoSurface: NSView {
   private let material = memoGlass()
   private let rim = MemoRim()
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    appearance = NSAppearance(named: .darkAqua)
+    addSubview(material)
+    addSubview(rim)
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  static func radius(for size: CGSize) -> CGFloat { min(size.width / 2, size.height * 0.31) }
+
+  func fitGlass(to base: CGSize) {
+    guard base.width > 0, !bounds.isEmpty else { return }
+    let radius = Self.radius(for: base) * bounds.width / base.width
+    let pixel = 1 / (window?.backingScaleFactor ?? 1)
+    // Leave one pixel inside the window for Liquid Glass's outer hairline.
+    material.frame = bounds.insetBy(dx: pixel, dy: 0)
+    if #available(macOS 26, *), let glass = material as? NSGlassEffectView {
+      glass.cornerRadius = radius
+    } else {
+      material.layer?.cornerRadius = radius
+    }
+    rim.frame = bounds
+    rim.radius = radius
+    rim.needsDisplay = true
+  }
+}
+
+final class MemoCloseView: MemoSurface {
+  private final class Button: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+  }
+  let button: NSButton = Button(title: "閉じる", target: nil, action: nil)
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    button.isBordered = false
+    button.sendAction(on: .leftMouseDown)
+    button.font = .systemFont(ofSize: 16, weight: .semibold)
+    button.contentTintColor = .white
+    addSubview(button)
+    resize()
+  }
+  required init?(coder: NSCoder) { fatalError() }
+  override func setFrameSize(_ newSize: NSSize) {
+    super.setFrameSize(newSize)
+    resize()
+  }
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    resize()
+  }
+  private func resize() {
+    fitGlass(to: bounds.size)
+    button.frame = bounds
+  }
+}
+
+// Both sizes use the same TextKit views. The document remains in the coordinate
+// system of the compact memo, including its line breaks and column widths.
+final class MemoCard: MemoSurface {
   let columns = NSView()
   private(set) var editors: [NSTextView] = []
   private var noteID: UUID?
   private var base = CGSize.zero
-  private var radius: CGFloat { min(base.width / 2, base.height * 0.31) }
   var open: ((Int, Int) -> Void)?
   var editing = false {
     didSet {
@@ -46,9 +105,6 @@ final class MemoCard: NSView {
   }
   override init(frame: CGRect) {
     super.init(frame: frame)
-    appearance = NSAppearance(named: .darkAqua)
-    addSubview(material)
-    addSubview(rim)
     columns.autoresizesSubviews = false
     addSubview(columns)
   }
@@ -113,7 +169,7 @@ final class MemoCard: NSView {
     }
     base = size
     scaleContents()
-    let area = CGRect(origin: .zero, size: base).insetBy(dx: max(16, radius), dy: 4)
+    let area = CGRect(origin: .zero, size: base).insetBy(dx: max(16, Self.radius(for: base)), dy: 4)
     let rects = note.columnFrames(in: area)
     for (i, box) in columns.subviews.enumerated() {
       box.frame = rects[i]
@@ -140,18 +196,7 @@ final class MemoCard: NSView {
 
   private func scaleContents() {
     guard base.width > 0, !bounds.isEmpty else { return }
-    let zoom = bounds.width / base.width
-    let pixel = 1 / (window?.backingScaleFactor ?? 1)
-    // Leave one pixel inside the window for Liquid Glass's outer hairline.
-    material.frame = bounds.insetBy(dx: pixel, dy: 0)
-    if #available(macOS 26, *), let glass = material as? NSGlassEffectView {
-      glass.cornerRadius = radius * zoom
-    } else {
-      material.layer?.cornerRadius = radius * zoom
-    }
-    rim.frame = bounds
-    rim.radius = radius * zoom
-    rim.needsDisplay = true
+    fitGlass(to: base)
     columns.frame = bounds
     columns.bounds = CGRect(origin: .zero, size: base)
   }

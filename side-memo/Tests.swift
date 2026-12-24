@@ -149,7 +149,30 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
       to: directory.appendingPathComponent(".aerospace.toml"), atomically: true, encoding: .utf8)
     precondition(Guide.builtins(home: directory)[0].body.contains("k t n s"))
     testZoom()
-    print("DockMemo, anchored editing and guide tests passed")
+    testCloseButton()
+    print("DockMemo, anchored editing, close button and guide tests passed")
+  }
+
+  static func testCloseButton() {
+    let surface = MemoCloseView()
+    let button = surface.button
+    precondition(button.title == "閉じる" && !button.isBordered)
+    // Reuse the same button after resizing the Dock and moving between displays.
+    for size in [
+      CGSize(width: 636, height: 71), CGSize(width: 290, height: 71.5),
+      CGSize(width: 100, height: 24), CGSize(width: 822, height: 88),
+    ] {
+      surface.setFrameSize(size)
+      precondition(button.frame == surface.bounds)
+      for x in [0.25, size.width / 2, size.width - 0.25] {
+        for y in [0.25, size.height / 2, size.height - 0.25] {
+          precondition(surface.hitTest(CGPoint(x: x, y: y)) === button)
+        }
+      }
+    }
+    precondition(DockLayout.fitsMemo(CGRect(x: 0, y: 0, width: 100, height: 24)))
+    precondition(!DockLayout.fitsMemo(CGRect(x: 0, y: 0, width: 99, height: 24)))
+    precondition(!DockLayout.fitsMemo(CGRect(x: 0, y: 0, width: 100, height: 23)))
   }
 
   static func testZoom() {

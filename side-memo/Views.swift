@@ -24,6 +24,7 @@ func glass(_ content: NSView, radius: CGFloat = 30) -> NSView {
   content.autoresizingMask = [.width, .height]
   if #available(macOS 26, *) {
     let effect = NSGlassEffectView(frame: content.frame)
+    effect.style = .regular
     effect.cornerRadius = radius
     effect.contentView = content
     return effect
@@ -86,7 +87,8 @@ struct Browser: View {
                     }.font(.caption).foregroundStyle(.secondary)
                   }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     .background(
-                      shelf.selected == i ? Color.accentColor.opacity(0.2) : .clear,
+                      shelf.selected == i
+                        ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor) : .clear,
                       in: RoundedRectangle(cornerRadius: 14)
                     )
                     .contentShape(Rectangle())
@@ -119,17 +121,14 @@ struct Browser: View {
                 .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(14)
             }.frame(width: rect.width, height: rect.height)
               .background(
-                Color(nsColor: .textBackgroundColor).opacity(0.72),
+                .regularMaterial,
                 in: RoundedRectangle(cornerRadius: 18)
               )
               .position(x: rect.midX, y: rect.midY)
           }
         }.id(note.id).transition(.opacity)
       }.padding(12).animation(fade, value: note.id)
-    }.padding(18).background(
-      LinearGradient(
-        colors: [.cyan.opacity(0.09), .indigo.opacity(0.14)], startPoint: .topLeading,
-        endPoint: .bottomTrailing))
+    }.padding(18)
   }
 }
 

@@ -212,7 +212,6 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     controls.addArrangedSubview(row)
     controls.translatesAutoresizingMaskIntoConstraints = false
     bar.addSubview(controls)
-    bar.appearance = NSAppearance(named: .darkAqua)
     NSLayoutConstraint.activate([
       controls.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 12),
       controls.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -12),
@@ -261,7 +260,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
   }
 
   func applyStyle() {
-    card.display(note, trailing: !left, size: layout.frames(left: left).base, delegate: self)
+    card.display(note, size: layout.frames(left: left).base, delegate: self)
     add.isEnabled = editors.count < 6
   }
   @objc func formatNote() {
@@ -407,7 +406,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       p.ignoresMouseEvents = false
       guard let index = shelf.library.index(left: leading) else { continue }
       view.display(
-        shelf.library.notes[index], trailing: !leading, size: frames.base, delegate: self)
+        shelf.library.notes[index], size: frames.base, delegate: self)
       view.editing = p.editing
       if p.editing {
         p.visibility.fade(p, visible: true)
@@ -743,7 +742,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     }
     focused = i
     note.columns[i] = view.string
-    MemoStyle(note: note, column: i, trailing: !left).apply(to: view)
+    MemoStyle(note: note).apply(to: view)
     changed()
   }
   func changed() {

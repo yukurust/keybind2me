@@ -91,8 +91,8 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
         return dock.contains($0)
       }
       precondition(stable == layout.dock && probes == 4)
-      let width = CGFloat(offset - 11)
       for left in [true, false] {
+        let width = CGFloat(offset - (left ? 11 : 12))
         let f = layout.frames(left: left)
         precondition(f.edge == CGRect(x: left ? -2289 : -5 - width, y: 5, width: width, height: 71))
         precondition(f.expanded.minY == visible.minY && visible.contains(f.expanded))
@@ -105,7 +105,7 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     }
     layout.dock = layout.hitRect(previous: layout.dock) { $0.x >= -2000 && $0.x < -300 }
     precondition(layout.frames(left: true).edge.width == 283)
-    precondition(layout.frames(left: false).edge.width == 289)
+    precondition(layout.frames(left: false).edge.width == 288)
     precondition(layout.frames(left: true).expanded.minX == -2289)
     precondition(layout.frames(left: false).expanded.maxX == -5)
     let tight = DockLayout(
@@ -117,7 +117,7 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     }
     layout.dock = layout.hitRect(previous: layout.dock) { $0.x < -1600 }
     precondition(layout.frames(left: true).edge.isEmpty)
-    precondition(layout.frames(left: false).edge.minX == -1594)
+    precondition(layout.frames(left: false).edge.minX == -1593)
     let wide = layout.frames(left: false)
     precondition(visible.contains(wide.expanded))
     precondition(
@@ -126,9 +126,9 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     var retina = DockLayout(screen: below, area: visible.offsetBy(dx: 2294, dy: -1490), scale: 2)
     retina.dock = retina.hitRect { $0.x >= 300.5 && $0.x < 1500 && $0.y < -1413 }
     precondition(retina.frames(left: true).edge == CGRect(x: 5, y: -1485, width: 290, height: 71.5))
-    precondition(retina.frames(left: false).edge.minX == 1505.5)
+    precondition(retina.frames(left: false).edge.minX == 1506)
     precondition(
-      retina.frames(left: false).expanded == CGRect(x: 722, y: -1413, width: 1567, height: 143))
+      retina.frames(left: false).expanded == CGRect(x: 723, y: -1413, width: 1566, height: 143))
     let hidden = DockLayout(screen: below, area: below, scale: 2)
     precondition(hidden.hitRect { _ in true } == nil)
     precondition(hidden.frames(left: false).expanded.maxX == below.maxX - 5)
@@ -150,9 +150,10 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     precondition(Guide.builtins(home: directory)[0].body.contains("k t n s"))
     testZoom()
     testMotion()
-    testMemoLens()
+    testVisibleGaps()
+    testGlass()
     testCloseButton()
-    print("DockMemo, refraction, motion, anchored editing, close button and guide tests passed")
+    print("DockMemo, native glass, motion, anchored editing, close button and guide tests passed")
   }
 
   static func testCloseButton() {
@@ -177,34 +178,42 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     precondition(!DockLayout.fitsMemo(CGRect(x: 0, y: 0, width: 100, height: 23)))
   }
 
-  static func testMemoLens() {
-    // A blur can soften a stripe but cannot move its center. Render two test
-    // positions through the same filters as the material and measure both ends.
-    let rect = CGRect(x: 0, y: 0, width: 280, height: 72)
-    let context = CIContext()
-    let width = Int(rect.width)
-    func stripe(_ x: Int) -> [Int] {
-      var sample = CIImage(color: .black).cropped(to: rect)
-      for start in [x, width / 2 - 2, width - x - 4] {
-        let bar = CGRect(x: start, y: 0, width: 4, height: Int(rect.height))
-        sample = CIImage(color: .white).cropped(to: bar).composited(over: sample)
-      }
-      for filter in MemoLens.filters(size: rect.size, cornerRadius: 22) {
-        filter.setValue(sample, forKey: kCIInputImageKey)
-        sample = filter.outputImage!
-      }
-      var row = [UInt8](repeating: 0, count: width * 4)
-      context.render(
-        sample, toBitmap: &row, rowBytes: row.count,
-        bounds: CGRect(x: 0, y: 36, width: width, height: 1), format: .RGBA8, colorSpace: nil)
-      return (0..<width).filter { row[$0 * 4] > 127 }
+  static func testVisibleGaps() {
+    let screen = CGRect(x: 0, y: 0, width: 2294, height: 1490)
+    let area = CGRect(x: 0, y: 77, width: 2294, height: 1364)
+    var layout = DockLayout(screen: screen, area: area, scale: 1)
+    // Measured hit bounds before, during and after adding a Dock tile.
+    for (start, end) in [(647, 1647), (619, 1675), (647, 1647), (610, 1600)] {
+      layout.dock = CGRect(x: start, y: 6, width: end - start, height: 71)
+      let l = layout.frames(left: true).edge
+      let r = layout.frames(left: false).edge
+      precondition(l.minX == 5 && CGFloat(start - 1) - l.maxX == 5)
+      precondition(r.minX - CGFloat(end + 2) == 5 && screen.maxX - r.maxX == 5)
     }
-    let a = stripe(16)
-    let b = stripe(22)
-    precondition(a.contains(width / 2) && b.contains(width / 2))
-    precondition(a.first! < 14 && a.last! > width - 15)
-    precondition(b.first! > a.first! && b.last! < a.last!)
-    precondition(MemoLens.filters(size: .zero, cornerRadius: 0).isEmpty)
+    // Fractional AX results must never round into the glass perimeter.
+    let fractional = DockLayout(
+      screen: screen, area: area, scale: 2,
+      dock: CGRect(x: 619.2, y: 5.5, width: 1056.1, height: 71.5))
+    precondition(fractional.frames(left: true).edge.maxX == 613.5)
+    precondition(fractional.frames(left: false).edge.minX == 1681.5)
+  }
+
+  static func testGlass() {
+    for surface in [MemoCard(), MemoCloseView()] as [MemoSurface] {
+      let size = CGSize(width: 636, height: 71)
+      surface.setFrameSize(size)
+      surface.fitGlass(to: size)
+      let view = surface.material
+      precondition(surface.appearance == nil && view.appearance == nil)
+      precondition(view.alphaValue == 1 && view.contentFilters.isEmpty)
+      if #available(macOS 26, *) {
+        let material = view as! NSGlassEffectView
+        precondition(material.style == .regular && material.tintColor == nil)
+        precondition(material.cornerRadius == MemoSurface.radius(for: size))
+      } else {
+        precondition((view as? NSVisualEffectView)?.blendingMode == .behindWindow)
+      }
+    }
   }
 
   static func testMotion() {
@@ -240,7 +249,7 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     for placement in Placement.allCases {
       let sample = Note(columns: ["見出し\n⌘N  新規\n本文", "📝  メモ\n2列目"], size: 14, placement: placement)
       let card = MemoCard()
-      card.display(sample, trailing: false, size: base, delegate: delegate)
+      card.display(sample, size: base, delegate: delegate)
       let sameEditors = card.editors
       let original = sameEditors.map { NSAttributedString(attributedString: $0.attributedString()) }
       let frames = card.columns.subviews.map { card.convert($0.bounds, from: $0) }
@@ -250,6 +259,9 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
       let detail = text.attribute(.font, at: 8, effectiveRange: nil) as! NSFont
       precondition(title.pointSize > detail.pointSize && key.isFixedPitch)
       precondition(detail.pointSize == 9.5 && !card.editors[0].isEditable)
+      precondition(text.attribute(.shadow, at: 0, effectiveRange: nil) == nil)
+      precondition(
+        text.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == .labelColor)
       precondition(card.editors[0].enclosingScrollView?.hasVerticalScroller == false)
       card.setFrameSize(CGSize(width: 1272, height: 142))
       card.editing = true

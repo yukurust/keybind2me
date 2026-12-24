@@ -18,16 +18,18 @@ struct DockLayout: Equatable {
       let top = area.minY - pixel
       let height = min(dock.height, max(0, top - screen.minY))
       let bottom = min(top - height, max(screen.minY, dock.minY - pixel))
-      // Match the gap below the Dock. The window includes the glass rim.
-      let gap = max(pixel, bottom - screen.minY)
-      let start = left ? screen.minX : dock.maxX + pixel
-      let end = left ? dock.minX - pixel : screen.maxX
+      // Measure from the visible perimeter, rounding outwards on the display's
+      // pixel grid. The Dock has a one-pixel rim on both sides and a trailing
+      // shadow pixel on the right. Our own rim stays inside the panel frame.
+      let gap = max(1, ((bottom - screen.minY) * scale).rounded()) / scale
+      let start = left ? screen.minX : (ceil(dock.maxX * scale) + 2) / scale
+      let end = left ? (floor(dock.minX * scale) - 1) / scale : screen.maxX
       edge = CGRect(x: start + gap, y: bottom, width: max(0, end - start - 2 * gap), height: height)
     }
     // The outside edge stays fixed. Lift the lower edge just clear of the Dock before
     // extending inward. Reserve room for the controls above the glass.
     let base = Self.fitsMemo(edge) ? edge.size : CGSize(width: 480, height: 96)
-    let margin = edge.isEmpty ? 5 : max(pixel, edge.minY - screen.minY)
+    let margin = edge.isEmpty ? 5 : (left ? edge.minX - screen.minX : screen.maxX - edge.maxX)
     let leftEdge = max(area.minX, screen.minX + margin)
     let rightEdge = min(area.maxX, screen.maxX - margin)
     let width = max(0, rightEdge - leftEdge)

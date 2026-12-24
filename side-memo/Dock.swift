@@ -10,7 +10,7 @@ struct DockLayout: Equatable {
 
   var pixel: CGFloat { 1 / scale }
 
-  func frames(left: Bool) -> (edge: CGRect, center: CGRect) {
+  func frames(left: Bool) -> (edge: CGRect, expanded: CGRect, base: CGSize) {
     var edge = CGRect.zero
     if let dock {
       let top = area.minY - pixel
@@ -22,9 +22,19 @@ struct DockLayout: Equatable {
       let end = left ? dock.minX - pixel : screen.maxX
       edge = CGRect(x: start + gap, y: bottom, width: max(0, end - start - 2 * gap), height: height)
     }
-    let w = max(0, min(area.width - 48, 2100))
-    let h = max(0, min(area.height - 48, max(320, w * edge.height / max(1, edge.width))))
-    return (edge, CGRect(x: area.midX - w / 2, y: area.midY - h / 2, width: w, height: h))
+    // The outside edge stays fixed. Lift the lower edge just clear of the Dock before
+    // extending inward. Reserve room for the controls above the glass.
+    let base = edge.width >= 100 && edge.height >= 24 ? edge.size : CGSize(width: 480, height: 96)
+    let margin = edge.isEmpty ? 5 : max(pixel, edge.minY - screen.minY)
+    let leftEdge = max(area.minX, screen.minX + margin)
+    let rightEdge = min(area.maxX, screen.maxX - margin)
+    let width = max(0, rightEdge - leftEdge)
+    let height = max(0, area.height - 100)
+    let zoom = min(2, width / base.width, height / base.height)
+    let w = base.width * zoom
+    let x = left ? leftEdge : rightEdge - w
+    let expanded = CGRect(x: x, y: area.minY, width: w, height: base.height * zoom)
+    return (edge, expanded, base)
   }
 
   // The Dock may own a full-screen window. Its mouse target, unlike that window's bounds,

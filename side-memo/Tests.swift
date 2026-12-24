@@ -1,5 +1,7 @@
-import CoreGraphics
+import AppKit
 import Foundation
+
+private final class EditorDelegate: NSObject, NSTextViewDelegate {}
 
 @main struct Tests {
   static func main() throws {
@@ -93,7 +95,10 @@ import Foundation
       for left in [true, false] {
         let f = layout.frames(left: left)
         precondition(f.edge == CGRect(x: left ? -2289 : -5 - width, y: 5, width: width, height: 71))
-        precondition(f.center.midX == visible.midX && f.center.midY == visible.midY)
+        precondition(f.expanded.minY == visible.minY && visible.contains(f.expanded))
+        precondition(left ? f.expanded.minX == f.edge.minX : f.expanded.maxX == f.edge.maxX)
+        precondition(f.expanded.width == width * 2 && f.expanded.height == 142)
+        precondition(!f.expanded.intersects(layout.frames(left: !left).edge))
         layout.dock = CGRect(x: dock.minX, y: 10, width: dock.width, height: 71)
         precondition(f.edge == layout.frames(left: left).edge)
       }
@@ -101,16 +106,32 @@ import Foundation
     layout.dock = layout.hitRect(previous: layout.dock) { $0.x >= -2000 && $0.x < -300 }
     precondition(layout.frames(left: true).edge.width == 283)
     precondition(layout.frames(left: false).edge.width == 289)
+    precondition(layout.frames(left: true).expanded.minX == -2289)
+    precondition(layout.frames(left: false).expanded.maxX == -5)
+    let tight = DockLayout(
+      screen: screen, area: visible, scale: 2,
+      dock: CGRect(x: -1650, y: 0, width: 1000, height: 76.5))
+    for left in [true, false] {
+      let f = tight.frames(left: left)
+      precondition(left ? f.expanded.minX == f.edge.minX : f.expanded.maxX == f.edge.maxX)
+    }
     layout.dock = layout.hitRect(previous: layout.dock) { $0.x < -1600 }
     precondition(layout.frames(left: true).edge.isEmpty)
     precondition(layout.frames(left: false).edge.minX == -1594)
+    let wide = layout.frames(left: false)
+    precondition(visible.contains(wide.expanded))
+    precondition(
+      abs(wide.expanded.width / wide.expanded.height - wide.edge.width / wide.edge.height) < 0.001)
     let below = screen.offsetBy(dx: 2294, dy: -1490)
     var retina = DockLayout(screen: below, area: visible.offsetBy(dx: 2294, dy: -1490), scale: 2)
     retina.dock = retina.hitRect { $0.x >= 300.5 && $0.x < 1500 && $0.y < -1413 }
     precondition(retina.frames(left: true).edge == CGRect(x: 5, y: -1485, width: 290, height: 71.5))
     precondition(retina.frames(left: false).edge.minX == 1505.5)
+    precondition(
+      retina.frames(left: false).expanded == CGRect(x: 722, y: -1413, width: 1567, height: 143))
     let hidden = DockLayout(screen: below, area: below, scale: 2)
     precondition(hidden.hitRect { _ in true } == nil)
+    precondition(hidden.frames(left: false).expanded.maxX == below.maxX - 5)
     book.version = 99
     for bad in [Data([0xff]), try JSONEncoder().encode(book)] {
       try bad.write(to: memo.archive)
@@ -127,6 +148,42 @@ import Foundation
     try "alt-k = 'focus left'".write(
       to: directory.appendingPathComponent(".aerospace.toml"), atomically: true, encoding: .utf8)
     precondition(Guide.builtins(home: directory)[0].body.contains("k t n s"))
-    print("DockMemo and guide tests passed")
+    testZoom()
+    print("DockMemo, anchored editing and guide tests passed")
+  }
+
+  static func testZoom() {
+    _ = NSApplication.shared
+    let delegate = EditorDelegate()
+    let base = CGSize(width: 636, height: 71)
+    for placement in Placement.allCases {
+      let sample = Note(columns: ["見出し\n⌘N  新規\n本文", "📝  メモ\n2列目"], size: 14, placement: placement)
+      let card = MemoCard()
+      card.display(sample, trailing: false, size: base, delegate: delegate)
+      let sameEditors = card.editors
+      let original = sameEditors.map { NSAttributedString(attributedString: $0.attributedString()) }
+      let frames = card.columns.subviews.map { card.convert($0.bounds, from: $0) }
+      let text = original[0]
+      let title = text.attribute(.font, at: 0, effectiveRange: nil) as! NSFont
+      let key = text.attribute(.font, at: 4, effectiveRange: nil) as! NSFont
+      let detail = text.attribute(.font, at: 8, effectiveRange: nil) as! NSFont
+      precondition(title.pointSize > detail.pointSize && key.isFixedPitch)
+      precondition(detail.pointSize == 9.5 && !card.editors[0].isEditable)
+      precondition(card.editors[0].enclosingScrollView?.hasVerticalScroller == false)
+      card.setFrameSize(CGSize(width: 1272, height: 142))
+      card.editing = true
+      precondition(card.editors[0].enclosingScrollView?.hasVerticalScroller == true)
+      for (i, box) in card.columns.subviews.enumerated() {
+        let expanded = card.convert(box.bounds, from: box)
+        precondition(abs(expanded.minX - frames[i].minX * 2) < 0.001)
+        precondition(abs(expanded.width - frames[i].width * 2) < 0.001)
+        precondition(card.editors[i] === sameEditors[i] && card.editors[i].isEditable)
+        precondition(card.editors[i].attributedString().isEqual(to: original[i]))
+      }
+      card.editing = false
+      card.setFrameSize(base)
+      precondition(card.editors.map(\.string) == sample.columns)
+      precondition(card.columns.subviews.map { card.convert($0.bounds, from: $0) } == frames)
+    }
   }
 }

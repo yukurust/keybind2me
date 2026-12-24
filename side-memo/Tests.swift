@@ -60,13 +60,25 @@ import Foundation
     let restored = try memo.load()
     let original = try memo.read()
     precondition(restored.note == old && original == "旧メモ 📝")
+    book.prepareSides(preferLeft: true)
+    let first = book.leftID
+    let second = book.rightID
+    book.create()
+    book.assign(0, left: false)
+    precondition(book.leftID == first && book.rightID != second)
+    book.assign(0, left: true)
+    try memo.store(book)
+    let dual = try memo.load()
+    precondition(dual.rightID == first && dual.leftID == dual.note.id && dual == book)
+    let screen = CGRect(x: -2294, y: 0, width: 2294, height: 1490)
+    let visible = CGRect(x: -2294, y: 77, width: 2294, height: 1364)
     for left in [true, false] {
-      let frames = MemoFrames(area: area, left: left)
-      precondition(frames.center.midX == area.midX && frames.center.midY == area.midY)
-      precondition(frames.edge.minY == area.minY + 14)
-      precondition(left ? frames.edge.minX == area.minX + 14 : frames.edge.maxX == area.maxX - 14)
-      precondition(
-        frames.edge.width / frames.edge.height == frames.center.width / frames.center.height)
+      let f = MemoFrames(screen: screen, area: visible, dock: nil, left: left)
+      precondition(f.edge == CGRect(x: left ? -2294 : -380, y: 5, width: 380, height: 71))
+      precondition(f.center.midX == visible.midX && f.center.midY == visible.midY)
+      let dock = CGRect(x: -2000, y: 4, width: 1700, height: 70)
+      let measured = MemoFrames(screen: screen, area: visible, dock: dock, left: left)
+      precondition(!measured.edge.intersects(dock) && measured.edge.maxY < visible.minY)
     }
     book.version = 99
     for bad in [Data([0xff]), try JSONEncoder().encode(book)] {

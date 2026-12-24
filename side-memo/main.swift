@@ -4,7 +4,11 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 final class Panel: NSPanel {
-  override var canBecomeKey: Bool { true }
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+    frameRect
+  }
+  var editing = false
+  override var canBecomeKey: Bool { editing }
 }
 
 final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSearchFieldDelegate,
@@ -14,7 +18,14 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
   let memo = Memo(
     directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("DockMemo"))
-  let panel = Panel(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+  let panels = [true, false].map { _ in
+    Panel(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+  }
+  let previews = [Preview(), Preview()]
+  var panel: Panel { panels[left ? 0 : 1] }
+  var preview: Preview { previews[left ? 0 : 1] }
+  var dock: CGRect?
+  var hidden = false
   let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   let pages = NSPopUpButton()
   let search = NSSearchField()
@@ -28,7 +39,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
   var pendingSave: Timer?
   var dirty = false
   var current: NSTextView { pages.indexOfSelectedItem == 0 ? editor : reference }
-  var left: Bool { prefs.bool(forKey: "left") }
+  var left: Bool { shelf.library.leftID == note.id }
   var pinned: Bool { prefs.bool(forKey: "pinned") }
   var files: [String] { prefs.stringArray(forKey: "references") ?? [] }
 
@@ -37,7 +48,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     contentRect: NSRect(x: 0, y: 0, width: 960, height: 570),
     styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
     backing: .buffered, defer: false)
-  let preview = Preview()
+
   let workspace = Surface()
   let columns = Columns()
   let sizes = NSPopUpButton()
@@ -62,6 +73,15 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       NSApp.terminate(nil)
       return
     }
+    if shelf.library.leftID == nil {
+      shelf.library.prepareSides(preferLeft: prefs.bool(forKey: "left"))
+      do { try memo.store(shelf.library) } catch {
+        alert(error)
+        NSApp.terminate(nil)
+        return
+      }
+    }
+    shelf.left = left
     shelf.selected = shelf.library.active
     display = NSScreen.main
     window.title = "DockMemo"
@@ -80,15 +100,20 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     browser.frame = window.contentView!.bounds
     window.contentView = glass(browser)
     window.center()
-    panel.isOpaque = false
-    panel.backgroundColor = .clear
-    panel.hasShadow = true
-    panel.hidesOnDeactivate = false
-    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-    panel.isReleasedWhenClosed = false
-    panel.animationBehavior = .none
-    preview.open = { [weak self] in self?.expand() }
-    preview.toolTip = "クリックして編集"
+    for (index, panel) in panels.enumerated() {
+      let preview = previews[index]
+      preview.appearance = NSAppearance(named: .darkAqua)
+      preview.trailing = index == 1
+      panel.isOpaque = false
+      panel.backgroundColor = .clear
+      panel.hasShadow = false
+      panel.hidesOnDeactivate = false
+      panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+      panel.isReleasedWhenClosed = false
+      panel.animationBehavior = .none
+      preview.open = { [weak self] in self?.openSide(index == 0) }
+      preview.toolTip = "クリックして編集"
+    }
     status.button?.image = NSImage(
       systemSymbolName: "note.text", accessibilityDescription: "DockMemo")
     status.button?.target = self
@@ -178,8 +203,9 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     ])
     reloadNote()
     position()
-    panel.orderFront(nil)
-    show()
+    Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+      self?.refreshDock()
+    }
   }
 
   func configure(_ view: NSTextView) {
@@ -230,7 +256,6 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       view.textColor = note.ink.color
       view.insertionPointColor = note.ink.color
     }
-    preview.targetWidth = frames.center.width
     preview.note = note
     add.isEnabled = editors.count < 6
   }
@@ -275,7 +300,15 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     panel.makeFirstResponder(editor)
     changed()
   }
-  @objc func create() { choose(nil, true) }
+  @objc func create() {
+    if expanded { shelf.left = left }
+    choose(nil, true)
+  }
+  func openSide(_ target: Bool) {
+    guard let i = shelf.library.index(left: target) else { return }
+    shelf.left = target
+    choose(i, true)
+  }
   func choose(_ index: Int?, _ edit: Bool) {
     save()
     guard !dirty else {
@@ -283,14 +316,24 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       return
     }
     var next = shelf.library
-    if let index { next.active = index } else { next.create() }
+    if index == nil { next.create() }
+    next.assign(index ?? next.active, left: shelf.left)
+    let changing = shelf.left != left
     do { try memo.store(next) } catch {
       alert(error)
       return
     }
+    if changing || transition != nil {
+      panel.makeFirstResponder(nil)
+      transition?.invalidate()
+      transition = nil
+      expanded = false
+    }
     shelf.library = next
     shelf.selected = next.active
     reloadNote()
+    hidden = false
+    if !expanded { position() }
     if edit { expand() } else { collapse() }
   }
   func layoutManager(
@@ -307,24 +350,85 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     symbol(side, left ? "sidebar.right" : "sidebar.left", left ? "右端へ移動（⌘⇧L）" : "左端へ移動（⌘⇧L）")
     symbol(pin, pinned ? "pin.fill" : "pin", pinned ? "固定を解除（⌘P）" : "最前面に固定（⌘P）")
     pin.contentTintColor = pinned ? .controlAccentColor : .labelColor
-    panel.level = expanded || pinned ? .floating : .normal
+    for (i, p) in panels.enumerated() {
+      let editing = expanded && (i == 0) == left
+      p.editing = editing
+      p.level = editing || pinned ? .floating : .normal
+      p.hasShadow = editing
+    }
   }
-  var frames: MemoFrames {
-    MemoFrames(area: (display ?? NSScreen.main!).visibleFrame, left: left)
+  var frames: MemoFrames { geometry(left) }
+  func geometry(_ leading: Bool) -> MemoFrames {
+    let screen = display ?? NSScreen.main!
+    return MemoFrames(screen: screen.frame, area: screen.visibleFrame, dock: dock, left: leading)
+  }
+  func dockRect() -> CGRect? {
+    guard AXIsProcessTrusted(), let screen = display, let primary = NSScreen.screens.first,
+      let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
+        .first
+    else { return nil }
+    var children: CFTypeRef?
+    AXUIElementCopyAttributeValue(
+      AXUIElementCreateApplication(app.processIdentifier), kAXChildrenAttribute as CFString,
+      &children)
+    for child in children as? [AXUIElement] ?? [] {
+      var pos: CFTypeRef?
+      var size: CFTypeRef?
+      AXUIElementCopyAttributeValue(child, kAXPositionAttribute as CFString, &pos)
+      AXUIElementCopyAttributeValue(child, kAXSizeAttribute as CFString, &size)
+      var point = CGPoint.zero
+      var extent = CGSize.zero
+      guard let pos, let size, CFGetTypeID(pos) == AXValueGetTypeID(),
+        CFGetTypeID(size) == AXValueGetTypeID(),
+        AXValueGetValue(pos as! AXValue, .cgPoint, &point),
+        AXValueGetValue(size as! AXValue, .cgSize, &extent),
+        extent.height > 20, extent.width > extent.height
+      else { continue }
+      let r = CGRect(
+        x: point.x, y: primary.frame.maxY - point.y - extent.height, width: extent.width,
+        height: extent.height)
+      if screen.frame.intersects(r) && r.midY < screen.visibleFrame.minY { return r }
+    }
+    return nil
+  }
+  func refreshDock() {
+    guard !expanded, transition == nil else { return }
+    if dockRect() != dock { position() }
   }
   func position() {
     transition?.invalidate()
     transition = nil
-    panel.ignoresMouseEvents = false
     if !NSScreen.screens.contains(where: { $0 == display }) { display = NSScreen.main }
-    panel.setFrame(expanded ? frames.center : frames.edge, display: true)
-    if expanded { presentEditor() } else { presentPreview() }
+    dock = dockRect()
+    updateButtons()
+    for (i, p) in panels.enumerated() {
+      let leading = i == 0
+      p.ignoresMouseEvents = false
+      if expanded && leading == left {
+        p.setFrame(frames.center, display: true)
+        presentEditor()
+      } else {
+        let edge = geometry(leading).edge
+        guard !hidden, edge.width >= 100, edge.height >= 24 else {
+          p.orderOut(nil)
+          continue
+        }
+        p.setFrame(edge, display: true)
+        presentPreview(leading)
+        p.orderFrontRegardless()
+      }
+    }
   }
-  func presentPreview() {
-    preview.targetWidth = frames.center.width
-    preview.note = note
-    preview.frame = CGRect(origin: .zero, size: panel.frame.size)
-    panel.contentView = glass(preview)
+  func presentPreview(_ leading: Bool) {
+    let i = leading ? 0 : 1
+    let p = panels[i]
+    let view = previews[i]
+    guard let index = shelf.library.index(left: leading) else { return }
+    view.baseWidth = p.frame.width
+    view.note = shelf.library.notes[index]
+    view.frame = CGRect(origin: .zero, size: p.frame.size)
+    let effect = plate(view)
+    p.contentView = effect
   }
   func presentEditor() {
     workspace.frame = CGRect(origin: .zero, size: panel.frame.size)
@@ -346,7 +450,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       transition = nil
       panel.ignoresMouseEvents = false
       panel.setFrame(end, display: true)
-      if !opening { presentPreview() }
+      if !opening { position() }
       if opening {
         presentEditor()
         panel.makeKeyAndOrderFront(nil)
@@ -362,7 +466,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     let region = origin.union(end)
     let canvas = NSView(frame: CGRect(origin: .zero, size: region.size))
     preview.note = note
-    let card = glass(preview)
+    let card = plate(preview)
     card.frame = origin.offsetBy(dx: -region.minX, dy: -region.minY)
     canvas.addSubview(card)
     panel.contentView = nil
@@ -401,13 +505,12 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       pages.selectItem(at: 0)
       changePage()
     }
-    if expanded { animate(false) } else { panel.orderFront(nil) }
+    if expanded { animate(false) } else { position() }
   }
   func applicationDidChangeScreenParameters(_ notification: Notification) { position() }
   @objc func switchSide() {
-    prefs.set(!left, forKey: "left")
-    updateButtons()
-    position()
+    shelf.left = !left
+    choose(shelf.library.active, expanded)
   }
   @objc func togglePin() {
     prefs.set(!pinned, forKey: "pinned")
@@ -416,11 +519,10 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
   @objc func toggle() {
     if expanded {
       collapse()
-    } else if panel.isVisible {
-      panel.orderOut(nil)
-    } else {
-      panel.orderFront(nil)
+      return
     }
+    hidden.toggle()
+    position()
   }
   @objc func hide() {
     if window.isKeyWindow {
@@ -428,11 +530,12 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     } else if expanded {
       collapse()
     } else {
-      panel.orderOut(nil)
+      toggle()
     }
   }
   @objc func show() {
     if expanded { collapse() }
+    shelf.left = left
     NSApp.activate(ignoringOtherApps: true)
     if window.isMiniaturized { window.deminiaturize(nil) }
     window.makeKeyAndOrderFront(nil)

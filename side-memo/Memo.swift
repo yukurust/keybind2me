@@ -164,6 +164,32 @@ struct Library: Codable, Equatable {
   var version = 1
   var notes: [Note]
   var active: Int
+  var leftID: UUID?
+  var rightID: UUID?
+
+  func index(left: Bool) -> Int? {
+    let id = left ? leftID : rightID
+    return notes.firstIndex { $0.id == id }
+  }
+
+  mutating func prepareSides(preferLeft: Bool) {
+    guard leftID == nil && rightID == nil else { return }
+    notes.append(Note())
+    leftID = preferLeft ? note.id : notes.last!.id
+    rightID = preferLeft ? notes.last!.id : note.id
+  }
+
+  mutating func assign(_ index: Int, left: Bool) {
+    active = index
+    if self.index(left: !left) == index {
+      swap(&leftID, &rightID)
+    } else if left {
+      leftID = note.id
+    } else {
+      rightID = note.id
+    }
+  }
+
   var note: Note {
     get { notes[active] }
     set { notes[active] = newValue }
@@ -186,6 +212,10 @@ extension Memo {
     }
     let library = try JSONDecoder().decode(Library.self, from: data)
     guard library.version == 1, library.notes.indices.contains(library.active),
+      (library.leftID == nil && library.rightID == nil)
+        || (library.index(left: true) != nil && library.index(left: false) != nil
+          && library.leftID != library.rightID
+          && [library.leftID, library.rightID].contains(library.note.id)),
       Set(library.notes.map(\.id)).count == library.notes.count,
       library.notes.allSatisfy({ (1...6).contains($0.columns.count) && (12...36).contains($0.size) }
       )
@@ -204,14 +234,16 @@ extension Memo {
 struct MemoFrames {
   let edge: CGRect
   let center: CGRect
-  init(area: CGRect, left: Bool) {
-    let space = area.insetBy(dx: 14, dy: 14)
-    let width = min(space.width, space.height * 1.6, 1280)
-    let height = width / 1.6
-    center = CGRect(
-      x: area.midX - width / 2, y: area.midY - height / 2, width: width, height: height)
-    let small = min(width * 0.44, 384)
+  init(screen: CGRect, area: CGRect, dock: CGRect?, left: Bool) {
+    let band = area.minY - screen.minY
+    let height = min(max(0, band - 1), dock?.height ?? max(0, band - 6))
+    let bottom = min(area.minY - 1 - height, max(screen.minY, (dock?.minY ?? screen.minY + 6) - 1))
+    let available = dock.map { left ? $0.minX - screen.minX : screen.maxX - $0.maxX }
+    let width = max(0, available ?? min(380, screen.width / 3))
     edge = CGRect(
-      x: left ? space.minX : space.maxX - small, y: space.minY, width: small, height: small / 1.6)
+      x: left ? screen.minX : screen.maxX - width, y: bottom, width: width, height: height)
+    let w = min(area.width - 48, 2100)
+    let h = min(area.height - 48, max(320, w * height / max(1, width)))
+    center = CGRect(x: area.midX - w / 2, y: area.midY - h / 2, width: w, height: h)
   }
 }

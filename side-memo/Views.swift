@@ -81,9 +81,34 @@ class Surface: NSView {
   }
 }
 
-final class Preview: Surface {
+func plate(_ view: Preview) -> NSView {
+  let effect = glass(view, radius: 28)
+  effect.appearance = NSAppearance(named: .darkAqua)
+  if #available(macOS 26, *), let glass = effect as? NSGlassEffectView {
+    glass.style = .clear
+    let amount = min(1, max(0, UserDefaults.standard.double(forKey: "NSGlassTintAmount")))
+    let alpha =
+      NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 0.92 : amount * 0.65
+    if alpha > 0.01 { glass.tintColor = NSColor(white: 0.12, alpha: alpha) }
+  }
+  return effect
+}
+
+final class Preview: NSView {
+  private var headings: [NSColor] {
+    trailing
+      ? [
+        NSColor(red: 0.98, green: 0.78, blue: 0.35, alpha: 1),
+        NSColor(red: 0.98, green: 0.55, blue: 0.42, alpha: 1),
+      ]
+      : [
+        NSColor(red: 0.35, green: 0.78, blue: 0.98, alpha: 1),
+        NSColor(red: 0.60, green: 0.90, blue: 0.45, alpha: 1),
+      ]
+  }
   var note = Note() { didSet { needsDisplay = true } }
-  var targetWidth: CGFloat = 1280
+  var trailing = false
+  var baseWidth: CGFloat = 380
   var open: (() -> Void)?
   override var isFlipped: Bool { true }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -92,40 +117,90 @@ final class Preview: Surface {
     if open != nil { addCursorRect(bounds, cursor: .pointingHand) }
   }
   override func draw(_ dirtyRect: NSRect) {
-    super.draw(dirtyRect)
-    let fraction = max(0, min(1, (bounds.width - 384) / max(1, targetWidth - 384)))
-    let scale = 1 + fraction * 0.36
-    let pad = 15 * scale
-    ("DockMemo" as NSString).draw(
-      at: CGPoint(x: pad * 1.3, y: pad),
-      withAttributes: [
-        .font: NSFont.systemFont(ofSize: 13 * scale, weight: .semibold),
-        .foregroundColor: NSColor.labelColor,
-      ])
-    ("↗" as NSString).draw(
-      at: CGPoint(x: bounds.maxX - 2.4 * pad, y: pad * 0.8),
-      withAttributes: [
-        .font: NSFont.systemFont(ofSize: 17 * scale), .foregroundColor: NSColor.labelColor,
-      ])
-    let top = 42 + fraction * 54
-    let area = CGRect(
-      x: pad, y: top, width: bounds.width - 2 * pad,
-      height: bounds.height - top - pad - fraction * 28)
-    for (column, rect) in zip(
-      note.columns, note.placement.frames(in: area, count: note.columns.count))
-    {
-      let path = NSBezierPath(roundedRect: rect, xRadius: pad, yRadius: pad)
-      NSColor.textBackgroundColor.withAlphaComponent(0.68).setFill()
-      path.fill()
-      reflection(path, rect)
+    let scale = max(0.6, bounds.width / max(1, baseWidth))
+    let area = bounds.insetBy(dx: 16 * scale, dy: 3 * scale)
+    let gap = 16 * scale
+    let count = note.columns.count
+    let rects = note.placement.frames(in: area, count: count)
+    let size = CGFloat(note.size) * scale * 9.5 / 14
+    // Give a long key/description pair room when its neighbor has space.
+    let preferred = note.columns.map { text in
+      text.components(separatedBy: "\n").map { line -> CGFloat in
+        let parts = line.components(separatedBy: "  ")
+        guard parts.count == 2 else { return 0 }
+        return (parts[0] as NSString).size(withAttributes: [
+          .font: NSFont.monospacedSystemFont(ofSize: size, weight: .bold)
+        ]).width + 6 * scale
+          + (parts[1] as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)])
+          .width
+      }.max() ?? 0
+    }
+    for (i, column) in note.columns.enumerated() {
+      var rect = rects[i]
+      if note.placement == .fill {
+        rect.size.width = (area.width - gap * CGFloat(count - 1)) / CGFloat(count)
+        rect.origin.x = area.minX + CGFloat(i) * (rect.width + gap)
+        if count == 2 && preferred[0] + preferred[1] + gap <= area.width {
+          let split = min(max(rect.width, preferred[0]), area.width - gap - preferred[1])
+          if i == 0 {
+            rect.size.width = split
+          } else {
+            rect.origin.x = area.minX + split + gap
+            rect.size.width = area.maxX - rect.minX
+          }
+        }
+      }
+      guard rect.width > 0 else { continue }
+      NSGraphicsContext.saveGraphicsState()
+      NSBezierPath(rect: rect).addClip()
       let text = column.isEmpty ? "メモを書く…" : column
-      (text as NSString).draw(
-        with: rect.insetBy(dx: pad * 0.65, dy: pad * 0.8),
-        options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-        attributes: [
-          .font: NSFont.systemFont(ofSize: CGFloat(note.size) * (0.75 + fraction * 0.25)),
-          .foregroundColor: column.isEmpty ? NSColor.secondaryLabelColor : note.ink.color,
-        ])
+      let color = note.ink == .auto ? NSColor.white : note.ink.color
+      var y = rect.minY
+      for (lineNumber, line) in text.components(separatedBy: "\n").enumerated() {
+        if y >= rect.maxY { break }
+        let parts = line.components(separatedBy: "  ")
+        let pair = parts.count == 2 && !parts[0].isEmpty && !parts[1].isEmpty
+        let title = lineNumber == 0 && !pair
+        let font =
+          pair
+          ? NSFont.monospacedSystemFont(ofSize: size, weight: .bold)
+          : NSFont.systemFont(ofSize: title ? size + scale : size, weight: title ? .bold : .regular)
+        let attrs: [NSAttributedString.Key: Any] = [
+          .font: font, .foregroundColor: title && note.ink == .auto ? headings[i % 2] : color,
+        ]
+        if pair {
+          let key = parts[0] as NSString
+          key.draw(at: CGPoint(x: rect.minX, y: y), withAttributes: attrs)
+          let x = rect.minX + key.size(withAttributes: attrs).width + 6 * scale
+          let detail = parts[1] as NSString
+          let detailFont = NSFont.systemFont(ofSize: size)
+          let fit = min(
+            1,
+            max(
+              0.01, (rect.maxX - x) / max(1, detail.size(withAttributes: [.font: detailFont]).width)
+            ))
+          NSGraphicsContext.saveGraphicsState()
+          NSGraphicsContext.current?.cgContext.translateBy(x: x, y: y)
+          NSGraphicsContext.current?.cgContext.scaleBy(x: fit, y: 1)
+          detail.draw(
+            at: .zero,
+            withAttributes: [.font: detailFont, .foregroundColor: color.withAlphaComponent(0.88)])
+          NSGraphicsContext.restoreGraphicsState()
+        } else {
+          let str = line as NSString
+          let options: NSString.DrawingOptions = [
+            .usesLineFragmentOrigin, .truncatesLastVisibleLine,
+          ]
+          let box = CGRect(x: rect.minX, y: y, width: rect.width, height: rect.maxY - y)
+          str.draw(with: box, options: options, attributes: attrs)
+          y += max(
+            0,
+            str.boundingRect(with: box.size, options: options, attributes: attrs).height - size
+              * 1.25)
+        }
+        y += size * 1.35 - (title ? 1.5 * scale : 0)
+      }
+      NSGraphicsContext.restoreGraphicsState()
     }
   }
 }
@@ -144,6 +219,7 @@ final class Columns: NSView {
 final class Shelf: ObservableObject {
   @Published var library = Library(notes: [Note()], active: 0)
   @Published var selected = 0
+  @Published var left = false
 }
 
 struct Browser: View {
@@ -177,8 +253,10 @@ struct Browser: View {
                     HStack {
                       Text(item.modified.formatted(date: .numeric, time: .shortened))
                       Spacer()
-                      if i == book.active {
-                        Image(systemName: "pin.fill").accessibilityLabel("画面端に表示中")
+                      if item.id == book.leftID {
+                        Text("左")
+                      } else if item.id == book.rightID {
+                        Text("右")
                       }
                     }.font(.caption).foregroundStyle(.secondary)
                   }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
@@ -195,7 +273,10 @@ struct Browser: View {
       }.padding(16).frame(width: 250).shelfGlass()
       VStack(alignment: .leading, spacing: 16) {
         HStack {
-          Text(shelf.selected == book.active ? "画面端に表示中" : "プレビュー").foregroundStyle(.secondary)
+          Picker("表示先", selection: $shelf.left) {
+            Text("左").tag(true)
+            Text("右").tag(false)
+          }.pickerStyle(.segmented).frame(width: 150)
           Spacer()
           Button("画面端に表示") { choose(shelf.selected, false) }
           Button("表示して編集") { choose(shelf.selected, true) }.buttonStyle(.borderedProminent)

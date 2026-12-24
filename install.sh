@@ -33,11 +33,18 @@ exec "${HOME}/.config/aerospace/hud_bin" "$@"
 HUD_WRAPPER
 chmod +x "${HOME}/.config/aerospace/hud"
 
-# 4. Compile CheatSheet (Dock Companion)
-echo "==> Compiling CheatSheet..."
-mkdir -p "${TARGET_DIR}/cheatsheet"
-clang -O0 -c "${TARGET_DIR}/cheatsheet/dock_glass.c" -o /tmp/saithe-dock_glass.o
-swiftc -O "${TARGET_DIR}/cheatsheet/cheatsheet.swift" /tmp/saithe-dock_glass.o -o "${HOME}/.config/aerospace/cheatsheet"
+# 4. Keep existing installations and legacy LaunchAgents intact.
+APP=/Applications/KeySheet.app
+LAUNCHER="$HOME/.config/aerospace/cheatsheet"
+if [[ -e "$APP" || -L "$APP" || -e "$LAUNCHER" || -L "$LAUNCHER" ||
+      -e "$HOME/Library/LaunchAgents/com.yukurust.keybind2me.cheatsheet.plist" ]]; then
+    echo "==> Skipping existing CheatSheet installation. See cheatsheet/README.md."
+else
+    "$TARGET_DIR/cheatsheet/build.sh"
+    ditto "$TARGET_DIR/cheatsheet/build/KeySheet.app" "$APP"
+    printf '%s\n' '#!/bin/sh' 'exec /usr/bin/open /Applications/KeySheet.app' > "$LAUNCHER"
+    chmod +x "$LAUNCHER"
+fi
 
 # 5. Install JankyBorders (active window border)
 if ! command -v borders >/dev/null 2>&1; then
@@ -103,4 +110,6 @@ fi
 
 echo ""
 echo "✨ keybind2me installation complete!"
-echo "Run '${HOME}/.config/aerospace/cheatsheet &' to show the cheat sheet widget."
+if [[ -d "$APP" ]]; then
+    echo "Run 'open /Applications/KeySheet.app' to toggle the guide."
+fi

@@ -105,7 +105,7 @@ fi
 
 if command -v borders >/dev/null 2>&1 && ! pgrep -x borders >/dev/null 2>&1; then
     echo "==> Starting JankyBorders..."
-    nohup borders active_color=0xff59c7fa inactive_color=0x00000000 width=4.0 hidpi=on >/dev/null 2>&1 &
+    nohup borders active_color=0xff59c7fa inactive_color=0x00000000 width=4.0 hidpi=on blacklist=DockMemo >/dev/null 2>&1 &
 fi
 
 echo ""

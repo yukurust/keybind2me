@@ -47,7 +47,7 @@ func glass(_ content: NSView, radius: CGFloat = 30) -> NSView {
   content.autoresizingMask = [.width, .height]
   if #available(macOS 26, *) {
     let effect = NSGlassEffectView(frame: content.frame)
-    effect.style = .regular
+    effect.style = .clear
     effect.cornerRadius = radius
     if let control = content as? GlassControlContent {
       control.radius = radius
@@ -165,7 +165,7 @@ struct Browser: View {
 extension View {
   @ViewBuilder func shelfGlass() -> some View {
     if #available(macOS 26, *) {
-      self.glassEffect(.regular, in: .rect(cornerRadius: 24))
+      self.glassEffect(.clear, in: .rect(cornerRadius: 24))
     } else {
       self.background(.thinMaterial, in: RoundedRectangle(cornerRadius: 24))
     }

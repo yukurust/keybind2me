@@ -18,11 +18,10 @@ struct DockLayout: Equatable {
       let top = area.minY - pixel
       let height = min(dock.height, max(0, top - screen.minY))
       let bottom = min(top - height, max(screen.minY, dock.minY - pixel))
-      // Measure from the visible perimeter, rounding outwards on the display's
-      // pixel grid. The Dock has a one-pixel rim on both sides and a trailing
-      // shadow pixel on the right. Our own rim stays inside the panel frame.
+      // The Dock's rim extends one pixel beyond each hit boundary. Measure from
+      // that stable contour, as the shadow varies with the backdrop and tint.
       let gap = max(1, ((bottom - screen.minY) * scale).rounded()) / scale
-      let start = left ? screen.minX : (ceil(dock.maxX * scale) + 2) / scale
+      let start = left ? screen.minX : (ceil(dock.maxX * scale) + 1) / scale
       let end = left ? (floor(dock.minX * scale) - 1) / scale : screen.maxX
       edge = CGRect(x: start + gap, y: bottom, width: max(0, end - start - 2 * gap), height: height)
     }

@@ -1,5 +1,18 @@
 import AppKit
 
+// Keep the text legible over bright and dark windows without dimming Clear
+// or adding a shadow attribute to text that can be copied out of the memo.
+extension NSView {
+  fileprivate func setGlassTextShadow() {
+    guard #available(macOS 26, *) else { return }
+    let outline = NSShadow()
+    outline.shadowBlurRadius = 1.25
+    outline.shadowColor = .textBackgroundColor
+    wantsLayer = true
+    shadow = outline
+  }
+}
+
 // Keep the close control's hit target independent of the one-pixel glass inset.
 class MemoSurface: NSView {
   let material = glass(GlassControlContent())
@@ -40,6 +53,7 @@ final class MemoCloseView: MemoSurface {
     button.isBordered = false
     button.sendAction(on: .leftMouseDown)
     button.font = .systemFont(ofSize: 16, weight: .semibold)
+    button.setGlassTextShadow()
     addSubview(button)
     resize()
   }
@@ -88,6 +102,7 @@ final class MemoCard: MemoSurface {
   override init(frame: CGRect) {
     super.init(frame: frame)
     columns.autoresizesSubviews = false
+    columns.setGlassTextShadow()
     addSubview(columns)
   }
   required init?(coder: NSCoder) { fatalError() }
@@ -233,9 +248,11 @@ struct MemoStyle {
         storage.addAttribute(
           .font, value: NSFont.monospacedSystemFont(ofSize: size, weight: .bold),
           range: NSRange(location: start, length: split - start))
-        storage.addAttribute(
-          .foregroundColor, value: note.ink == .auto ? NSColor.secondaryLabelColor : color,
-          range: NSRange(location: split, length: contentsEnd - split))
+        if #unavailable(macOS 26), note.ink == .auto {
+          storage.addAttribute(
+            .foregroundColor, value: NSColor.secondaryLabelColor,
+            range: NSRange(location: split, length: contentsEnd - split))
+        }
       } else if start == 0 {
         storage.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: size + 1), range: range)
       }

@@ -92,7 +92,7 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
       }
       precondition(stable == layout.dock && probes == 4)
       for left in [true, false] {
-        let width = CGFloat(offset - (left ? 11 : 12))
+        let width = CGFloat(offset - 11)
         let f = layout.frames(left: left)
         precondition(f.edge == CGRect(x: left ? -2289 : -5 - width, y: 5, width: width, height: 71))
         precondition(f.expanded.minY == visible.minY && visible.contains(f.expanded))
@@ -105,7 +105,7 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     }
     layout.dock = layout.hitRect(previous: layout.dock) { $0.x >= -2000 && $0.x < -300 }
     precondition(layout.frames(left: true).edge.width == 283)
-    precondition(layout.frames(left: false).edge.width == 288)
+    precondition(layout.frames(left: false).edge.width == 289)
     precondition(layout.frames(left: true).expanded.minX == -2289)
     precondition(layout.frames(left: false).expanded.maxX == -5)
     let tight = DockLayout(
@@ -117,7 +117,7 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     }
     layout.dock = layout.hitRect(previous: layout.dock) { $0.x < -1600 }
     precondition(layout.frames(left: true).edge.isEmpty)
-    precondition(layout.frames(left: false).edge.minX == -1593)
+    precondition(layout.frames(left: false).edge.minX == -1594)
     let wide = layout.frames(left: false)
     precondition(visible.contains(wide.expanded))
     precondition(
@@ -126,9 +126,9 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     var retina = DockLayout(screen: below, area: visible.offsetBy(dx: 2294, dy: -1490), scale: 2)
     retina.dock = retina.hitRect { $0.x >= 300.5 && $0.x < 1500 && $0.y < -1413 }
     precondition(retina.frames(left: true).edge == CGRect(x: 5, y: -1485, width: 290, height: 71.5))
-    precondition(retina.frames(left: false).edge.minX == 1506)
+    precondition(retina.frames(left: false).edge.minX == 1505.5)
     precondition(
-      retina.frames(left: false).expanded == CGRect(x: 723, y: -1413, width: 1566, height: 143))
+      retina.frames(left: false).expanded == CGRect(x: 722, y: -1413, width: 1567, height: 143))
     let hidden = DockLayout(screen: below, area: below, scale: 2)
     precondition(hidden.hitRect { _ in true } == nil)
     precondition(hidden.frames(left: false).expanded.maxX == below.maxX - 5)
@@ -183,25 +183,32 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     let area = CGRect(x: 0, y: 77, width: 2294, height: 1364)
     var layout = DockLayout(screen: screen, area: area, scale: 1)
     // Measured hit bounds before, during and after adding a Dock tile.
-    for (start, end) in [(647, 1647), (619, 1675), (647, 1647), (610, 1600)] {
+    for (start, end) in [(757, 1537), (729, 1565), (757, 1537), (647, 1647), (610, 1600)] {
       layout.dock = CGRect(x: start, y: 6, width: end - start, height: 71)
       let l = layout.frames(left: true).edge
       let r = layout.frames(left: false).edge
       precondition(l.minX == 5 && CGFloat(start - 1) - l.maxX == 5)
-      precondition(r.minX - CGFloat(end + 2) == 5 && screen.maxX - r.maxX == 5)
+      precondition(r.minX - CGFloat(end + 1) == 5 && screen.maxX - r.maxX == 5)
     }
     // Fractional AX results must never round into the glass perimeter.
     let fractional = DockLayout(
       screen: screen, area: area, scale: 2,
       dock: CGRect(x: 619.2, y: 5.5, width: 1056.1, height: 71.5))
     precondition(fractional.frames(left: true).edge.maxX == 613.5)
-    precondition(fractional.frames(left: false).edge.minX == 1681.5)
+    precondition(fractional.frames(left: false).edge.minX == 1681)
   }
 
   static func testGlass() {
     let size = CGSize(width: 746, height: 71)
     precondition(abs(MemoSurface.radius(for: size) - 21.3) < 0.01)
     precondition(MemoSurface.radius(for: CGSize(width: 28, height: 71)) == 14)
+    if #available(macOS 26, *) {
+      for content in [NSView(), GlassControlContent()] {
+        let effect = glass(content) as! NSGlassEffectView
+        precondition(effect.style == .clear && effect.contentView === content)
+        precondition(effect.tintColor == nil && effect.appearance == nil)
+      }
+    }
     for surface in [MemoCard(), MemoCloseView()] as [MemoSurface] {
       surface.setFrameSize(size)
       surface.fitGlass(to: size)
@@ -210,7 +217,8 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
       precondition(view.alphaValue == 1 && view.contentFilters.isEmpty)
       if #available(macOS 26, *) {
         let material = view as! NSGlassEffectView
-        precondition(material.style == .regular && material.tintColor == nil)
+        precondition(material.style == .clear && material.tintColor == nil)
+        precondition(surface.shadow == nil && material.shadow == nil)
         precondition(material.frame == surface.bounds.insetBy(dx: 1, dy: 1))
         precondition(material.cornerRadius == MemoSurface.radius(for: size))
         let content = material.contentView as! GlassControlContent
@@ -274,6 +282,11 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
       precondition(title.pointSize > detail.pointSize && key.isFixedPitch)
       precondition(detail.pointSize == 9.5 && !card.editors[0].isEditable)
       precondition(text.attribute(.shadow, at: 0, effectiveRange: nil) == nil)
+      if #available(macOS 26, *) {
+        precondition(card.columns.shadow?.shadowColor == .textBackgroundColor)
+        precondition(
+          text.attribute(.foregroundColor, at: 8, effectiveRange: nil) as? NSColor == .labelColor)
+      }
       precondition(
         text.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == .labelColor)
       precondition(card.editors[0].enclosingScrollView?.hasVerticalScroller == false)

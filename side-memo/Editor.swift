@@ -16,6 +16,34 @@ extension NSView {
 // Keep the close control's hit target independent of the one-pixel glass inset.
 class MemoSurface: NSView {
   let material = glass(GlassControlContent())
+  private var backdrop: NSImageView?
+  var hasBackdrop: Bool { backdrop != nil }
+
+  // Keep native glass alive under the same hit area. Only replace the
+  // background; never snapshot the editor, button or its text.
+  func setBackdrop(_ image: CGImage?) {
+    guard let image else {
+      material.isHidden = false
+      backdrop?.removeFromSuperview()
+      backdrop = nil
+      return
+    }
+    if backdrop == nil {
+      let picture = NSImageView(frame: bounds)
+      picture.imageScaling = .scaleAxesIndependently
+      picture.setAccessibilityElement(false)
+      addSubview(picture, positioned: .below, relativeTo: material)
+      backdrop = picture
+    }
+    backdrop?.image = NSImage(cgImage: image, size: bounds.size)
+    material.isHidden = true
+  }
+
+  override func setFrameSize(_ newSize: NSSize) {
+    if newSize != frame.size, hasBackdrop { setBackdrop(nil) }
+    super.setFrameSize(newSize)
+  }
+
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(material)

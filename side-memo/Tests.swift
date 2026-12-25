@@ -1,5 +1,7 @@
 import AppKit
 import Foundation
+import Metal
+import ScreenCaptureKit
 
 private final class EditorDelegate: NSObject, NSTextViewDelegate {}
 
@@ -152,8 +154,91 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     testMotion()
     testVisibleGaps()
     testGlass()
+    testCapture()
     testCloseButton()
-    print("DockMemo, native glass, motion, anchored editing, close button and guide tests passed")
+    print(
+      "DockMemo, native + measured glass, capture policy, motion, anchored editing, close button and guide tests passed"
+    )
+  }
+
+  @MainActor static func testCapture() {
+    let display = CGRect(x: -1600, y: 300, width: 1600, height: 900)
+    let rect = CGRect(x: -1595, y: 305, width: 636, height: 71)
+    let region = GlassRegion(frame: rect, screen: display, display: 7, scale: 2)!
+    let config = region.configuration()
+    precondition(config.sourceRect == CGRect(x: 5, y: 824, width: 636, height: 71))
+    precondition(config.width == 1272 && config.height == 142 && config.queueDepth == 3)
+    precondition(!config.capturesAudio && !config.showsCursor)
+    if #available(macOS 15, *) { precondition(!config.captureMicrophone) }
+    precondition(
+      GlassRegion(frame: rect.offsetBy(dx: -10, dy: 0), screen: display, display: 7, scale: 1)
+        == nil)
+    precondition(GlassRegion(frame: .zero, screen: display, display: 7, scale: 1) == nil)
+
+    // No live screen access in the test suite, even when the test runner
+    // happens to have permission. This also exercises the fallback menu.
+    var checks = 0
+    let capture = GlassCapture(preflight: {
+      checks += 1
+      return false
+    })
+    let card = MemoCard(frame: CGRect(origin: .zero, size: rect.size))
+    let close = MemoCloseView(frame: card.bounds)
+    for (paused, accessible) in [(false, true), (true, false)] {
+      capture.refresh([card], enabled: true, paused: paused, accessible: accessible)
+    }
+    capture.refresh([], enabled: true, paused: false, accessible: false)
+    capture.refresh([card], enabled: false, paused: false, accessible: false)
+    precondition(checks == 0)
+    capture.refresh([card, close], enabled: true, paused: false, accessible: false)
+    precondition(checks == 1 && !capture.isRunning && capture.status.contains("許可"))
+    precondition(!card.material.isHidden && !close.material.isHidden)
+
+    let folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+      .appendingPathComponent("build/DockMemo.app/Contents/Resources")
+    precondition(GlassPipeline(resources: folder.appendingPathComponent("nonexistent")) == nil)
+    guard MTLCreateSystemDefaultDevice() != nil else {
+      print("Metal unavailable, skipped GPU assertions")
+      return
+    }
+    let gpu = GlassPipeline(resources: folder)!
+    for factor in [1, 2] {
+      let width = 636 * factor
+      let height = 71 * factor
+      let renderer = GlassRenderer(gpu: gpu, width: width, height: height)!
+      var pixel: CVPixelBuffer?
+      precondition(
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &pixel)
+          == kCVReturnSuccess)
+      let buffer = pixel!
+      CVPixelBufferLockBaseAddress(buffer, [])
+      let base = CVPixelBufferGetBaseAddress(buffer)!
+      for y in 0..<height {
+        let row = base.advanced(by: y * CVPixelBufferGetBytesPerRow(buffer))
+        memset(row, (y / (12 * factor)).isMultiple(of: 2) ? 32 : 224, width * 4)
+      }
+      CVPixelBufferUnlockBaseAddress(buffer, [])
+      let image = try! renderer.render(buffer)!
+      precondition((try! renderer.render(buffer)) == nil)
+      let data = image.dataProvider!.data!
+      let bytes = CFDataGetBytePtr(data)!
+      func red(_ row: Int) -> Int {
+        Int(bytes[row * factor * image.bytesPerRow + 318 * factor * 4])
+      }
+      // The top ray sees the light band beneath it. The face retains the
+      // measured neutral transfer, and the outermost corner stays clear.
+      precondition(bytes[3] == 0 && red(0) > 160)
+      precondition(abs(red(29) - 39) <= 2 && abs(red(41) - 161) <= 2)
+      let body = (36..<48).reduce(0) { $0 + red($1) - red($1 - 12) }
+      precondition((100...117).contains(body / 12))
+      card.setBackdrop(image)
+      close.setBackdrop(image)
+      precondition(card.hasBackdrop && close.hasBackdrop && card.material.isHidden)
+      precondition(close.hitTest(CGPoint(x: 1, y: 2)) === close.button)
+      card.setFrameSize(CGSize(width: card.bounds.width + 1, height: 71))
+      close.setBackdrop(nil)
+      precondition(!card.hasBackdrop && !close.hasBackdrop && !card.material.isHidden)
+    }
   }
 
   static func testCloseButton() {

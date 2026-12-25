@@ -1,0 +1,155 @@
+import AppKit
+
+@MainActor final class GlassSettings: NSObject, NSMenuDelegate {
+  let capture: GlassCapture
+  private let defaults: UserDefaults
+  private let currentViews: () -> [MemoSurface]
+  private let changed: (String) -> Void
+  private var lastStatus: String?
+  private var locked = false
+  private var sleeping = false
+  private var inactive = false
+  private var timer: Timer?
+  private static let preference = "useDockGlass"
+  var selected: Bool { defaults.bool(forKey: Self.preference) }
+
+  init(
+    defaults: UserDefaults, capture: GlassCapture, views: @escaping () -> [MemoSurface],
+    changed: @escaping (String) -> Void
+  ) {
+    self.defaults = defaults
+    self.capture = capture
+    self.currentViews = views
+    self.changed = changed
+    super.init()
+    defaults.register(defaults: [Self.preference: true])
+    let workspace = NSWorkspace.shared.notificationCenter
+    for name in [
+      NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification,
+      NSWorkspace.sessionDidResignActiveNotification,
+      NSWorkspace.sessionDidBecomeActiveNotification,
+      NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+    ] {
+      workspace.addObserver(self, selector: #selector(systemChanged(_:)), name: name, object: nil)
+    }
+    for name in [
+      NSApplication.willHideNotification, NSApplication.didUnhideNotification,
+      NSApplication.willTerminateNotification,
+    ] {
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(systemChanged(_:)), name: name, object: nil)
+    }
+    // Screen sleep and switching user sessions are separate from locking.
+    for name in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
+      DistributedNotificationCenter.default().addObserver(
+        self, selector: #selector(systemChanged(_:)), name: Notification.Name(name), object: nil)
+    }
+    let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated { self?.refresh() }
+    }
+    self.timer = timer
+    RunLoop.main.add(timer, forMode: .common)
+  }
+
+  @objc private func systemChanged(_ notification: Notification) {
+    switch notification.name {
+    case NSWorkspace.screensDidSleepNotification: sleeping = true
+    case NSWorkspace.screensDidWakeNotification: sleeping = false
+    case NSWorkspace.sessionDidResignActiveNotification: inactive = true
+    case NSWorkspace.sessionDidBecomeActiveNotification: inactive = false
+    case NSApplication.willTerminateNotification:
+      timer?.invalidate()
+      capture.stop()
+      return
+    case Notification.Name("com.apple.screenIsLocked"): locked = true
+    case Notification.Name("com.apple.screenIsUnlocked"): locked = false
+    case NSApplication.willHideNotification:
+      capture.stop()
+      return
+    default: break
+    }
+    capture.reset()
+    refresh()
+  }
+
+  func refresh() {
+    let workspace = NSWorkspace.shared
+    let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+    let paused =
+      locked || sleeping || inactive || NSApp.isHidden
+      || session?[kCGSessionOnConsoleKey as String] as? Bool != true
+      || session?["CGSSessionScreenIsLocked"] as? Bool == true
+    let accessible =
+      workspace.accessibilityDisplayShouldReduceTransparency
+      || workspace.accessibilityDisplayShouldIncreaseContrast
+    capture.refresh(currentViews(), enabled: selected, paused: paused, accessible: accessible)
+    if lastStatus != capture.status {
+      lastStatus = capture.status
+      let mode = selected ? "A を選択中" : "純正 Clear を選択中"
+      let permission = selected && paused && !CGPreflightScreenCaptureAccess() ? "・画面収録は未許可" : ""
+      changed(mode + permission + "　" + capture.status)
+    }
+  }
+
+  func menu() -> NSMenu {
+    let menu = NSMenu(title: "ガラスの設定")
+    menu.addItem(withTitle: capture.status, action: nil, keyEquivalent: "")
+    menu.delegate = self
+    return menu
+  }
+
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    refresh()
+    menu.removeAllItems()
+    menu.addItem(withTitle: "表示中　" + capture.status, action: nil, keyEquivalent: "")
+    menu.addItem(.separator())
+    func add(_ title: String, _ action: Selector, checked: Bool = false) {
+      let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+      item.target = self
+      item.state = checked ? .on : .off
+    }
+    add("A　Dock の質感（画面収録が必要）", #selector(useDock), checked: selected)
+    add("純正 Clear（画面収録なし）", #selector(useClear), checked: !selected)
+    menu.addItem(.separator())
+    add("画面収録の用途と許可…", #selector(explain))
+    if selected { add("背景の取得を再試行", #selector(retry)) }
+  }
+
+  @objc func useClear() {
+    defaults.set(false, forKey: Self.preference)
+    capture.reset()
+    refresh()
+  }
+
+  @objc func useDock() {
+    defaults.set(true, forKey: Self.preference)
+    retry()
+  }
+
+  @objc func retry() {
+    capture.reset()
+    refresh()
+    if !CGPreflightScreenCaptureAccess() { explain() }
+  }
+
+  @objc private func explain() {
+    let granted = CGPreflightScreenCaptureAccess()
+    let alert = NSAlert()
+    alert.window.setAccessibilitySubrole(.unknown)
+    alert.messageText = "Dock の質感に画面収録を使います"
+    alert.informativeText =
+      "背景を屈折させるため、メモと「閉じる」の直下にある他のアプリや壁紙の画像を取得します。画像はメモリ内で描画にだけ使い、保存・送信しません。音声も取得しません。\n\n許可しない場合は純正 Clear で使えます。許可後、macOS の案内に従って再起動するか「背景の取得を再試行」を選んでください。"
+    alert.addButton(withTitle: "閉じる")
+    alert.addButton(withTitle: granted ? "システム設定を開く" : "許可を確認する…")
+    guard alert.runModal() == .alertSecondButtonReturn else { return }
+    // Only a user click on the permission button may invoke the TCC prompt.
+    if !granted && CGRequestScreenCaptureAccess() {
+      capture.reset()
+      refresh()
+    } else if let url = URL(
+      string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+    {
+      NSWorkspace.shared.open(url)
+    }
+  }
+}

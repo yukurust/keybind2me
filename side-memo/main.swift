@@ -12,7 +12,7 @@ final class Panel: NSPanel {
   override var canBecomeKey: Bool { editing }
 }
 
-final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSearchFieldDelegate,
+@MainActor final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSearchFieldDelegate,
   NSLayoutManagerDelegate, NSWindowDelegate
 {
   let prefs = UserDefaults.standard
@@ -32,6 +32,26 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
   var layout = DockLayout.current()
   var hidden = false
   let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+  lazy var glassSettings = GlassSettings(
+    defaults: prefs, capture: GlassCapture(),
+    views: { [weak self] in
+      guard let self, !self.hidden, !self.layout.area.isEmpty else { return [] }
+      var views: [MemoSurface] = []
+      for (index, item) in self.cards.enumerated() {
+        let reference = self.expanded && self.pages.indexOfSelectedItem != 0
+        if item === self.card && (self.transition != nil || reference) { continue }
+        if self.panels[index].editing || DockLayout.fitsMemo(self.layout.frames(left: index == 0).edge) {
+          views.append(item)
+        }
+      }
+      if self.expanded && self.closePanel.isVisible { views.append(self.closeView) }
+      return views
+    },
+    changed: { [weak self] status in
+      self?.status.button?.toolTip = "DockMemo　" + status
+      self?.status.button?.setAccessibilityHelp(status)
+      self?.panels.forEach { $0.setAccessibilityHelp(status) }
+    })
   let pages = NSPopUpButton()
   let search = NSSearchField()
   let footer = NSTextField(labelWithString: "")
@@ -142,9 +162,10 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       systemSymbolName: "note.text", accessibilityDescription: "DockMemo")
     status.button?.target = self
     status.button?.action = #selector(toggle)
-    func button(_ name: String, _ help: String, _ action: Selector, _ button: NSButton = NSButton())
+    func button(_ name: String, _ help: String, _ action: Selector, _ existing: NSButton? = nil)
       -> NSButton
     {
+      let button = existing ?? NSButton()
       symbol(button, name, help)
       button.target = self
       button.action = action
@@ -229,9 +250,11 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     reloadNote()
     position()
     Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-      guard let self, self.transition == nil else { return }
-      let measured = DockLayout.current(previous: self.layout)
-      if measured != self.layout { self.position(measured) }
+      MainActor.assumeIsolated {
+        guard let self, self.transition == nil else { return }
+        let measured = DockLayout.current(previous: self.layout)
+        if measured != self.layout { self.position(measured) }
+      }
     }
   }
 
@@ -354,7 +377,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     if edit { expand() } else { collapse() }
     selected()
   }
-  func layoutManager(
+  nonisolated func layoutManager(
     _ layoutManager: NSLayoutManager, lineSpacingAfterGlyphAt glyphIndex: Int,
     withProposedLineFragmentRect rect: NSRect
   ) -> CGFloat { 5 }
@@ -390,6 +413,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     }
   }
   func position(_ measured: DockLayout = .current()) {
+    defer { glassSettings.refresh() }
     zoom.cancel()
     layout = measured
     updateButtons()
@@ -533,6 +557,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       if opening {
         settlePage()
         presentEditor()
+        glassSettings.refresh()
         // Don't take focus back if the user switched apps during the zoom.
         if NSApp.isActive {
           panel.makeKeyAndOrderFront(nil)
@@ -545,6 +570,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
       focusSearch = false
       then()
     }
+    glassSettings.refresh()
   }
   @objc func closeButton(_ sender: NSButton) {
     if sender === closeView.button && !expanded && transition != nil {
@@ -569,7 +595,10 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     }
     if expanded { animate(false) } else { position() }
   }
-  func applicationDidChangeScreenParameters(_ notification: Notification) { position() }
+  func applicationDidChangeScreenParameters(_ notification: Notification) {
+    glassSettings.capture.reset()
+    position()
+  }
   @objc func switchSide() {
     shelf.left = !left
     choose(shelf.library.active, expanded)
@@ -674,6 +703,8 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     func add(_ title: String, _ action: Selector) {
       menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
     }
+    menu.addItem(withTitle: "ガラスの設定", action: nil, keyEquivalent: "").submenu = glassSettings.menu()
+    menu.addItem(.separator())
     add("資料を追加…", #selector(addFiles))
     if pages.indexOfSelectedItem > guides.count {
       add("この資料を一覧から外す", #selector(removeFile))
@@ -751,7 +782,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
     footer.stringValue = "保存中…"
     pendingSave?.invalidate()
     pendingSave = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in
-      self?.save()
+      MainActor.assumeIsolated { self?.save() }
     }
   }
   @objc func save() {
@@ -821,7 +852,7 @@ final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSea
 }
 
 let app = NSApplication.shared
-let delegate = DockMemo()
+let delegate = MainActor.assumeIsolated { DockMemo() }
 app.delegate = delegate
 let main = NSMenu()
 func submenu(_ name: String) -> NSMenu {
@@ -833,6 +864,10 @@ var menu = submenu("DockMemo")
 func command(_ title: String, _ key: String, _ action: Selector, _ target: AnyObject? = delegate) {
   menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = target
 }
+MainActor.assumeIsolated {
+  menu.addItem(withTitle: "ガラスの設定", action: nil, keyEquivalent: "").submenu = delegate.glassSettings.menu()
+}
+menu.addItem(.separator())
 command("DockMemo を隠す", "h", #selector(NSApplication.hide(_:)), app)
 command("DockMemo を終了", "q", #selector(DockMemo.quit))
 menu = submenu("ファイル")

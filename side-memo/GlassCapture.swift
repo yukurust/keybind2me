@@ -163,6 +163,7 @@ private final class GlassStream: NSObject, SCStreamDelegate, SCStreamOutput, @un
   private let preflight: () -> Bool
   private let resources: URL?
   private(set) var status = "純正 Clear"
+  var hasPermission: Bool { preflight() }
   var isRunning: Bool { !feeds.isEmpty }
 
   init(

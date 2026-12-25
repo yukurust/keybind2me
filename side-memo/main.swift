@@ -70,7 +70,7 @@ final class Panel: NSPanel {
 
   let shelf = Shelf()
   let window = NSWindow(
-    contentRect: NSRect(x: 0, y: 0, width: 960, height: 570),
+    contentRect: NSRect(x: 0, y: 0, width: 840, height: 620),
     styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
     backing: .buffered, defer: false)
 
@@ -125,14 +125,19 @@ final class Panel: NSPanel {
     window.backgroundColor = .clear
     window.isReleasedWhenClosed = false
     window.minSize = NSSize(width: 780, height: 420)
+    guides = Guide.builtins(home: FileManager.default.homeDirectoryForCurrentUser)
+    reloadPages()
     let browser = NSHostingView(
       rootView: Browser(
-        shelf: shelf, create: { [weak self] in self?.create() },
+        shelf: shelf, settings: glassSettings,
+        addFiles: { [weak self] in self?.addFiles() },
+        remove: { [weak self] index in self?.removeReference(index) },
+        create: { [weak self] in self?.create() },
         choose: { [weak self] index, edit in self?.choose(index, edit) }
-      ).padding(.top, 25))
+      ))
     browser.sizingOptions = []
     browser.frame = window.contentView!.bounds
-    window.contentView = glass(browser)
+    window.contentView = browser
     window.center()
     for panel in panels + [closePanel] {
       panel.isOpaque = false
@@ -189,8 +194,6 @@ final class Panel: NSPanel {
       button("ellipsis.circle", "設定と資料", #selector(options)),
       button("xmark", "閉じる（⌘W）", #selector(closeButton(_:))),
     ])
-    guides = Guide.builtins(home: FileManager.default.homeDirectoryForCurrentUser)
-    reloadPages()
     pages.target = self
     pages.action = #selector(changePage)
     pages.widthAnchor.constraint(equalToConstant: 112).isActive = true
@@ -629,6 +632,14 @@ final class Panel: NSPanel {
     return false
   }
   @objc func show() {
+    shelf.page = .notes
+    presentBrowser()
+  }
+  @objc func settings() {
+    shelf.page = .settings
+    presentBrowser()
+  }
+  func presentBrowser() {
     if expanded { collapse() }
     shelf.left = left
     NSApp.activate(ignoringOtherApps: true)
@@ -642,6 +653,8 @@ final class Panel: NSPanel {
     return true
   }
   func reloadPages() {
+    shelf.guides = guides
+    shelf.paths = files
     pages.removeAllItems()
     pages.addItem(withTitle: "メモ")
     for name in guides.map(\.name) + files.map({ URL(fileURLWithPath: $0).lastPathComponent }) {
@@ -703,6 +716,7 @@ final class Panel: NSPanel {
     func add(_ title: String, _ action: Selector) {
       menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
     }
+    add("設定…", #selector(settings))
     menu.addItem(withTitle: "ガラスの設定", action: nil, keyEquivalent: "").submenu = glassSettings.menu()
     menu.addItem(.separator())
     add("資料を追加…", #selector(addFiles))
@@ -721,22 +735,33 @@ final class Panel: NSPanel {
     picker.setAccessibilitySubrole(.unknown)
     picker.allowsMultipleSelection = true
     picker.allowedContentTypes = [.plainText, .text]
-    picker.beginSheetModal(for: panel) { result in
+    let inBrowser = window.isKeyWindow
+    picker.beginSheetModal(for: inBrowser ? window : panel) { result in
       guard result == .OK, let first = picker.urls.first else { return }
       var paths = self.files
       for file in picker.urls where !paths.contains(file.path) { paths.append(file.path) }
       self.prefs.set(paths, forKey: "references")
       self.reloadPages()
-      self.pages.selectItem(at: 1 + self.guides.count + paths.firstIndex(of: first.path)!)
+      let index = self.guides.count + paths.firstIndex(of: first.path)!
+      if inBrowser {
+        self.shelf.guideIndex = index
+        return
+      }
+      self.pages.selectItem(at: 1 + index)
       self.changePage()
     }
   }
   @objc func removeFile() {
+    removeReference(pages.indexOfSelectedItem - guides.count - 1)
+    editMemo()
+  }
+  func removeReference(_ index: Int) {
     var paths = files
-    paths.remove(at: pages.indexOfSelectedItem - guides.count - 1)
+    guard paths.indices.contains(index) else { return }
+    paths.remove(at: index)
+    shelf.guideIndex = 0
     prefs.set(paths, forKey: "references")
     reloadPages()
-    editMemo()
   }
   @objc func toggleLogin() {
     do {
@@ -808,6 +833,11 @@ final class Panel: NSPanel {
   @objc func quit() { NSApp.terminate(nil) }
 
   @objc func find() {
+    if window.isKeyWindow || (window.isVisible && !window.isMiniaturized && !expanded) {
+      shelf.page = .notes
+      shelf.searchRequest += 1
+      return
+    }
     focusSearch = true
     expand()
     if transition == nil {
@@ -864,6 +894,7 @@ var menu = submenu("DockMemo")
 func command(_ title: String, _ key: String, _ action: Selector, _ target: AnyObject? = delegate) {
   menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = target
 }
+command("設定…", ",", #selector(DockMemo.settings))
 MainActor.assumeIsolated {
   menu.addItem(withTitle: "ガラスの設定", action: nil, keyEquivalent: "").submenu = delegate.glassSettings.menu()
 }

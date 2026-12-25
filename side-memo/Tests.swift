@@ -156,6 +156,7 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     testVisibleGaps()
     testGlass()
     testCapture()
+    testGlassPreference()
     testCloseButton()
     print(
       "DockMemo, native + measured glass, capture policy, motion, anchored editing, close button and guide tests passed"
@@ -176,6 +177,47 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
         }, "Missing \(points) pt @\(scale)x icon with transparency")
       }
     }
+  }
+
+  @MainActor static func testGlassPreference() {
+    let domain = "DockMemo.tests." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: domain)!
+    defer { defaults.removePersistentDomain(forName: domain) }
+    var checks = 0
+    let capture = GlassCapture(preflight: {
+      checks += 1
+      return false
+    })
+    let surfaces = [MemoCard(), MemoCard(), MemoCloseView()] as [MemoSurface]
+    func launch() -> GlassSettings {
+      GlassSettings(defaults: defaults, capture: capture, views: { surfaces }, changed: { _ in })
+    }
+    defaults.set(false, forKey: "useDockGlass")
+    var settings = launch()
+    let menu = settings.menu()
+    settings.menuNeedsUpdate(menu)
+    precondition(!settings.selected && settings.status == "純正 Clear")
+    precondition(menu.items.contains { $0.title.hasPrefix("純正") && $0.state == .on })
+    precondition(!menu.items.contains { $0.action == #selector(GlassSettings.explain) })
+    settings.retry()
+    settings.explain()
+    settings.refresh()
+    precondition(checks == 0 && !capture.isRunning)
+
+    settings.useDock()
+    precondition(settings.selected && checks > 0 && settings.status.contains("許可"))
+    settings = launch()
+    precondition(settings.selected)
+    settings.setEnabled(false)
+    let before = checks
+    settings = launch()
+    settings.refresh()
+    precondition(!settings.selected && checks == before && !capture.isRunning)
+    settings.setEnabled(true)
+    settings.menuNeedsUpdate(menu)
+    precondition(menu.items.contains { $0.title.hasPrefix("A") && $0.state == .on })
+    settings.useClear()
+    precondition(!settings.selected && !defaults.bool(forKey: "useDockGlass"))
   }
 
   @MainActor static func testCapture() {

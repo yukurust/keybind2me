@@ -19,7 +19,7 @@ for points in 16 32 128 256 512; do
   fi
 done
 iconutil -c icns build/Memo.iconset -o "$app/Contents/Resources/Memo.icns"
-sources=(Memo.swift Dock.swift Views.swift Motion.swift Editor.swift GlassRenderer.swift GlassCapture.swift GlassSettings.swift)
+sources=(Memo.swift Dock.swift Views.swift Browser.swift Motion.swift Editor.swift GlassRenderer.swift GlassCapture.swift GlassSettings.swift)
 xcrun swiftc -O "${sources[@]}" main.swift -o "$app/Contents/MacOS/DockMemo"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"

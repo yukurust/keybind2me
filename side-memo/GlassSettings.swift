@@ -1,17 +1,17 @@
 import AppKit
 
-@MainActor final class GlassSettings: NSObject, NSMenuDelegate {
+@MainActor final class GlassSettings: NSObject, NSMenuDelegate, ObservableObject {
   let capture: GlassCapture
   private let defaults: UserDefaults
   private let currentViews: () -> [MemoSurface]
   private let changed: (String) -> Void
-  private var lastStatus: String?
+  @Published private(set) var status = ""
+  @Published private(set) var selected: Bool
   private var locked = false
   private var sleeping = false
   private var inactive = false
   private var timer: Timer?
   private static let preference = "useDockGlass"
-  var selected: Bool { defaults.bool(forKey: Self.preference) }
 
   init(
     defaults: UserDefaults, capture: GlassCapture, views: @escaping () -> [MemoSurface],
@@ -21,8 +21,9 @@ import AppKit
     self.capture = capture
     self.currentViews = views
     self.changed = changed
-    super.init()
     defaults.register(defaults: [Self.preference: true])
+    selected = defaults.bool(forKey: Self.preference)
+    super.init()
     let workspace = NSWorkspace.shared.notificationCenter
     for name in [
       NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification,
@@ -82,12 +83,15 @@ import AppKit
     let accessible =
       workspace.accessibilityDisplayShouldReduceTransparency
       || workspace.accessibilityDisplayShouldIncreaseContrast
-    capture.refresh(currentViews(), enabled: selected, paused: paused, accessible: accessible)
-    if lastStatus != capture.status {
-      lastStatus = capture.status
-      let mode = selected ? "A を選択中" : "純正 Clear を選択中"
-      let permission = selected && paused && !CGPreflightScreenCaptureAccess() ? "・画面収録は未許可" : ""
-      changed(mode + permission + "　" + capture.status)
+    let views = selected ? currentViews() : []
+    capture.refresh(views, enabled: selected, paused: paused, accessible: accessible)
+    // Capture skips its permission check when the surfaces are unavailable.
+    let message =
+      selected && (paused || accessible || views.isEmpty) && !capture.hasPermission
+      ? "純正 Clear（画面収録の許可が必要）" : capture.status
+    if status != message {
+      status = message
+      changed((selected ? "A を選択中" : "純正 Clear を選択中") + "　" + message)
     }
   }
 
@@ -101,7 +105,7 @@ import AppKit
   func menuNeedsUpdate(_ menu: NSMenu) {
     refresh()
     menu.removeAllItems()
-    menu.addItem(withTitle: "表示中　" + capture.status, action: nil, keyEquivalent: "")
+    menu.addItem(withTitle: "表示中　" + status, action: nil, keyEquivalent: "")
     menu.addItem(.separator())
     func add(_ title: String, _ action: Selector, checked: Bool = false) {
       let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
@@ -110,30 +114,32 @@ import AppKit
     }
     add("A　Dock の質感（画面収録が必要）", #selector(useDock), checked: selected)
     add("純正 Clear（画面収録なし）", #selector(useClear), checked: !selected)
-    menu.addItem(.separator())
-    add("画面収録の用途と許可…", #selector(explain))
-    if selected { add("背景の取得を再試行", #selector(retry)) }
+    if selected {
+      menu.addItem(.separator())
+      add("画面収録の用途と許可…", #selector(explain))
+      add("背景の取得を再試行", #selector(retry))
+    }
   }
 
-  @objc func useClear() {
-    defaults.set(false, forKey: Self.preference)
+  @objc func useClear() { setEnabled(false) }
+  @objc func useDock() { setEnabled(true) }
+
+  func setEnabled(_ enabled: Bool) {
     capture.reset()
+    defaults.set(enabled, forKey: Self.preference)
+    selected = enabled
     refresh()
-  }
-
-  @objc func useDock() {
-    defaults.set(true, forKey: Self.preference)
-    retry()
   }
 
   @objc func retry() {
+    guard selected else { return }
     capture.reset()
     refresh()
-    if !CGPreflightScreenCaptureAccess() { explain() }
   }
 
-  @objc private func explain() {
-    let granted = CGPreflightScreenCaptureAccess()
+  @objc func explain() {
+    guard selected else { return }
+    let granted = capture.hasPermission
     let alert = NSAlert()
     alert.window.setAccessibilitySubrole(.unknown)
     alert.messageText = "Dock の質感に画面収録を使います"
@@ -141,7 +147,7 @@ import AppKit
       "背景を屈折させるため、メモと「閉じる」の直下にある他のアプリや壁紙の画像を取得します。画像はメモリ内で描画にだけ使い、保存・送信しません。音声も取得しません。\n\n許可しない場合は純正 Clear で使えます。許可後、macOS の案内に従って再起動するか「背景の取得を再試行」を選んでください。"
     alert.addButton(withTitle: "閉じる")
     alert.addButton(withTitle: granted ? "システム設定を開く" : "許可を確認する…")
-    guard alert.runModal() == .alertSecondButtonReturn else { return }
+    guard alert.runModal() == .alertSecondButtonReturn, selected else { return }
     // Only a user click on the permission button may invoke the TCC prompt.
     if !granted && CGRequestScreenCaptureAccess() {
       capture.reset()

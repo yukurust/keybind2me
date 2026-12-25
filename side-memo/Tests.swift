@@ -150,6 +150,7 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     try "alt-k = 'focus left'".write(
       to: directory.appendingPathComponent(".aerospace.toml"), atomically: true, encoding: .utf8)
     precondition(Guide.builtins(home: directory)[0].body.contains("k t n s"))
+    testIcon()
     testZoom()
     testMotion()
     testVisibleGaps()
@@ -159,6 +160,22 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     print(
       "DockMemo, native + measured glass, capture policy, motion, anchored editing, close button and guide tests passed"
     )
+  }
+
+  static func testIcon() {
+    let app = Bundle(path: "build/DockMemo.app")!
+    let name = app.object(forInfoDictionaryKey: "CFBundleIconFile") as! String
+    let file = app.url(forResource: name, withExtension: "icns")!
+    let images = NSImage(contentsOf: file)!.representations
+    for points in [16, 32, 128, 256, 512] {
+      for scale in [1, 2] {
+        let pixels = points * scale
+        precondition(images.contains {
+          $0.size == NSSize(width: points, height: points) && $0.hasAlpha
+            && $0.pixelsWide == pixels && $0.pixelsHigh == pixels
+        }, "Missing \(points) pt @\(scale)x icon with transparency")
+      }
+    }
   }
 
   @MainActor static func testCapture() {

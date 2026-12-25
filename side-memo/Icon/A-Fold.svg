@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" stroke-linejoin="round" stroke-linecap="round">
+  <title>DockMemo · The folded note</title>
+  <defs>
+    <linearGradient id="obsidian" gradientUnits="userSpaceOnUse" x1="512" y1="100" x2="512" y2="924">
+      <stop offset="0" stop-color="#14151B"/>
+      <stop offset=".325" stop-color="#0D0E14" stop-opacity="1"/>
+      <stop offset=".62" stop-color="#090A0F" stop-opacity="1"/>
+      <stop offset="1" stop-color="#060609"/>
+    </linearGradient>
+    <radialGradient id="topLight" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(502 160) scale(480 437)">
+      <stop offset="0" stop-color="#F8FAFF" stop-opacity=".105"/>
+      <stop offset=".47" stop-color="#F3F6FF" stop-opacity=".033"/>
+      <stop offset="1" stop-color="#F5F9FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="reflectedBlue" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(393 418) scale(390 300)">
+      <stop offset="0" stop-color="#909FD4" stop-opacity=".128"/>
+      <stop offset=".54" stop-color="#7D92D2" stop-opacity=".048"/>
+      <stop offset="1" stop-color="#90A6DD" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="295" y1="114" x2="660" y2="907">
+      <stop offset="0" stop-color="#B4B8C1" stop-opacity=".31"/>
+      <stop offset=".38" stop-color="#989EAD" stop-opacity=".10"/>
+      <stop offset=".64" stop-color="#414556" stop-opacity=".13"/>
+      <stop offset="1" stop-color="#5A5267" stop-opacity=".29"/>
+    </linearGradient>
+    <clipPath id="tileCut"><rect x="100" y="100" width="824" height="824" rx="185" fill="#fff"/></clipPath>
+    <filter id="diffusion" filterUnits="userSpaceOnUse" x="-100" y="-100" width="1224" height="1224" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="25"/></filter>
+    <filter id="penumbra" filterUnits="userSpaceOnUse" x="-100" y="-100" width="1224" height="1224" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="8"/></filter>
+    <linearGradient id="spectrum" gradientUnits="userSpaceOnUse" x1="301" y1="770" x2="723" y2="244">
+      <stop offset="0" stop-color="#D9B5FF"/>
+      <stop offset=".218" stop-color="#A1CCFF" stop-opacity="1"/>
+      <stop offset=".433" stop-color="#9BF0DC" stop-opacity="1"/>
+      <stop offset=".627" stop-color="#D0F6B9" stop-opacity="1"/>
+      <stop offset=".801" stop-color="#FFF2B1" stop-opacity="1"/>
+      <stop offset="1" stop-color="#FFC4B9"/>
+    </linearGradient>
+    <linearGradient id="signature" gradientUnits="userSpaceOnUse" x1="404" y1="564" x2="581" y2="366">
+      <stop offset="0" stop-color="#B3C9FF"/>
+      <stop offset="0.25" stop-color="#9CE3ED"/>
+      <stop offset="0.5" stop-color="#A5EFD0"/>
+      <stop offset="0.75" stop-color="#E5F7B5"/>
+      <stop offset="1" stop-color="#FFF0B9"/>
+    </linearGradient>
+    <linearGradient id="turn" gradientUnits="userSpaceOnUse" x1="554" y1="565" x2="696" y2="696">
+      <stop offset="0" stop-color="#F7FFCE"/>
+      <stop offset=".5" stop-color="#AAF3D5" stop-opacity="1"/>
+      <stop offset="1" stop-color="#64A7CC"/>
+    </linearGradient>
+    <linearGradient id="frost" gradientUnits="userSpaceOnUse" x1="470" y1="203" x2="470" y2="495">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".67"/>
+      <stop offset=".58" stop-color="#FFFFFF" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="lift" gradientUnits="userSpaceOnUse" x1="566" y1="557" x2="693" y2="699">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".93"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="peelCut"><path d="M 784 483 C 783 549 741 574 671 558 C 587 539 539 587 558 671 C 574 741 549 783 483 784 C 568 789 624 761 697 688 C 768 617 789 568 784 483 Z" fill="#fff"/></clipPath>
+  </defs>
+  <g id="Obsidian">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#obsidian)"/>
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#topLight)"/>
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#reflectedBlue)"/>
+    <rect x="101.2" y="101.2" width="821.6" height="821.6" rx="183.8" fill="none" stroke="url(#rim)" stroke-width="2.4"/>
+  </g>
+  <g id="Artwork" clip-path="url(#tileCut)">
+    <g id="Bloom" opacity=".20" filter="url(#diffusion)">
+      <path d="M 338 240 H 686 C 748 240 784 276 784 338 V 508 C 784 582 754 619 694 679 L 679 694 C 619 754 582 784 508 784 H 338 C 276 784 240 748 240 686 V 338 C 240 276 276 240 338 240 Z" fill="none" stroke="url(#spectrum)" stroke-width="58" />
+      <path d="M 784 483 C 783 549 741 574 671 558 C 587 539 539 587 558 671 C 574 741 549 783 483 784 C 568 789 624 761 697 688 C 768 617 789 568 784 483 Z" fill="url(#turn)"/>
+      <path d="M 383 404 H 638 M 383 529 H 521" fill="none" stroke="url(#signature)" stroke-width="57" />
+    </g>
+    <g id="Page">
+      <path d="M 338 240 H 686 C 748 240 784 276 784 338 V 508 C 784 582 754 619 694 679 L 679 694 C 619 754 582 784 508 784 H 338 C 276 784 240 748 240 686 V 338 C 240 276 276 240 338 240 Z" fill="none" stroke="url(#spectrum)" stroke-width="58" />
+    </g>
+    <g id="Fold">
+      <path d="M 784 483 C 783 549 741 574 671 558 C 587 539 539 587 558 671 C 574 741 549 783 483 784 C 568 789 624 761 697 688 C 768 617 789 568 784 483 Z" fill="url(#turn)"/>
+      <g clip-path="url(#peelCut)">
+        <path d="M 560 687 C 540 591 588 540 688 560" fill="none" stroke="url(#lift)" stroke-width="7" />
+      </g>
+    </g>
+    <g id="Writing">
+      <path d="M 383 404 H 638 M 383 529 H 521" fill="none" stroke="url(#signature)" stroke-width="57" />
+    </g>
+    <g id="Glints">
+      <path d="M 212 505 V 338 C 212 260 260 212 338 212 H 686 C 763 212 812 260 812 338 V 508" fill="none" stroke="url(#frost)" stroke-width="3" />
+      <path d="M 356 404 A 27 27 0 0 1 383 377 H 638 M 356 529 A 27 27 0 0 1 383 502 H 521" fill="none" stroke="url(#frost)" stroke-width="3" />
+    </g>
+  </g>
+</svg>

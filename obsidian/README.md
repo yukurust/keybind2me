@@ -61,6 +61,15 @@ Markdown の閲覧画面、Hearth Home、PDF 閲覧タブでは [`reading-vim`](
 - `set clipboard=unnamed`: ヤンクと貼り付けをシステムクリップボードと共有する
 - `Space` リーダー系（`Space Space`, `Space /`, `Space t`, `Space q`, `Space Q`）、`gt` / `gT`、`<C-q>` + `hjkl`
 
+## フォーカスの維持
+
+`reading-vim` はフォーカスが `document.body` に落ちたままにならないよう、アクティブリーフへ戻します（判断は [`focus-guard.js`](reading-vim/focus-guard.js)、テストは `node obsidian/reading-vim/focus-guard.test.js`）。リーフを閉じたあと、ペインの余白をクリックしたあと、ウィンドウに戻ったときなどに、`focusout`・`layout-change`・`active-leaf-change`・ウィンドウの `focus` を契機に確かめます。
+
+- 戻し先は、Markdown のソース / Live Preview ならエディタ、プレビューなら `.markdown-reading-view`、ターミナルなら `.xterm-helper-textarea`、それ以外（キャンバス・グラフ・PDF・画像・空リーフ）は `tabindex="-1"` を付けたビューのコンテナです。
+- `<C-q>` + `hjkl` はフォーカスが body にあってもアクティブリーフを基準に隣へ移り、移動先で同じ方法でフォーカスを載せます。
+- モーダル・設定・コマンドパレット・プロンプト・メニューの表示中、入力欄に載っているとき、IME 変換中、ポップアウト、ウィンドウが非アクティブなとき、マウスのボタンを押している間は何もしません。
+- 判断の記録は `~/.config/keybind2me/focus-trace.log` の `refocus why=... from=... to=... leaf=...` と `skip why=... reason=...` 行に残ります。
+
 ## 反映方法
 
 `obsidian/apply.sh` を実行したあと、Obsidian を再起動します。正本は keybind2me の `obsidian/` です。保管庫に実ファイルがある場合も、その内容を正本で更新します。まだ無い場合はシンボリックリンクを作ります。`apply.sh` は `obsidian/input-source.c` をコンパイルし、コマンドを `~/.config/keybind2me/input-source` に、Obsidian が読むモジュールを `~/.config/keybind2me/input-source.node` に置きます。

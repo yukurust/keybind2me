@@ -603,6 +603,30 @@
                         "modifiers": { "optional": ["shift", "caps_lock"] }
                     },
                     "to": [{ "key_code": "slash" }]
+                },
+                {
+                    "type": "basic",
+                    "conditions": [
+                        {
+                            "type": "device_if",
+                            "identifiers": [
+                                {
+                                    "is_built_in_keyboard": true,
+                                    "is_keyboard": true
+                                }
+                            ]
+                        },
+                        {
+                            "type": "variable_if",
+                            "name": "cornix_layer",
+                            "value": 0
+                        }
+                    ],
+                    "from": {
+                        "key_code": "international1",
+                        "modifiers": { "optional": ["shift", "caps_lock"] }
+                    },
+                    "to": [{ "key_code": "slash" }]
                 }
             ]
         }

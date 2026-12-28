@@ -2,7 +2,7 @@
     "title": "内蔵 JIS キーボードの数字レイヤー",
     "rules": [
         {
-            "description": "内蔵キーボード: Layer 1 (右Command長押し: 数字・演算)",
+            "description": "内蔵キーボード: Layer 1 (右Command長押し: 数字・Cornix記号)",
             "manipulators": [
                 {
                     "conditions": [
@@ -101,7 +101,12 @@
                         "key_code": "u",
                         "modifiers": { "optional": ["any"] }
                     },
-                    "to": [{ "key_code": "slash" }],
+                    "to": [
+                        {
+                            "key_code": "open_bracket",
+                            "modifiers": ["left_shift"]
+                        }
+                    ],
                     "type": "basic"
                 },
                 {
@@ -201,7 +206,7 @@
                         "key_code": "j",
                         "modifiers": { "optional": ["any"] }
                     },
-                    "to": [{ "key_code": "hyphen" }],
+                    "to": [{ "key_code": "open_bracket" }],
                     "type": "basic"
                 },
                 {
@@ -354,6 +359,361 @@
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [{ "key_code": "period" }],
+                    "type": "basic"
+                },
+                {
+                    "conditions": [
+                        {
+                            "identifiers": [{ "is_built_in_keyboard": true }],
+                            "type": "device_if"
+                        },
+                        {
+                            "name": "cornix_layer",
+                            "type": "variable_if",
+                            "value": 1
+                        }
+                    ],
+                    "from": {
+                        "key_code": "w",
+                        "modifiers": { "optional": ["any"] }
+                    },
+                    "to": [
+                        {
+                            "key_code": "2",
+                            "modifiers": ["left_shift"]
+                        }
+                    ],
+                    "type": "basic"
+                },
+                {
+                    "conditions": [
+                        {
+                            "identifiers": [{ "is_built_in_keyboard": true }],
+                            "type": "device_if"
+                        },
+                        {
+                            "name": "cornix_layer",
+                            "type": "variable_if",
+                            "value": 1
+                        }
+                    ],
+                    "from": {
+                        "key_code": "e",
+                        "modifiers": { "optional": ["any"] }
+                    },
+                    "to": [
+                        {
+                            "key_code": "3",
+                            "modifiers": ["left_shift"]
+                        }
+                    ],
+                    "type": "basic"
+                },
+                {
+                    "conditions": [
+                        {
+                            "identifiers": [{ "is_built_in_keyboard": true }],
+                            "type": "device_if"
+                        },
+                        {
+                            "name": "cornix_layer",
+                            "type": "variable_if",
+                            "value": 1
+                        }
+                    ],
+                    "from": {
+                        "key_code": "r",
+                        "modifiers": { "optional": ["any"] }
+                    },
+                    "to": [
+                        {
+                            "key_code": "comma",
+                            "modifiers": ["left_shift"]
+                        }
+                    ],
+                    "type": "basic"
+                },
+                {
+                    "conditions": [
+                        {
+                            "identifiers": [{ "is_built_in_keyboard": true }],
+                            "type": "device_if"
+                        },
+                        {
+                            "name": "cornix_layer",
+                            "type": "variable_if",
+                            "value": 1
+                        }
+                    ],
+                    "from": {
+                        "key_code": "t",
+                        "modifiers": { "optional": ["any"] }
+                    },
+                    "to": [
+                        {
+                            "key_code": "period",
+                            "modifiers": ["left_shift"]
+                        }
+                    ],
+                    "type": "basic"
+                },
+                {
+                    "conditions": [
+                        {
+                            "identifiers": [{ "is_built_in_keyboard": true }],
+                            "type": "device_if"
+                        },
+                        {
+                            "name": "cornix_layer",
+                            "type": "variable_if",
+                            "value": 1
+                        }
+                    ],
+                    "from": {
+                        "key_code": "a",
+                        "modifiers": { "optional": ["any"] }
+                    },
+                    "to": [
+                        {
+                            "key_code": "6",
+                            "modifiers": ["left_shift"]
+                        }
+                    ],
+                    "type": "basic"
+                },
+                {
+                    "conditions": [
+                        {
+                            "identifiers": [{ "is_built_in_keyboard": true }],
+                            "type": "device_if"
+                        },
+                        {
+                            "name": "cornix_layer",
+                            "type": "variable_if",
+                            "value": 1
+                        }
+                    ],
+                    "from": {
+                        "key_code": "s",
+                        "modifiers": { "optional": ["any"] }
+                    },
+                    "to": [
+                        {
+                            "key_code": "7",
+                            "modifiers": ["left_shift"]
+                        }
+                    ],
+                    "type": "basic"
+                },
+                {
+                    "conditions": [
+                        {
+                            "identifiers": [{ "is_built_in_keyboard": true }],
+                            "type": "device_if"
+                        },
+                        {
+                            "name": "cornix_layer",
+                            "type": "variable_if",
+                            "value": 1
+                        }
+                    ],
+                    "from": {
+                        "key_code": "d",
+                        "modifiers": { "optional": ["any"] }
+                    },
+                    "to": [
+                        {
+                            "key_code": "8",
+                            "modifiers": ["left_shift"]
+                        }
+                    ],
+                    "type": "basic"
+                },
+                {
+                    "conditions": [
+                        {
+                            "identifiers": [{ "is_built_in_keyboard": true }],
+                            "type": "device_if"
+                        },
+                        {
+                            "name": "cornix_layer",
+                            "type": "variable_if",
+                            "value": 1
+                        }
+                    ],
+                    "from": {
+                        "key_code": "f",
+                        "modifiers": { "optional": ["any"] }
+                    },
+                    "to": [
+                        {
+                            "key_code": "1",
+                            "modifiers": ["left_shift"]
+                        }
+                    ],
+                    "type": "basic"
+                },
+                {
+                    "conditions": [
+                        {
+                            "identifiers": [{ "is_built_in_keyboard": true }],
+                            "type": "device_if"
+                        },
+                        {
+                            "name": "cornix_layer",
+                            "type": "variable_if",
+                            "value": 1
+                        }
+                    ],
+                    "from": {
+                        "key_code": "g",
+                        "modifiers": { "optional": ["any"] }
+                    },
+                    "to": [
+                        {
+                            "key_code": "hyphen",
+                            "modifiers": ["left_shift"]
+                        }
+                    ],
+                    "type": "basic"
+                },
+                {
+                    "conditions": [
+                        {
+                            "identifiers": [{ "is_built_in_keyboard": true }],
+                            "type": "device_if"
+                        },
+                        {
+                            "name": "cornix_layer",
+                            "type": "variable_if",
+                            "value": 1
+                        }
+                    ],
+                    "from": {
+                        "key_code": "v",
+                        "modifiers": { "optional": ["any"] }
+                    },
+                    "to": [
+                        {
+                            "key_code": "slash",
+                            "modifiers": ["left_shift"]
+                        }
+                    ],
+                    "type": "basic"
+                },
+                {
+                    "conditions": [
+                        {
+                            "identifiers": [{ "is_built_in_keyboard": true }],
+                            "type": "device_if"
+                        },
+                        {
+                            "name": "cornix_layer",
+                            "type": "variable_if",
+                            "value": 1
+                        }
+                    ],
+                    "from": {
+                        "key_code": "b",
+                        "modifiers": { "optional": ["any"] }
+                    },
+                    "to": [
+                        {
+                            "key_code": "semicolon",
+                            "modifiers": ["left_shift"]
+                        }
+                    ],
+                    "type": "basic"
+                },
+                {
+                    "conditions": [
+                        {
+                            "identifiers": [{ "is_built_in_keyboard": true }],
+                            "type": "device_if"
+                        },
+                        {
+                            "name": "cornix_layer",
+                            "type": "variable_if",
+                            "value": 1
+                        }
+                    ],
+                    "from": {
+                        "key_code": "i",
+                        "modifiers": { "optional": ["any"] }
+                    },
+                    "to": [
+                        {
+                            "key_code": "close_bracket",
+                            "modifiers": ["left_shift"]
+                        }
+                    ],
+                    "type": "basic"
+                },
+                {
+                    "conditions": [
+                        {
+                            "identifiers": [{ "is_built_in_keyboard": true }],
+                            "type": "device_if"
+                        },
+                        {
+                            "name": "cornix_layer",
+                            "type": "variable_if",
+                            "value": 1
+                        }
+                    ],
+                    "from": {
+                        "key_code": "k",
+                        "modifiers": { "optional": ["any"] }
+                    },
+                    "to": [{ "key_code": "close_bracket" }],
+                    "type": "basic"
+                },
+                {
+                    "conditions": [
+                        {
+                            "identifiers": [{ "is_built_in_keyboard": true }],
+                            "type": "device_if"
+                        },
+                        {
+                            "name": "cornix_layer",
+                            "type": "variable_if",
+                            "value": 1
+                        }
+                    ],
+                    "from": {
+                        "key_code": "m",
+                        "modifiers": { "optional": ["any"] }
+                    },
+                    "to": [
+                        {
+                            "key_code": "9",
+                            "modifiers": ["left_shift"]
+                        }
+                    ],
+                    "type": "basic"
+                },
+                {
+                    "conditions": [
+                        {
+                            "identifiers": [{ "is_built_in_keyboard": true }],
+                            "type": "device_if"
+                        },
+                        {
+                            "name": "cornix_layer",
+                            "type": "variable_if",
+                            "value": 1
+                        }
+                    ],
+                    "from": {
+                        "key_code": "comma",
+                        "modifiers": { "optional": ["any"] }
+                    },
+                    "to": [
+                        {
+                            "key_code": "0",
+                            "modifiers": ["left_shift"]
+                        }
+                    ],
                     "type": "basic"
                 }
             ]

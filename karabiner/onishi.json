@@ -2,7 +2,7 @@
     "title": "大西配列 (Onishi)",
     "rules": [
         {
-            "description": "内蔵キーボードのみ: 大西配列 (Onishi) — ⌘・⌥・⌃ は QWERTY",
+            "description": "内蔵キーボードのみ: 大西配列 (Onishi)・⌥ + H/J/K/L → K/T/N/S",
             "manipulators": [
                 {
                     "type": "basic",
@@ -336,7 +336,7 @@
                     ],
                     "from": {
                         "key_code": "h",
-                        "modifiers": { "optional": ["shift", "caps_lock"] }
+                        "modifiers": { "optional": ["shift", "caps_lock", "option"] }
                     },
                     "to": [{ "key_code": "k" }]
                 },
@@ -360,7 +360,7 @@
                     ],
                     "from": {
                         "key_code": "j",
-                        "modifiers": { "optional": ["shift", "caps_lock"] }
+                        "modifiers": { "optional": ["shift", "caps_lock", "option"] }
                     },
                     "to": [{ "key_code": "t" }]
                 },
@@ -384,7 +384,7 @@
                     ],
                     "from": {
                         "key_code": "k",
-                        "modifiers": { "optional": ["shift", "caps_lock"] }
+                        "modifiers": { "optional": ["shift", "caps_lock", "option"] }
                     },
                     "to": [{ "key_code": "n" }]
                 },
@@ -408,7 +408,7 @@
                     ],
                     "from": {
                         "key_code": "l",
-                        "modifiers": { "optional": ["shift", "caps_lock"] }
+                        "modifiers": { "optional": ["shift", "caps_lock", "option"] }
                     },
                     "to": [{ "key_code": "s" }]
                 },

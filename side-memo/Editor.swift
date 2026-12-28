@@ -30,7 +30,7 @@ class MemoSurface: NSView {
     }
     if backdrop == nil {
       let picture = NSImageView(frame: bounds)
-      picture.imageScaling = .scaleAxesIndependently
+      picture.imageScaling = .scaleNone
       picture.setAccessibilityElement(false)
       addSubview(picture, positioned: .below, relativeTo: material)
       backdrop = picture
@@ -42,6 +42,11 @@ class MemoSurface: NSView {
   override func setFrameSize(_ newSize: NSSize) {
     if newSize != frame.size, hasBackdrop { setBackdrop(nil) }
     super.setFrameSize(newSize)
+  }
+
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    setBackdrop(nil)
   }
 
   override init(frame: CGRect) {
@@ -160,8 +165,8 @@ final class MemoCard: MemoSurface {
     if frame.isEmpty { frame = CGRect(origin: .zero, size: size) }
     let replace = noteID != note.id || editors.count != note.columns.count
     if replace {
+      if noteID != note.id { window?.undoManager?.removeAllActions() }
       noteID = note.id
-      window?.undoManager?.removeAllActions()
       columns.subviews = []
       editors = note.columns.map { value in
         let editor = MemoText(frame: CGRect(x: 0, y: 0, width: 100, height: 60))
@@ -207,11 +212,14 @@ final class MemoCard: MemoSurface {
     needsDisplay = true
   }
 
-  func moveColumn(from: Int, to: Int) {
-    editors.swapAt(from, to)
-    var boxes = columns.subviews
-    boxes.swapAt(from, to)
+  // TextKit undo records target specific views. Restore those same views
+  // when undoing a structural edit so earlier typing remains undoable.
+  var columnBoxes: [NSScrollView] { editors.map { $0.enclosingScrollView! } }
+
+  func restoreColumns(_ boxes: [NSScrollView]) {
     columns.subviews = boxes
+    editors = boxes.map { $0.documentView as! NSTextView }
+    editors.forEach(updateEditing)
   }
 
   override func setFrameSize(_ newSize: NSSize) {

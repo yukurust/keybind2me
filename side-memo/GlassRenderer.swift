@@ -43,10 +43,12 @@ final class GlassRenderer {
   private var initialized = false
   private let input: MTLTexture
   private let output: MTLTexture
+  private var backingScale: Float
   private let area: MTLRegion
   private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
-  init?(gpu: GlassPipeline, width: Int, height: Int) {
+  init?(gpu: GlassPipeline, width: Int, height: Int, backingScale: CGFloat) {
+    self.backingScale = Float(backingScale)
     guard width > 0, height > 0 else { return nil }
     let descriptor = MTLTextureDescriptor.texture2DDescriptor(
       pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
@@ -105,6 +107,7 @@ final class GlassRenderer {
     commands.setTexture(input, index: 0)
     commands.setTexture(output, index: 1)
     commands.setBuffer(gpu.table, offset: 0, index: 0)
+    commands.setBytes(&backingScale, length: MemoryLayout<Float>.size, index: 1)
     commands.dispatchThreads(
       area.size,
       threadsPerThreadgroup: MTLSize(

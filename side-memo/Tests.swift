@@ -31,6 +31,20 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     try memo.write("旧メモ 📝")
     var book = try memo.load()
     precondition(book.note.columns == ["旧メモ 📝"])
+    precondition(book.note.resizedColumns(by: -1) == nil)
+    var resized = book.note
+    for count in 2...6 {
+      resized.columns = resized.resizedColumns(by: 1)!
+      precondition(resized.columns.count == count && resized.columns.last == "")
+      resized.columns[count - 1] = "列\(count)"
+    }
+    precondition(resized.resizedColumns(by: 1) == nil)
+    while let fewer = resized.resizedColumns(by: -1) { resized.columns = fewer }
+    precondition(resized.columns == ["旧メモ 📝\n列2\n列3\n列4\n列5\n列6"])
+    for columns in [["", ""], ["", "本文"], ["本文", ""]] {
+      let result = Note(columns: columns).resizedColumns(by: -1)
+      precondition(result == [columns.joined()])
+    }
     book.note.columns.append("第二列")
     book.note.columns.swapAt(0, 1)
     book.note.size = 23
@@ -261,10 +275,12 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
       return
     }
     let gpu = GlassPipeline(resources: folder)!
-    for factor in [1, 2] {
+    for (density, zoom) in [(1, 1), (2, 1), (1, 2), (2, 2)] {
+      let factor = density * zoom
       let width = 636 * factor
       let height = 71 * factor
-      let renderer = GlassRenderer(gpu: gpu, width: width, height: height)!
+      let renderer = GlassRenderer(
+        gpu: gpu, width: width, height: height, backingScale: CGFloat(density))!
       var pixel: CVPixelBuffer?
       precondition(
         CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &pixel)
@@ -279,6 +295,7 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
       CVPixelBufferUnlockBaseAddress(buffer, [])
       let image = try! renderer.render(buffer)!
       precondition((try! renderer.render(buffer)) == nil)
+      precondition(image.width == width && image.height == height)
       let data = image.dataProvider!.data!
       let bytes = CFDataGetBytePtr(data)!
       func red(_ row: Int) -> Int {
@@ -289,7 +306,16 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
       precondition(bytes[3] == 0 && red(0) > 160)
       precondition(abs(red(29) - 39) <= 2 && abs(red(41) - 161) <= 2)
       let body = (36..<48).reduce(0) { $0 + red($1) - red($1 - 12) }
-      precondition((100...117).contains(body / 12))
+      if zoom == 1 {
+        precondition((100...117).contains(body / 12))
+      } else {
+        // The same measured blur in points covers less of the enlarged stripe.
+        precondition(body / 12 > 110)
+        // Adjacent pixels on the enlarged rim interpolate the calibration grid.
+        let alpha = (0..<(35 * factor)).map { bytes[4 * $0 + 3] }
+        precondition(
+          stride(from: 0, to: alpha.count, by: 2).contains { alpha[$0] != alpha[$0 + 1] })
+      }
       card.setBackdrop(image)
       close.setBackdrop(image)
       precondition(card.hasBackdrop && close.hasBackdrop && card.material.isHidden)
@@ -444,6 +470,14 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
         precondition(card.editors[i] === sameEditors[i] && card.editors[i].isEditable)
         precondition(card.editors[i].attributedString().isEqual(to: original[i]))
       }
+      let boxes = card.columnBoxes
+      var merged = sample
+      merged.columns = sample.resizedColumns(by: -1)!
+      card.display(merged, size: base, delegate: delegate)
+      precondition(card.editors.map(\.string) == merged.columns)
+      card.restoreColumns(boxes)
+      card.display(sample, size: base, delegate: delegate)
+      precondition(card.editors == sameEditors)
       card.setFrameSize(CGSize(width: 1272, height: 320))
       precondition(card.columns.frame.size == CGSize(width: 1272, height: 142))
       card.editing = false

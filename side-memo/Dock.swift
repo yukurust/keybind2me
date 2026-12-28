@@ -32,11 +32,14 @@ struct DockLayout: Equatable {
     let leftEdge = max(area.minX, screen.minX + margin)
     let rightEdge = min(area.maxX, screen.maxX - margin)
     let width = max(0, rightEdge - leftEdge)
+    // Leave room for the waist above the close button, without moving the
+    // original click target or reducing the text zoom on short displays.
     let height = max(0, area.height - 100)
+    let lift = Self.fitsMemo(edge) ? min(18, max(0, height - base.height * 2)) : 0
     let zoom = min(2, width / base.width, height / base.height)
     let w = base.width * zoom
     let x = left ? leftEdge : rightEdge - w
-    let expanded = CGRect(x: x, y: area.minY, width: w, height: base.height * zoom)
+    let expanded = CGRect(x: x, y: area.minY + lift, width: w, height: base.height * zoom)
     return (edge, expanded, base)
   }
 

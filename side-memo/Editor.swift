@@ -116,6 +116,21 @@ class MemoSurface: GlassTarget {
 }
 
 final class MemoCloseView: MemoSurface {
+  weak var joint: GlassJoint?
+  private var direction: CGFloat = 0
+
+  override func mouseMoved(with event: NSEvent) {
+    super.mouseMoved(with: event)
+    guard !Motion.reduced, !bounds.isEmpty else { return }
+    direction = convert(event.locationInWindow, from: nil).x / bounds.width - 0.5
+    joint?.pull(strength, toward: direction)
+  }
+
+  override func applyPressure(_ value: CGFloat) {
+    super.applyPressure(value)
+    joint?.pull(value, toward: direction)
+  }
+
   // Both materials stay put while the label fades. A transparent button
   // still has to accept the very next click, even on the first frame.
   var reveal: CGFloat = 1 {
@@ -159,6 +174,28 @@ final class MemoCloseView: MemoSurface {
 // Both sizes use the same TextKit views. The document remains in the coordinate
 // system of the compact memo, including its line breaks and column widths.
 final class MemoCard: MemoSurface {
+  weak var ribbon: EditorGlass?
+  private var pointer = CGPoint.zero
+  var touch: (x: CGFloat, strength: CGFloat)? {
+    let depth = pointer.y - bounds.minY  // MemoCard uses flipped coordinates.
+    guard ribbon != nil, strength != 0, depth < 48 else { return nil }
+    return (pointer.x, strength * Motion.ease(1 - depth / 48))
+  }
+
+  override func mouseMoved(with event: NSEvent) {
+    super.mouseMoved(with: event)
+    guard let ribbon, !Motion.reduced else { return }
+    let wasTouching = touch != nil
+    pointer = convert(event.locationInWindow, from: nil)
+    if wasTouching || touch != nil { ribbon.invalidateRibbon() }
+  }
+
+  override func applyPressure(_ value: CGFloat) {
+    let wasTouching = touch != nil
+    super.applyPressure(value)
+    if wasTouching || touch != nil { ribbon?.invalidateRibbon() }
+  }
+
   let columns = NSView()
   private(set) var editors: [NSTextView] = []
   private var noteID: UUID?

@@ -111,7 +111,7 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
         let width = CGFloat(offset - 11)
         let f = layout.frames(left: left)
         precondition(f.edge == CGRect(x: left ? -2289 : -5 - width, y: 5, width: width, height: 71))
-        precondition(f.expanded.minY == visible.minY && visible.contains(f.expanded))
+        precondition(f.expanded.minY == visible.minY + 18 && visible.contains(f.expanded))
         precondition(left ? f.expanded.minX == f.edge.minX : f.expanded.maxX == f.edge.maxX)
         precondition(f.expanded.width == width * 2 && f.expanded.height == 142)
         precondition(!f.expanded.intersects(layout.frames(left: !left).edge))
@@ -144,7 +144,7 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     precondition(retina.frames(left: true).edge == CGRect(x: 5, y: -1485, width: 290, height: 71.5))
     precondition(retina.frames(left: false).edge.minX == 1505.5)
     precondition(
-      retina.frames(left: false).expanded == CGRect(x: 722, y: -1413, width: 1567, height: 143))
+      retina.frames(left: false).expanded == CGRect(x: 722, y: -1395, width: 1567, height: 143))
     let hidden = DockLayout(screen: below, area: below, scale: 2)
     precondition(hidden.hitRect { _ in true } == nil)
     precondition(hidden.frames(left: false).expanded.maxX == below.maxX - 5)
@@ -168,6 +168,7 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     testZoom()
     testMotion()
     testLiquidMotion()
+    testRibbon()
     testVisibleGaps()
     testGlass()
     testCapture()
@@ -448,9 +449,9 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
       for side in [-1, 1] as [CGFloat] {
         let edge = CGRect(x: side * 1000, y: -840, width: 604, height: height)
         let full = CGRect(
-          x: side < 0 ? edge.minX : edge.minX - edge.width, y: edge.maxY + 1,
+          x: side < 0 ? edge.minX : edge.minX - edge.width, y: edge.maxY + 19,
           width: edge.width * 2, height: height * 2)
-        let pane = CGRect(x: full.minX + 12, y: full.maxY + 13, width: 156, height: 36)
+        let pane = CGRect(x: full.minX + 12, y: full.maxY + 19, width: 156, height: 36)
         let closed = LiquidMotion(phase: 0)
         let opened = LiquidMotion(phase: 1)
         precondition(closed.body(edge: edge, expanded: full) == edge)
@@ -458,9 +459,9 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
         precondition(opened.capsule(pane, above: full, left: side < 0) == pane)
         precondition(closed.label == 0 && closed.controls == 0)
         precondition(opened.label == 1 && opened.controls == 1)
-        var previous = edge.width
+        var narrowest = edge.width
         var peak = edge.minY
-        var joined = false
+        var last = CGRect.zero
         for step in 0...100 {
           let motion = LiquidMotion(phase: CGFloat(step) / 100)
           let body = motion.body(edge: edge, expanded: full)
@@ -469,14 +470,18 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
           precondition(abs(x) < 0.001)
           precondition(abs(body.width / body.height - edge.width / edge.height) < 0.001)
           let contact = motion.contact(edge: edge, body: body)
-          precondition(contact.width <= previous)
-          previous = contact.width
+          precondition(contact.isEmpty == (body.minY <= edge.maxY))
           if !contact.isEmpty {
-            precondition(abs(contact.midX - edge.midX) < 0.001)
-            if contact.maxY > edge.maxY && contact.width < edge.width / 2 { joined = true }
+            precondition(abs(contact.midX - edge.midX) < 0.001 && contact.width < edge.width)
+            precondition(contact.minY == edge.maxY && abs(contact.maxY - body.minY) < 0.001)
+            narrowest = min(narrowest, contact.width)
           }
+          last = contact
         }
-        precondition(joined && peak > full.minY && previous == 0)
+        precondition(peak > full.minY && last.height == 19 && narrowest < last.width)
+        let joint = LiquidRibbon(joint: CGRect(origin: .zero, size: last.size))
+        precondition(joint.outline.contains(CGPoint(x: last.width / 2, y: last.height / 2)))
+        precondition(!joint.outline.contains(CGPoint(x: 4, y: last.height / 2)))
       }
     }
     let button = NSButton()
@@ -494,6 +499,51 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     precondition(card.material.isHidden)
     card.grouped = false
     precondition(!card.material.isHidden)
+  }
+
+  static func testRibbon() {
+    let body = CGRect(x: 0, y: 0, width: 580, height: 142)
+    let first = CGRect(x: 12, y: body.maxY + 19, width: 190, height: 36)
+    let next = first.offsetBy(dx: 192, dy: 0)
+    let top = next.offsetBy(dx: -40, dy: 40)
+    func ribbon(_ rects: [CGRect], pull: CGFloat = 0, bias: CGFloat = 0) -> LiquidRibbon {
+      let panes = rects.map { LiquidRibbon.Pane(rect: $0, pull: pull, bias: bias) }
+      return LiquidRibbon(panes: panes, body: body, radius: 40)
+    }
+    let host = NSView()
+    let joint = GlassJoint()
+    host.addSubview(joint)
+    let gap = CGRect(x: 115, y: 0, width: 148, height: 19)
+    joint.place(gap)
+    joint.pull(1, toward: -0.4)
+    precondition(joint.frame.width > gap.width && joint.frame.midX < gap.midX)
+    precondition(joint.frame.minY == gap.minY && joint.frame.maxY == gap.maxY)
+    precondition(joint.hitTest(CGPoint(x: joint.frame.midX, y: gap.midY)) == nil)
+    joint.pull(0, toward: 0)
+    precondition(joint.frame == gap)
+    let still = ribbon([next, first])
+    precondition(still.necks.count == 2 && still.saddles.count == 1)
+    let midX = first.maxX + 1
+    precondition(still.outline.contains(CGPoint(x: midX, y: first.midY)))
+    precondition(!still.outline.contains(CGPoint(x: midX, y: first.maxY - 4)))
+    for neck in still.necks {
+      let r = neck.rect
+      precondition(still.outline.contains(CGPoint(x: r.midX, y: r.midY)))
+      precondition(!still.outline.contains(CGPoint(x: r.minX + 5, y: r.midY)))
+      precondition(still.outline.contains(CGPoint(x: r.minX + 10, y: r.minY + 0.25)))
+    }
+    let stack = ribbon([top, next, first])
+    precondition(stack.necks.count == 3 && stack.necks.first?.rect.minY == next.maxY)
+    precondition(ribbon([top]).necks.isEmpty)
+    precondition(ribbon([first, next.offsetBy(dx: 10, dy: 0)]).saddles.isEmpty)
+    let rest = ribbon([next]).necks[0].rect
+    for side in [-1, 1] as [CGFloat] {
+      let pulled = ribbon([next], pull: 1, bias: side).necks[0].rect
+      precondition(pulled.width > rest.width && (pulled.midX - rest.midX) * side > 0)
+      precondition(next.minX < pulled.minX && pulled.maxX < next.maxX)
+    }
+    precondition(ribbon([next], pull: -0.5).necks[0].rect.width < rest.width)
+    precondition(ribbon([next]).necks[0].rect == rest)
   }
 
   static func testZoom() {

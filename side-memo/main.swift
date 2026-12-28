@@ -16,8 +16,8 @@ final class Panel: NSPanel {
     if editing && event.type == .leftMouseDown {
       var target = contentView?.hitTest(event.locationInWindow)
       while let view = target {
-        if let capsule = view as? EditorCapsule {
-          capsule.press()
+        if let surface = view as? GlassTarget {
+          surface.press()
           break
         }
         target = view.superview
@@ -259,10 +259,10 @@ final class Panel: NSPanel {
         button("arrow.right", "選択中のカラムを右へ", #selector(moveRight)),
       ]))
     for stack in [header, actions, tools, row, controls] {
-      stack.spacing = 8
+      stack.spacing = stack === controls ? 4 : 2
       stack.detachesHiddenViews = true
     }
-    editorGlass.configure([header, tools, actions])
+    editorGlass.configure([header, tools, actions], close: closeView)
     sizes.toolTip = "文字サイズ"
     inks.toolTip = "文字の色"
     footer.font = .systemFont(ofSize: 11, weight: .medium)
@@ -524,7 +524,7 @@ final class Panel: NSPanel {
   private func editorFrames() -> (body: CGRect, bar: CGRect) {
     let guide = pages.indexOfSelectedItem != 0
     var body = layout.frames(left: left).expanded
-    if guide { body.size.height = min(420, layout.area.height - 100) }
+    if guide { body.size.height = min(420, layout.area.maxY - body.minY - 100) }
     let width = min(max(body.width, 680), layout.area.width - 10)
     let stacked = width < 1180 && !guide
     if stacked && !controls.arrangedSubviews.contains(tools) {
@@ -535,7 +535,7 @@ final class Panel: NSPanel {
       row.insertView(tools, at: 0, in: .trailing)
     }
     let bar = CGRect(
-      x: left ? body.minX : body.maxX - width, y: body.maxY + 6,
+      x: left ? body.minX : body.maxX - width, y: body.maxY + 12,
       width: width, height: stacked ? 88 : 50)
     if toolbar.window !== panel { panel.contentView?.addSubview(toolbar) }
     if scroll.window !== panel { panel.contentView?.addSubview(scroll) }
@@ -545,14 +545,22 @@ final class Panel: NSPanel {
   func presentEditor() {
     let (body, bar) = editorFrames()
     openFrames = (body, bar)
-    let frame = body.union(bar)
+    // Include just the glass between the two windows. The close panel
+    // keeps the complete hit area of the original memo.
+    let edge = layout.frames(left: left).edge
+    var frame = body.union(bar)
+    if DockLayout.fitsMemo(edge) {
+      frame.size.height += frame.minY - edge.maxY
+      frame.origin.y = edge.maxY
+    }
     panel.setFrame(frame, display: false)
     card.frame = body.offsetBy(dx: -frame.minX, dy: -frame.minY)
     card.editing = true
     card.grouped = false
     toolbar.frame = bar.offsetBy(dx: -frame.minX, dy: -frame.minY)
     editorGlass.drawGlass(
-      behind: card, toolbar: toolbar, left: left, motion: LiquidMotion(phase: 1), edge: nil)
+      behind: card, toolbar: toolbar, left: left, motion: LiquidMotion(phase: 1),
+      edge: DockLayout.fitsMemo(edge) ? edge.offsetBy(dx: -frame.minX, dy: -frame.minY) : .zero)
     scroll.frame = card.frame.insetBy(dx: 24, dy: 14)
     if panel.firstResponder === panel || panel.firstResponder == nil {
       panel.makeFirstResponder(current)
@@ -570,6 +578,7 @@ final class Panel: NSPanel {
   }
 
   func animate(_ opening: Bool, then: @escaping () -> Void = {}) {
+    let reversing = transition != nil
     zoom.cancel()
     let moving = card
     moving.releaseGlass()
@@ -650,9 +659,9 @@ final class Panel: NSPanel {
       focusSearch = false
       then()
     }
-    // With Reduce Motion, finish has already transferred the stream. A
-    // second refresh before AppKit reports the new panel visible drops it.
-    if transition != nil { glassSettings.refresh() }
+    // Reversing an active zoom keeps the same capture owners. With
+    // Reduce Motion, finish has already transferred the stream as well.
+    if transition != nil && !reversing { glassSettings.refresh() }
   }
   @objc func closeButton(_ sender: NSButton) {
     if sender === closeView.button && !expanded && transition != nil {

@@ -74,6 +74,10 @@ import AppKit
   }
 
   func refresh() {
+    // A click can hand a stream to a window before AppKit reports it
+    // unoccluded. Count this check as the current poll. An already due
+    // timer must not immediately tear down the newly transferred stream.
+    if let timer { timer.fireDate = Date(timeIntervalSinceNow: timer.timeInterval) }
     let workspace = NSWorkspace.shared
     let session = CGSessionCopyCurrentDictionary() as? [String: Any]
     let paused =

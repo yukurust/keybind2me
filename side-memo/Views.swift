@@ -113,6 +113,10 @@ class GlassTarget: NSView {
 
   private func react(to target: CGFloat) {
     let start = strength
+    guard start != target else {
+      response.cancel()
+      return
+    }
     response.run(target == 0 ? 0.24 : 0.14) { [weak self] t in
       self?.applyPressure(Motion.mix(start, target, Motion.ease(t)))
     }
@@ -140,7 +144,9 @@ class GlassTarget: NSView {
 
 // Controls stay in the stack, independent of the glass that rises underneath.
 final class EditorCapsule: GlassTarget {
-  let material = glass(GlassControlContent(), radius: 18)
+  let material = glass(NSView(), radius: 18)
+  weak var ribbon: EditorGlass?
+  var bias: CGFloat { direction * strength }
   var restingFrame = CGRect.zero
   private var direction: CGFloat = 0
 
@@ -148,7 +154,7 @@ final class EditorCapsule: GlassTarget {
     guard !Motion.reduced, !restingFrame.isEmpty, window?.ignoresMouseEvents == false
     else { return }
     let offset = convert(event.locationInWindow, from: nil).x - bounds.midX
-    direction = min(1, max(-1, offset / min(40, bounds.midX)))
+    direction = min(1, max(-1, offset / max(1, bounds.midX - 8)))
     applyPressure(strength)
   }
 
@@ -156,21 +162,19 @@ final class EditorCapsule: GlassTarget {
     super.applyPressure(value)
     guard !restingFrame.isEmpty else { return }
     let pull = Motion.reduced ? 0 : value
-    material.frame = restingFrame.insetBy(dx: -4 * pull, dy: -1.5 * pull)
-      .offsetBy(dx: direction * 4 * pull, dy: 0)
-    if #available(macOS 26, *), let effect = material as? NSGlassEffectView {
-      effect.contentView?.alphaValue = min(1, 1 - pull)
-    }
+    material.frame = restingFrame.insetBy(dx: -2.5 * pull, dy: -2 * pull)
+      .offsetBy(dx: direction * 2.5 * pull, dy: 0)
+    ribbon?.invalidateRibbon()
   }
 
   init(_ items: [NSView], flexible: Bool = false) {
     super.init(frame: .zero)
     let stack = NSStackView(views: items)
-    stack.spacing = 2
+    stack.spacing = 0
     stack.alignment = .centerY
     stack.translatesAutoresizingMaskIntoConstraints = false
     addSubview(stack)
-    let inset: CGFloat = items.count == 1 && items.first is NSButton ? 2 : 7
+    let inset: CGFloat = items.count == 1 && items.first is NSButton ? 2 : 4
     NSLayoutConstraint.activate([
       heightAnchor.constraint(equalToConstant: 36),
       stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
@@ -181,11 +185,6 @@ final class EditorCapsule: GlassTarget {
       widthAnchor.constraint(equalToConstant: stack.fittingSize.width + 2 * inset).isActive = true
     }
     material.wantsLayer = true
-    let shade = NSShadow()
-    shade.shadowOffset = NSSize(width: 0, height: -2)
-    shade.shadowBlurRadius = 4
-    shade.shadowColor = NSColor.black.withAlphaComponent(0.26)
-    material.shadow = shade
   }
 
   required init?(coder: NSCoder) { fatalError() }
@@ -206,17 +205,24 @@ final class EditorGlass: NSView {
   private let surfaces = NSView()
   private var group: NSView?
   private let moving = glass(NSView())
-  private let foot = glass(NSView())
-  private let base = glass(NSView())
+  private let joint = GlassJoint()
   private var capsules: [EditorCapsule] = []
   private let cutout = CAShapeLayer()
+  private let rim = RibbonRim()
+  private let silhouette = CAShapeLayer()
+  private var lenses: [NSView] = []
+  private var body = CGRect.zero
+  private var radius: CGFloat = 0
+  private weak var memo: MemoCard?
+  private var ribbonDirty = false
 
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-  func configure(_ stacks: [NSStackView]) {
+  func configure(_ stacks: [NSStackView], close: MemoCloseView) {
     wantsLayer = true
     if #available(macOS 26, *) {
       let group = NSGlassEffectContainerView(frame: bounds)
+      group.wantsLayer = true
       group.autoresizingMask = [.width, .height]
       group.contentView = surfaces
       addSubview(group)
@@ -226,14 +232,22 @@ final class EditorGlass: NSView {
       addSubview(surfaces)
     }
     surfaces.addSubview(moving)
-    surfaces.addSubview(foot)
-    surfaces.addSubview(base)
+    addSubview(joint)
+    close.joint = joint
     capsules = stacks.flatMap { $0.arrangedSubviews.compactMap { $0 as? EditorCapsule } }
-    for capsule in capsules { surfaces.addSubview(capsule.material) }
+    for capsule in capsules {
+      surfaces.addSubview(capsule.material)
+      capsule.ribbon = self
+      guard group != nil else { continue }
+      let lens = glass(NSView(), radius: 12)
+      lenses.append(lens)
+      surfaces.addSubview(lens)
+    }
+    addSubview(rim)
   }
 
   func drawGlass(
-    behind card: MemoCard, toolbar: NSView, left: Bool, motion: LiquidMotion, edge: CGRect?
+    behind card: MemoCard, toolbar: NSView, left: Bool, motion: LiquidMotion, edge: CGRect
   ) {
     guard let content = card.superview else { return }
     if superview !== content { content.addSubview(self, positioned: .below, relativeTo: card) }
@@ -242,21 +256,14 @@ final class EditorGlass: NSView {
     if #available(macOS 26, *) {
       (group as? NSGlassEffectContainerView)?.spacing = motion.spacing
     }
-    let body = card.frame
-    moving.isHidden = edge == nil
-    let contact = edge.map { motion.contact(edge: $0, body: body) } ?? .zero
-    foot.isHidden = contact.isEmpty
-    base.isHidden = contact.isEmpty
-    if let edge {
+    memo = card
+    card.ribbon = card.grouped ? nil : self
+    body = card.frame
+    radius = card.radius
+    moving.isHidden = !card.grouped
+    joint.place(motion.contact(edge: edge, body: body))
+    if card.grouped {
       place(moving, in: card.convert(card.material.frame, to: self), radius: card.radius)
-      if !contact.isEmpty {
-        // The small pane stretches upwards. Its broader base rounds the
-        // lower join, even though the real close surface is in another window.
-        place(foot, in: contact, radius: min(contact.width, contact.height) / 2)
-        let lip = CGRect(
-          x: contact.minX - 32, y: edge.maxY - 32, width: contact.width + 64, height: 32)
-        place(base, in: lip.intersection(edge), radius: 16)
-      }
       // Never put a second blur over the stationary glass, even during overlap.
       let path = CGMutablePath()
       path.addRect(bounds)
@@ -276,11 +283,69 @@ final class EditorGlass: NSView {
       guard !pane.isHidden else { continue }
       let target = capsule.convert(capsule.bounds, to: self)
       let rect = motion.capsule(target, above: body, left: left)
-      capsule.restingFrame = edge == nil ? target : .zero
+      capsule.restingFrame = card.grouped ? .zero : target
       place(pane, in: rect, radius: rect.height / 2)
-      if #available(macOS 26, *), let effect = pane as? NSGlassEffectView {
-        effect.contentView?.alphaValue = motion.controls
+    }
+    rim.isHidden = group == nil || motion.tools < 0.70
+    if rim.isHidden {
+      group?.layer?.mask = nil
+      lenses.forEach { $0.isHidden = true }
+    } else {
+      rim.frame = bounds
+      rim.alphaValue = Motion.ease((motion.tools - 0.70) / 0.25)
+      updateRibbon()
+    }
+  }
+
+  // Coalesce pointer events and the two responses when crossing a gap.
+  func invalidateRibbon() {
+    guard !rim.isHidden, superview != nil, !ribbonDirty else { return }
+    ribbonDirty = true
+    needsLayout = true
+  }
+
+  override func layout() {
+    super.layout()
+    if ribbonDirty && !rim.isHidden { updateRibbon() }
+  }
+
+  private func updateRibbon() {
+    ribbonDirty = false
+    let touch = memo?.touch
+    let panes = capsules.filter { !$0.material.isHidden }.map { capsule in
+      let rect = capsule.material.frame
+      var pull = capsule.strength
+      var bias = capsule.bias
+      if let touch, rect.minY - body.maxY < 26 {
+        let offset = (touch.x + body.minX - rect.midX) / (rect.width / 2)
+        let strength = touch.strength * Motion.ease((1.25 - abs(offset)) * 3)
+        pull += strength
+        bias += strength * offset
       }
+      return LiquidRibbon.Pane(rect: rect, pull: min(1, pull), bias: min(1, max(-1, bias)))
+    }
+    let ribbon = LiquidRibbon(panes: panes, body: body, radius: radius)
+    rim.ribbon = ribbon
+    let path = CGMutablePath()
+    path.addPath(ribbon.outline)
+    path.addRect(CGRect(x: 0, y: 0, width: bounds.width, height: body.maxY))
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    silhouette.path = path
+    group?.layer?.mask = silhouette
+    for (index, lens) in lenses.enumerated() {
+      lens.isHidden = !ribbon.necks.indices.contains(index)
+      guard !lens.isHidden else { continue }
+      let rect = ribbon.necks[index].rect
+      var glass = rect.insetBy(dx: min(8, rect.width / 4), dy: -6)
+      // At rest the real memo is a separate surface. Never stack a second
+      // blur behind its top edge.
+      if moving.isHidden && glass.minY < body.maxY {
+        glass.size.height = glass.maxY - body.maxY
+        glass.origin.y = body.maxY
+      }
+      place(lens, in: glass, radius: rect.height / 2)
     }
   }
 
@@ -294,7 +359,12 @@ final class EditorGlass: NSView {
   }
 
   func reset() {
-    for capsule in capsules { capsule.releaseGlass() }
     removeFromSuperview()
+    memo?.ribbon = nil
+    memo = nil
+    for capsule in capsules {
+      capsule.restingFrame = .zero
+      capsule.releaseGlass()
+    }
   }
 }

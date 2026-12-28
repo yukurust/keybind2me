@@ -25,3 +25,22 @@ Z X C V B   N M , . /     →   Z X C V ;   G D M J B
 数字列のハイフンはスラッシュになります。Shift と Caps Lock は変換後のキーに引き継ぎます。仮想キーボードが ANSI の場合、Shift と R・T・G・B・ハイフンの組み合わせで順に `<`、`>`、`_`、`:`、`?` が入ります。
 
 Command・Option・Control を併用するときは、Shift を加えても従来のキー位置でショートカットを使えます。既存の `cornix_layer` が 1 または 2 の間は変換しません。外付けキーボードも対象外です。
+
+## 右 Command を押しながら数字を入力する
+
+既存のレイヤー切り替えルールが右 Command を押している間に `cornix_layer` を 1 にする環境で使えます。大西配列とは別のルールです。
+
+```sh
+cp -n karabiner/jis-layer1.json ~/.config/karabiner/assets/complex_modifications/
+```
+
+「Complex Modifications」で旧 Layer 1 をオフにしてから「Add predefined rule」で「内蔵 JIS キーボードの数字レイヤー」を追加します。レイヤー切り替えルールはオンのままにしてください。割り当ては Layer 1 の「Edit」で変更できます。
+
+| 内蔵 JIS の刻印（左から） | 右 Command を押している間 |
+| --- | --- |
+| `-` `^` `¥` | `/` `=` Backspace |
+| `P` `@` `[` | `7` `8` `9` |
+| `;` `:` `]` | `4` `5` `6` |
+| `,` `.` `/` `_` | `0` `1` `2` `3` |
+
+数字段の ¥ は Backspace、Return 左の ] は 6 です。JIS の ] に対応するキーコードは `non_us_pound` と `backslash` の両方を受け付けます。Y・U・H・J・N でも引き続き `*`、`/`、`+`、`-`、`=` を入力できます。

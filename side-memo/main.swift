@@ -44,7 +44,7 @@ final class Panel: NSPanel {
           views.append(item)
         }
       }
-      if self.expanded && self.closePanel.isVisible { views.append(self.closeView) }
+      if self.closePanel.isVisible { views.append(self.closeView) }
       return views
     },
     changed: { [weak self] status in
@@ -451,7 +451,7 @@ final class Panel: NSPanel {
     // The button tracks a new mouse down, never the release of the opening click.
     let edge = layout.frames(left: left).edge
     if expanded && !hidden && !layout.area.isEmpty && DockLayout.fitsMemo(edge) {
-      closeView.alphaValue = alpha
+      closeView.reveal = alpha
       closePanel.setFrame(edge, display: true)
       // Match the compact panel's rectangular target, even at transparent corners.
       closePanel.ignoresMouseEvents = false
@@ -549,7 +549,7 @@ final class Panel: NSPanel {
     let origin = panel.convertToScreen(moving.frame)
     let previousBar = toolbar.window === panel ? panel.convertToScreen(toolbar.frame) : nil
     let barAlpha = previousBar == nil ? 0 : toolbar.alphaValue
-    let buttonAlpha = closePanel.isVisible ? closeView.alphaValue : 0
+    let buttonAlpha = closePanel.isVisible ? closeView.reveal : 0
     let guideAlpha = scroll.isHidden ? 0 : scroll.alphaValue
     let memoAlpha = moving.columns.isHidden ? 0 : moving.columns.alphaValue
     let switching = opening && expanded
@@ -595,7 +595,7 @@ final class Panel: NSPanel {
         ? Motion.rect(barStart, barEnd, barTime) : barStart.offsetBy(dx: 0, dy: -8 * barTime)
       toolbar.frame = bar.offsetBy(dx: -region.minX, dy: -region.minY)
       toolbar.alphaValue = Motion.mix(barAlpha, opening ? 1 : 0, barTime)
-      closeView.alphaValue = Motion.mix(buttonAlpha, opening ? 1 : 0, Motion.ease(t / 0.68))
+      closeView.reveal = Motion.mix(buttonAlpha, opening ? 1 : 0, Motion.ease(t / 0.68))
       scroll.frame = moving.frame.insetBy(dx: 24, dy: 14)
       let outgoing = Motion.ease(t / 0.54)
       let incoming = Motion.ease((t - 0.46) / 0.54)

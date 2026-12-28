@@ -76,12 +76,13 @@ final class Panel: NSPanel {
 
   let controls = NSStackView()
   let row = NSStackView()
-  let bar = GlassControlContent()
-  lazy var toolbar = glass(bar, radius: 22)
+  let toolbar = NSView()
   let sizes = NSPopUpButton()
   let inks = NSPopUpButton()
   let placement = NSSegmentedControl()
   let add = NSButton()
+  let subtract = NSButton()
+  let countLabel = NSTextField(labelWithString: "1")
   let tools = NSStackView()
   var focusSearch = false
   var editors: [NSTextView] { card.editors }
@@ -174,29 +175,35 @@ final class Panel: NSPanel {
       symbol(button, name, help)
       button.target = self
       button.action = action
-      if #available(macOS 26, *) {
-        button.bezelStyle = .glass
-      } else {
-        button.bezelStyle = .rounded
-      }
+      button.isBordered = false
       button.imagePosition = .imageOnly
-      button.widthAnchor.constraint(equalToConstant: 34).isActive = true
+      button.widthAnchor.constraint(equalToConstant: 32).isActive = true
+      button.heightAnchor.constraint(equalToConstant: 32).isActive = true
       return button
     }
     let header = NSStackView(views: [
-      button("list.bullet", "メモ一覧", #selector(show)),
-      button("square.and.pencil", "新しいメモ", #selector(create)),
-      pages, search, footer,
+      EditorCapsule([
+        button("list.bullet", "メモ一覧", #selector(show)),
+        button("square.and.pencil", "新しいメモ", #selector(create)),
+        EditorCapsule.divider(), pages,
+      ]),
+      EditorCapsule([search, footer], flexible: true),
     ])
     let actions = NSStackView(views: [
-      button("sidebar.left", "左右を切り替え", #selector(switchSide), side),
-      button("pin", "固定", #selector(togglePin), pin),
-      button("ellipsis.circle", "設定と資料", #selector(options)),
-      button("xmark", "閉じる（⌘W）", #selector(closeButton(_:))),
+      EditorCapsule([
+        button("sidebar.left", "左右を切り替え", #selector(switchSide), side),
+        button("pin", "固定", #selector(togglePin), pin),
+        EditorCapsule.divider(),
+        button("ellipsis", "設定と資料", #selector(options)),
+      ]),
+      EditorCapsule([button("xmark", "閉じる（⌘W）", #selector(closeButton(_:)))]),
     ])
+    for popup in [pages, sizes, inks] { popup.isBordered = false }
     pages.target = self
     pages.action = #selector(changePage)
     pages.widthAnchor.constraint(equalToConstant: 112).isActive = true
+    search.isBezeled = false
+    search.drawsBackground = false
     search.placeholderString = "ページ内を検索"
     search.delegate = self
     search.target = self
@@ -205,6 +212,7 @@ final class Panel: NSPanel {
     search.widthAnchor.constraint(equalToConstant: 144).isActive = true
     sizes.addItems(withTitles: (12...36).map { "\($0) pt" })
     inks.addItems(withTitles: Ink.allCases.map(\.rawValue))
+    if #available(macOS 26, *) { placement.borderShape = .capsule }
     placement.segmentCount = 4
     for (index, value) in Placement.allCases.enumerated() {
       placement.setLabel(value.rawValue, forSegment: index)
@@ -215,32 +223,46 @@ final class Panel: NSPanel {
       control.target = self
       control.action = #selector(formatNote)
     }
-    let formatting: [NSView] = [
-      sizes, inks, placement,
-      button("plus.rectangle.on.rectangle", "カラムを追加", #selector(addColumn), add),
-      button("arrow.left", "選択中のカラムを左へ", #selector(moveLeft)),
-      button("arrow.right", "選択中のカラムを右へ", #selector(moveRight)),
-    ]
-    for control in formatting { tools.addArrangedSubview(control) }
+    sizes.widthAnchor.constraint(equalToConstant: 72).isActive = true
+    inks.widthAnchor.constraint(equalToConstant: 62).isActive = true
+    countLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
+    countLabel.alignment = .center
+    countLabel.widthAnchor.constraint(equalToConstant: 22).isActive = true
+    countLabel.setAccessibilityLabel("カラム数")
+    tools.addArrangedSubview(EditorCapsule([sizes, EditorCapsule.divider(), inks]))
+    tools.addArrangedSubview(EditorCapsule([placement]))
+    tools.addArrangedSubview(
+      EditorCapsule([
+        button("minus", "末尾のカラムを左隣に統合", #selector(removeColumn), subtract),
+        countLabel,
+        button("plus", "カラムを追加", #selector(addColumn), add),
+        EditorCapsule.divider(),
+        button("arrow.left", "選択中のカラムを左へ", #selector(moveLeft)),
+        button("arrow.right", "選択中のカラムを右へ", #selector(moveRight)),
+      ]))
+    for stack in [header, actions, tools, row, controls] {
+      stack.spacing = 8
+      stack.detachesHiddenViews = true
+    }
     sizes.toolTip = "文字サイズ"
     inks.toolTip = "文字の色"
     footer.font = .systemFont(ofSize: 11, weight: .medium)
     footer.lineBreakMode = .byTruncatingTail
     footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     footer.setContentHuggingPriority(.init(1), for: .horizontal)
-    row.addArrangedSubview(header)
-    row.addArrangedSubview(tools)
-    row.addArrangedSubview(actions)
+    row.distribution = .gravityAreas
+    row.setViews([header], in: .leading)
+    row.setViews([tools, actions], in: .trailing)
     controls.orientation = .vertical
     controls.alignment = .leading
     controls.addArrangedSubview(row)
     controls.translatesAutoresizingMaskIntoConstraints = false
-    bar.addSubview(controls)
+    toolbar.addSubview(controls)
     NSLayoutConstraint.activate([
-      controls.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 12),
-      controls.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -12),
+      controls.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor, constant: 12),
+      controls.trailingAnchor.constraint(equalTo: toolbar.trailingAnchor, constant: -12),
       row.widthAnchor.constraint(equalTo: controls.widthAnchor),
-      controls.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+      controls.centerYAnchor.constraint(equalTo: toolbar.centerYAnchor),
     ])
     footer.textColor = .secondaryLabelColor
     scroll.drawsBackground = false
@@ -287,7 +309,9 @@ final class Panel: NSPanel {
 
   func applyStyle() {
     card.display(note, size: layout.frames(left: left).base, delegate: self)
-    add.isEnabled = editors.count < 6
+    countLabel.integerValue = editors.count
+    subtract.isEnabled = editors.count > Note.columnCounts.lowerBound
+    add.isEnabled = editors.count < Note.columnCounts.upperBound
   }
   @objc func formatNote() {
     Motion.dissolve(card.columns)
@@ -302,14 +326,36 @@ final class Panel: NSPanel {
       focused = i
     }
   }
-  @objc func addColumn() {
-    guard editors.count < 6 else { return }
+  @objc func addColumn() { resizeColumns(by: 1) }
+  @objc func removeColumn() { resizeColumns(by: -1) }
+
+  func resizeColumns(by delta: Int) {
+    guard !editors.contains(where: { $0.hasMarkedText() }),
+      let values = note.resizedColumns(by: delta)
+    else { return }
+    changeColumns(values, focus: delta > 0 ? values.count - 1 : min(focused, values.count - 1))
+  }
+
+  private func changeColumns(_ values: [String], focus: Int, restoring boxes: [NSScrollView]? = nil)
+  {
+    let previous = note.columns
+    let oldFocus = focused
+    let previousBoxes = card.columnBoxes
+    let id = note.id
+    editors.forEach { $0.breakUndoCoalescing() }
+    panel.undoManager?.registerUndo(withTarget: self) { owner in
+      guard owner.note.id == id else { return }
+      owner.changeColumns(previous, focus: oldFocus, restoring: previousBoxes)
+    }
+    panel.undoManager?.setActionName("カラムの変更")
     Motion.dissolve(card.columns)
-    note.columns.append("")
+    panel.makeFirstResponder(nil)
+    if let boxes { card.restoreColumns(boxes) }
+    note.columns = values
+    focused = focus
+    applyStyle()
+    panel.makeFirstResponder(current)
     changed()
-    reloadNote()
-    focused = editors.count - 1
-    panel.makeFirstResponder(editor)
   }
   @objc func moveLeft() { move(-1) }
   @objc func moveRight() { move(1) }
@@ -322,13 +368,12 @@ final class Panel: NSPanel {
       NSSound.beep()
       return
     }
-    Motion.dissolve(card.columns)
-    note.columns.swapAt(focused, target)
-    card.moveColumn(from: focused, to: target)
-    focused = target
-    applyStyle()
-    panel.makeFirstResponder(editor)
-    changed()
+    guard !editors.contains(where: { $0.hasMarkedText() }) else { return }
+    var values = note.columns
+    values.swapAt(focused, target)
+    var boxes = card.columnBoxes
+    boxes.swapAt(focused, target)
+    changeColumns(values, focus: target, restoring: boxes)
   }
   @objc func create() {
     if expanded { shelf.left = left }
@@ -458,13 +503,13 @@ final class Panel: NSPanel {
     var body = layout.frames(left: left).expanded
     if guide { body.size.height = min(420, layout.area.height - 100) }
     let width = min(max(body.width, 680), layout.area.width - 10)
-    let stacked = width < 1130 && !guide
+    let stacked = width < 1180 && !guide
     if stacked && !controls.arrangedSubviews.contains(tools) {
       tools.removeFromSuperview()
       controls.addArrangedSubview(tools)
     } else if !stacked && !row.arrangedSubviews.contains(tools) {
       tools.removeFromSuperview()
-      row.insertArrangedSubview(tools, at: 1)
+      row.insertView(tools, at: 0, in: .trailing)
     }
     let bar = CGRect(
       x: left ? body.minX : body.maxX - width, y: body.maxY + 6,
@@ -500,6 +545,7 @@ final class Panel: NSPanel {
   func animate(_ opening: Bool, then: @escaping () -> Void = {}) {
     zoom.cancel()
     let moving = card
+    moving.setBackdrop(nil)
     let origin = panel.convertToScreen(moving.frame)
     let previousBar = toolbar.window === panel ? panel.convertToScreen(toolbar.frame) : nil
     let barAlpha = previousBar == nil ? 0 : toolbar.alphaValue
@@ -681,7 +727,7 @@ final class Panel: NSPanel {
       reference.setSelectedRange(NSRange(location: 0, length: 0))
     }
     if expanded && (scroll.isHidden != (index == 0) || transition != nil) {
-      Motion.dissolve(bar)
+      Motion.dissolve(toolbar)
       animate(true)
     } else {
       settlePage()

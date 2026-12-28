@@ -145,11 +145,25 @@ enum Ink: String, Codable, CaseIterable {
 
 struct Note: Codable, Identifiable, Equatable {
   var id = UUID()
+  static let columnCounts = 1...6
   var columns = [""]
   var size = 18
   var ink = Ink.auto
   var placement = Placement.fill
   var modified = Date()
+
+  func resizedColumns(by delta: Int) -> [String]? {
+    guard delta == 1 || delta == -1, Self.columnCounts.contains(columns.count + delta) else {
+      return nil
+    }
+    if delta > 0 { return columns + [""] }
+    var result = columns
+    let last = result.removeLast()
+    let previous = result.removeLast()
+    result.append([previous, last].filter { !$0.isEmpty }.joined(separator: "\n"))
+    return result
+  }
+
   var title: String {
     for column in columns {
       if let line = column.split(whereSeparator: \.isNewline).first {
@@ -217,8 +231,9 @@ extension Memo {
           && library.leftID != library.rightID
           && [library.leftID, library.rightID].contains(library.note.id)),
       Set(library.notes.map(\.id)).count == library.notes.count,
-      library.notes.allSatisfy({ (1...6).contains($0.columns.count) && (12...36).contains($0.size) }
-      )
+      library.notes.allSatisfy({
+        Note.columnCounts.contains($0.columns.count) && (12...36).contains($0.size)
+      })
     else { throw CocoaError(.fileReadCorruptFile) }
     return library
   }

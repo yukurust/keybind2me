@@ -4,6 +4,7 @@ import AppKit
 struct GlassRegion: Equatable {
   let display: CGDirectDisplayID
   let rect: CGRect
+  let scale: CGFloat
   let width: Int
   let height: Int
 
@@ -11,6 +12,7 @@ struct GlassRegion: Equatable {
   // display-local points. Capture each pane separately, never their union.
   init?(frame: CGRect, screen: CGRect, display: CGDirectDisplayID, scale: CGFloat) {
     guard !frame.isEmpty, screen.contains(frame), scale > 0 else { return nil }
+    self.scale = scale
     self.display = display
     rect = CGRect(
       x: frame.minX - screen.minX, y: screen.maxY - frame.maxY,
@@ -27,7 +29,7 @@ struct GlassRegion: Equatable {
         as? CGDirectDisplayID
     else { return nil }
     let frame = window.convertToScreen(surface.convert(surface.bounds, to: nil))
-    self.init(frame: frame, screen: screen.frame, display: id, scale: screen.backingScaleFactor)
+    self.init(frame: frame, screen: screen.frame, display: id, scale: window.backingScaleFactor)
   }
 
   func configuration() -> SCStreamConfiguration {
@@ -63,7 +65,9 @@ private final class GlassStream: NSObject, SCStreamDelegate, SCStreamOutput, @un
 
   init?(surface: MemoSurface, region: GlassRegion, gpu: GlassPipeline, failed: @escaping () -> Void)
   {
-    guard let renderer = GlassRenderer(gpu: gpu, width: region.width, height: region.height)
+    guard
+      let renderer = GlassRenderer(
+        gpu: gpu, width: region.width, height: region.height, backingScale: region.scale)
     else { return nil }
     self.surface = surface
     self.region = region

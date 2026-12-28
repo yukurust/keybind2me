@@ -81,3 +81,49 @@ final class Shelf: ObservableObject {
   @Published var paths: [String] = []
   @Published var guideIndex = 0
 }
+
+// Each group owns its glass and shadow. Leave the gaps between groups clear.
+final class EditorCapsule: NSView {
+  init(_ items: [NSView], flexible: Bool = false) {
+    super.init(frame: .zero)
+    let content = GlassControlContent()
+    let material = glass(content, radius: 18)
+    material.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(material)
+    let stack = NSStackView(views: items)
+    stack.spacing = 2
+    stack.alignment = .centerY
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    content.addSubview(stack)
+    let inset: CGFloat = items.count == 1 && items.first is NSButton ? 2 : 7
+    NSLayoutConstraint.activate([
+      heightAnchor.constraint(equalToConstant: 36),
+      material.leadingAnchor.constraint(equalTo: leadingAnchor),
+      material.trailingAnchor.constraint(equalTo: trailingAnchor),
+      material.topAnchor.constraint(equalTo: topAnchor),
+      material.bottomAnchor.constraint(equalTo: bottomAnchor),
+      stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: inset),
+      stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -inset),
+      stack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+    ])
+    if !flexible {
+      widthAnchor.constraint(equalToConstant: stack.fittingSize.width + 2 * inset).isActive = true
+    }
+    wantsLayer = true
+    let shade = NSShadow()
+    shade.shadowOffset = NSSize(width: 0, height: -2)
+    shade.shadowBlurRadius = 4
+    shade.shadowColor = NSColor.black.withAlphaComponent(0.26)
+    shadow = shade
+  }
+
+  required init?(coder: NSCoder) { fatalError() }
+
+  static func divider() -> NSBox {
+    let line = NSBox()
+    line.boxType = .separator
+    line.widthAnchor.constraint(equalToConstant: 1).isActive = true
+    line.heightAnchor.constraint(equalToConstant: 16).isActive = true
+    return line
+  }
+}

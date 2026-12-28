@@ -1,7 +1,7 @@
 import AppKit
 @preconcurrency import ScreenCaptureKit
 
-struct GlassRegion: Equatable {
+struct GlassRegion: Hashable {
   let display: CGDirectDisplayID
   let rect: CGRect
   let scale: CGFloat
@@ -22,8 +22,9 @@ struct GlassRegion: Equatable {
     guard width > 0, height > 0 else { return nil }
   }
 
-  @MainActor init?(_ surface: MemoSurface) {
-    guard let window = surface.window, window.isVisible, window.occlusionState.contains(.visible),
+  @MainActor init?(_ surface: MemoSurface, requireUnoccluded: Bool = true) {
+    guard let window = surface.window, window.isVisible,
+      !requireUnoccluded || window.occlusionState.contains(.visible),
       !surface.isHiddenOrHasHiddenAncestor, let screen = window.screen,
       let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")]
         as? CGDirectDisplayID
@@ -60,7 +61,16 @@ private final class GlassStream: NSObject, SCStreamDelegate, SCStreamOutput, @un
   private var pending: CGImage?
   private var stopped = false
   private var isStopped: Bool { lock.withLock { stopped } }
-  private(set) var showing = false
+  private var lastFrame: CGImage?
+  var showing: Bool { lastFrame != nil }
+
+  // The compact memo and close button occupy the same capture region.
+  // Keep the stream alive even when a static desktop sends no new frames.
+  @MainActor func retarget(to view: MemoSurface) {
+    surface?.setBackdrop(nil)
+    surface = view
+    view.setBackdrop(lastFrame)
+  }
   private let failed: () -> Void
 
   init?(surface: MemoSurface, region: GlassRegion, gpu: GlassPipeline, failed: @escaping () -> Void)
@@ -150,7 +160,7 @@ private final class GlassStream: NSObject, SCStreamDelegate, SCStreamOutput, @un
         return self.pending
       }
       guard let next, GlassRegion(view) == self.region else { return }
-      self.showing = true
+      self.lastFrame = next
       view.setBackdrop(next)
     }
   }
@@ -159,7 +169,7 @@ private final class GlassStream: NSObject, SCStreamDelegate, SCStreamOutput, @un
 @MainActor final class GlassCapture {
   private var gpu: GlassPipeline?
   private var filters: [CGDirectDisplayID: SCContentFilter] = [:]
-  private var feeds: [ObjectIdentifier: GlassStream] = [:]
+  private var feeds: [GlassRegion: GlassStream] = [:]
   private var generation = 0
   private var loading = false
   private var failed = false
@@ -214,13 +224,24 @@ private final class GlassStream: NSObject, SCStreamDelegate, SCStreamOutput, @un
       return
     }
     wanted = views
-    let visible = views.compactMap { view in GlassRegion(view).map { (view, $0) } }
-    for (key, feed) in feeds
-    where !visible.contains(where: {
-      ObjectIdentifier($0.0) == key && $0.1 == feed.region && (!feed.showing || $0.0.hasBackdrop)
-    }) {
+    let visible = views.compactMap { view -> (MemoSurface, GlassRegion)? in
+      if let region = GlassRegion(view) { return (view, region) }
+      // AppKit reports occlusion asynchronously after orderFront. Allow only
+      // a handoff from another surface, never a new capture of a hidden pane.
+      guard let region = GlassRegion(view, requireUnoccluded: false),
+        let feed = feeds[region], feed.surface !== view
+      else { return nil }
+      return (view, region)
+    }
+    // Detach obsolete streams before assigning the new owners.
+    for (region, feed) in feeds where !visible.contains(where: { $0.1 == region }) {
       feed.stop()
-      feeds.removeValue(forKey: key)
+      feeds.removeValue(forKey: region)
+    }
+    for (view, region) in visible {
+      if let feed = feeds[region], feed.surface !== view || (feed.showing && !view.hasBackdrop) {
+        feed.retarget(to: view)
+      }
     }
     guard !visible.isEmpty else {
       stop()
@@ -238,8 +259,7 @@ private final class GlassStream: NSObject, SCStreamDelegate, SCStreamOutput, @un
       return
     }
     for (view, region) in visible {
-      let key = ObjectIdentifier(view)
-      guard feeds[key] == nil else { continue }
+      guard feeds[region] == nil else { continue }
       guard let filter = filters[region.display], let gpu,
         let feed = GlassStream(
           surface: view, region: region, gpu: gpu, failed: { [weak self] in self?.fail() })
@@ -247,7 +267,7 @@ private final class GlassStream: NSObject, SCStreamDelegate, SCStreamOutput, @un
         fail()
         return
       }
-      feeds[key] = feed
+      feeds[region] = feed
       do { try feed.start(filter: filter) } catch {
         fail()
         return

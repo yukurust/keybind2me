@@ -317,11 +317,18 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
           stride(from: 0, to: alpha.count, by: 2).contains { alpha[$0] != alpha[$0 + 1] })
       }
       card.setBackdrop(image)
+      close.reveal = 0.25
+      precondition(close.alphaValue == 0.25 && close.button.alphaValue == 1)
       close.setBackdrop(image)
+      for fraction in [0.25, 0.8, 0.3, 1, 0] as [CGFloat] {
+        close.reveal = fraction
+        precondition(close.alphaValue == 1 && close.button.alphaValue == fraction)
+      }
       precondition(card.hasBackdrop && close.hasBackdrop && card.material.isHidden)
       precondition(close.hitTest(CGPoint(x: 1, y: 2)) === close.button)
       card.setFrameSize(CGSize(width: card.bounds.width + 1, height: 71))
       close.setBackdrop(nil)
+      precondition(close.alphaValue == 0 && close.button.alphaValue == 1)
       precondition(!card.hasBackdrop && !close.hasBackdrop && !card.material.isHidden)
     }
   }

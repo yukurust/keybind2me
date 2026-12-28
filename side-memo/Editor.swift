@@ -75,6 +75,23 @@ class MemoSurface: NSView {
 }
 
 final class MemoCloseView: MemoSurface {
+  // Fade only the label while the stationary glass is already rendered.
+  // Native Clear keeps its original whole-view transition.
+  var reveal: CGFloat = 1 {
+    didSet { updateOpacity() }
+  }
+
+  private func updateOpacity() {
+    alphaValue = hasBackdrop ? 1 : reveal
+    button.alphaValue = hasBackdrop ? reveal : 1
+  }
+
+  override func setBackdrop(_ image: CGImage?) {
+    let wasShowing = hasBackdrop
+    super.setBackdrop(image)
+    if wasShowing != hasBackdrop { updateOpacity() }
+  }
+
   private final class Button: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }

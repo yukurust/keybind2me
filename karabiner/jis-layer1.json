@@ -1,8 +1,8 @@
 {
-    "title": "内蔵 JIS キーボードの数字レイヤー",
+    "title": "内蔵 JIS キーボードの数字レイヤー（大西 Simple 用）",
     "rules": [
         {
-            "description": "内蔵キーボード: Layer 1 (右Command長押し: 数字・Cornix記号)",
+            "description": "内蔵キーボード: Layer 1 (右Command長押し: 数字・Cornix記号)・Simple 用",
             "manipulators": [
                 {
                     "conditions": [
@@ -17,7 +17,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "hyphen",
+                        "key_code": "slash",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [{ "key_code": "7" }],
@@ -74,7 +74,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "y",
+                        "key_code": "f",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [
@@ -98,7 +98,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "u",
+                        "key_code": "w",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [
@@ -179,7 +179,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "h",
+                        "key_code": "k",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [
@@ -203,7 +203,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "j",
+                        "key_code": "t",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [{ "key_code": "open_bracket" }],
@@ -222,7 +222,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "semicolon",
+                        "key_code": "h",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [{ "key_code": "1" }],
@@ -298,7 +298,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "n",
+                        "key_code": "g",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [{ "key_code": "equal_sign" }],
@@ -317,7 +317,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "period",
+                        "key_code": "j",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [{ "key_code": "0" }],
@@ -336,7 +336,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "slash",
+                        "key_code": "b",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [{ "key_code": "comma" }],
@@ -374,7 +374,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "w",
+                        "key_code": "l",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [
@@ -398,7 +398,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "e",
+                        "key_code": "u",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [
@@ -422,7 +422,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "r",
+                        "key_code": "comma",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [
@@ -446,7 +446,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "t",
+                        "key_code": "period",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [
@@ -470,7 +470,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "a",
+                        "key_code": "e",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [
@@ -494,7 +494,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "s",
+                        "key_code": "i",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [
@@ -518,7 +518,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "d",
+                        "key_code": "a",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [
@@ -542,7 +542,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "f",
+                        "key_code": "o",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [
@@ -566,7 +566,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "g",
+                        "key_code": "hyphen",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [
@@ -614,7 +614,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "b",
+                        "key_code": "semicolon",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [
@@ -638,7 +638,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "i",
+                        "key_code": "r",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [
@@ -662,7 +662,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "k",
+                        "key_code": "n",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [{ "key_code": "close_bracket" }],
@@ -681,7 +681,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "m",
+                        "key_code": "d",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [
@@ -705,7 +705,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "comma",
+                        "key_code": "m",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [

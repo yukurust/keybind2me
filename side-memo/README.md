@@ -77,6 +77,20 @@ AeroSpace 0.21.3-Beta では、左右のメモ、編集画面、「閉じる」�
 
 ## ビルドと導入
 
-macOS 14 以降で動作します。ビルドには macOS 26 以降の SDK が必要です。リポジトリのルートで `./side-memo/build.sh` を実行すると、アイコンとアプリを生成し、ad-hoc 署名と署名の検証を行います。保存と復元、拡大時の位置と書式、標準ガラスの設定、取得範囲、権限がない場合の動作、Metal の描画、Dock 周辺の余白もテストします。
+macOS 14 以降で動作します。ビルドには macOS 26 以降の SDK と、秘密鍵を含む有効な Apple Development または Developer ID Application の署名 ID が必要です。
 
-Finder で「アプリケーション」に同名のアプリがないことを確認し、`side-memo/build/DockMemo.app` を移動します。単独で動作し、アクセシビリティの許可は不要です。
+1. `security find-identity -v -p codesigning` で署名 ID を確認します。該当する ID がなければ、Xcode の「Settings」→「Accounts」でチームを選び、「Manage Certificates」から Apple Development 証明書を作成します。
+2. 該当する ID が 1 件なら、リポジトリのルートで `./side-memo/build.sh` を実行します。複数ある場合は `DOCKMEMO_SIGN_IDENTITY=証明書のSHA1 ./side-memo/build.sh` のように、使い続ける証明書の SHA-1（一覧の英数字 40 文字）を指定します。署名できない場合はビルドを中止します。
+3. 署名の検証とテストに通ると `side-memo/build/DockMemo.app` ができます。更新時は DockMemo を終了し、旧版とメモのフォルダをバックアップします。設定は `defaults export com.yukurust.dockmemo ~/DockMemo-settings.plist` で保存できます。Finder でアプリを「アプリケーション」にコピーし、そこから起動します。
+
+### 更新後の画面収録の許可
+
+macOS は[署名の指定要件](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/)を使ってアプリを識別します。旧版の ad hoc 署名では、コードが変わると指定要件も変わります。証明書で署名した版への初回移行時は、上記の「画面収録の用途と許可…」から再度許可が必要になることがあります。macOS が定期的に表示する画面収録の確認は、署名を維持しても表示されることがあります。
+
+以後は同じ署名 ID を使ってください。`/Applications/DockMemo.app` が証明書で署名されていれば、ビルド時に新旧のアプリが互いの指定要件を満たすかを調べます。検証に失敗した場合は、旧版を残し、署名 ID を確認してください。別の場所にある旧版とは次のコマンドで比較できます。
+
+```sh
+./side-memo/check-update.sh /path/to/old/DockMemo.app side-memo/build/DockMemo.app
+```
+
+許可が引き継がれたかは、更新前後に「ガラスの設定」を開いて確認します。「A・Dock の質感（使用中）」と表示され、再許可を求められなければ、背景の取得が続いています。

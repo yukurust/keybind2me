@@ -20,7 +20,7 @@
                         "key_code": "hyphen",
                         "modifiers": { "optional": ["any"] }
                     },
-                    "to": [{ "key_code": "slash" }],
+                    "to": [{ "key_code": "7" }],
                     "type": "basic"
                 },
                 {
@@ -39,7 +39,7 @@
                         "key_code": "equal_sign",
                         "modifiers": { "optional": ["any"] }
                     },
-                    "to": [{ "key_code": "equal_sign" }],
+                    "to": [{ "key_code": "8" }],
                     "type": "basic"
                 },
                 {
@@ -58,7 +58,7 @@
                         "key_code": "international3",
                         "modifiers": { "optional": ["any"] }
                     },
-                    "to": [{ "key_code": "delete_or_backspace" }],
+                    "to": [{ "key_code": "9" }],
                     "type": "basic"
                 },
                 {
@@ -120,7 +120,7 @@
                         "key_code": "p",
                         "modifiers": { "optional": ["any"] }
                     },
-                    "to": [{ "key_code": "7" }],
+                    "to": [{ "key_code": "4" }],
                     "type": "basic"
                 },
                 {
@@ -139,7 +139,7 @@
                         "key_code": "open_bracket",
                         "modifiers": { "optional": ["any"] }
                     },
-                    "to": [{ "key_code": "8" }],
+                    "to": [{ "key_code": "5" }],
                     "type": "basic"
                 },
                 {
@@ -158,7 +158,7 @@
                         "key_code": "close_bracket",
                         "modifiers": { "optional": ["any"] }
                     },
-                    "to": [{ "key_code": "9" }],
+                    "to": [{ "key_code": "6" }],
                     "type": "basic"
                 },
                 {
@@ -220,7 +220,7 @@
                         "key_code": "semicolon",
                         "modifiers": { "optional": ["any"] }
                     },
-                    "to": [{ "key_code": "4" }],
+                    "to": [{ "key_code": "1" }],
                     "type": "basic"
                 },
                 {
@@ -239,7 +239,7 @@
                         "key_code": "quote",
                         "modifiers": { "optional": ["any"] }
                     },
-                    "to": [{ "key_code": "5" }],
+                    "to": [{ "key_code": "2" }],
                     "type": "basic"
                 },
                 {
@@ -258,7 +258,7 @@
                         "key_code": "non_us_pound",
                         "modifiers": { "optional": ["any"] }
                     },
-                    "to": [{ "key_code": "6" }],
+                    "to": [{ "key_code": "3" }],
                     "type": "basic"
                 },
                 {
@@ -277,7 +277,7 @@
                         "key_code": "backslash",
                         "modifiers": { "optional": ["any"] }
                     },
-                    "to": [{ "key_code": "6" }],
+                    "to": [{ "key_code": "3" }],
                     "type": "basic"
                 },
                 {
@@ -312,7 +312,7 @@
                         }
                     ],
                     "from": {
-                        "key_code": "comma",
+                        "key_code": "period",
                         "modifiers": { "optional": ["any"] }
                     },
                     "to": [{ "key_code": "0" }],
@@ -331,29 +331,10 @@
                         }
                     ],
                     "from": {
-                        "key_code": "period",
-                        "modifiers": { "optional": ["any"] }
-                    },
-                    "to": [{ "key_code": "1" }],
-                    "type": "basic"
-                },
-                {
-                    "conditions": [
-                        {
-                            "identifiers": [{ "is_built_in_keyboard": true }],
-                            "type": "device_if"
-                        },
-                        {
-                            "name": "cornix_layer",
-                            "type": "variable_if",
-                            "value": 1
-                        }
-                    ],
-                    "from": {
                         "key_code": "slash",
                         "modifiers": { "optional": ["any"] }
                     },
-                    "to": [{ "key_code": "2" }],
+                    "to": [{ "key_code": "comma" }],
                     "type": "basic"
                 },
                 {
@@ -372,7 +353,7 @@
                         "key_code": "international1",
                         "modifiers": { "optional": ["any"] }
                     },
-                    "to": [{ "key_code": "3" }],
+                    "to": [{ "key_code": "period" }],
                     "type": "basic"
                 }
             ]

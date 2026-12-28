@@ -43,7 +43,7 @@ final class Motion {
         timer.invalidate()
         return
       }
-      let t = min(1, (ProcessInfo.processInfo.systemUptime - start) / duration)
+      let t = Self.reduced ? 1 : min(1, (ProcessInfo.processInfo.systemUptime - start) / duration)
       update(t)
       if t >= 1 && self.timer === timer {
         self.cancel()
@@ -77,5 +77,65 @@ final class Motion {
     fade.duration = 0.16
     fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
     view.layer?.add(fade, forKey: "memoChange")
+  }
+}
+
+// Both directions travel the same path. At rest the expanded editor and
+// close button sit one pixel apart, but should no longer be joined.
+struct LiquidMotion {
+  static let maximumLift: CGFloat = 32
+  let phase: CGFloat
+
+  var label: CGFloat { Motion.ease((phase - 0.2) / 0.23) }
+  var tools: CGFloat { Motion.ease((phase - 0.38) / 0.53) }
+  var spacing: CGFloat { Motion.mix(36, 11, Motion.ease((phase - 0.65) / 0.26)) }
+  var controls: CGFloat { Motion.ease((tools - 0.63) / 0.37) }
+
+  private func liftHeight(_ edge: CGRect) -> CGFloat {
+    min(edge.height * 0.46, Self.maximumLift)
+  }
+
+  func body(edge: CGRect, expanded: CGRect) -> CGRect {
+    let travel = Motion.ease((phase - 0.31) / 0.50)
+    var body = Motion.rect(edge, expanded, travel)
+    // Slow down as the lower edge clears the shelf, then stretch the neck
+    // before releasing it. Match the velocity at the two joins.
+    let lift = min(1, phase / 0.34)
+    let stretch = min(1, max(0, (phase - 0.34) / 0.30))
+    let settle = Motion.ease((phase - 0.64) / 0.36)
+    let approach = lift * lift * (lift - 1) * (0.34 / 0.30)
+    let release = stretch * (1 + stretch - stretch * stretch)
+    body.origin.y =
+      Motion.mix(edge.minY, expanded.minY, Motion.ease(lift))
+      + liftHeight(edge) * (approach + release - settle)
+    return body
+  }
+
+  // A progressively smaller contact patch peels the two broad faces apart.
+  // The glass container rounds both sides of the waist as the gap opens.
+  func contact(edge: CGRect, body: CGRect) -> CGRect {
+    guard phase < 0.64, !edge.isEmpty else { return .zero }
+    let separation = body.minY - edge.maxY
+    let gap = separation * Self.maximumLift / liftHeight(edge)
+    guard gap < 31 else { return .zero }
+    let stretch = Motion.ease((gap + 6) / 32)
+    let width = Motion.mix(edge.width, 20, 1 - pow(1 - stretch, 3))
+    let height = min(edge.height, 36)
+    let tip = max(0, separation) * 0.48 - 17 * Motion.ease((gap - 21) / 10)
+    return CGRect(
+      x: edge.midX - width / 2, y: edge.maxY - height + tip,
+      width: width, height: height)
+  }
+
+  func capsule(_ target: CGRect, above body: CGRect, left: Bool) -> CGRect {
+    guard tools < 1 else { return target }
+    let distance = (target.midX - body.minX) / max(1, body.width)
+    let delay = min(1, max(0, left ? distance : 1 - distance)) * 0.12
+    let t = Motion.ease((tools - delay) / (1 - delay))
+    let x = min(body.maxX - 30, max(body.minX + 30, target.midX))
+    let start = CGRect(x: x - 15, y: body.maxY - 36, width: 30, height: 30)
+    var pane = Motion.rect(start, target, Motion.ease((tools - delay) / 0.61))
+    pane.origin.y = Motion.mix(start.minY, target.minY, t)
+    return pane
   }
 }

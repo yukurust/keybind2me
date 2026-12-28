@@ -82,39 +82,110 @@ final class Shelf: ObservableObject {
   @Published var guideIndex = 0
 }
 
-// Each group owns its glass and shadow. Leave the gaps between groups clear.
-final class EditorCapsule: NSView {
+// Track the whole surface, including its controls. No event monitors or
+// changes to the actual control frames are needed for the glass response.
+class GlassTarget: NSView {
+  private let response = Motion()
+  private(set) var strength: CGFloat = 0
+  private var hovering = false
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addTrackingArea(
+      NSTrackingArea(
+        rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited, .mouseMoved],
+        owner: self))
+  }
+
+  required init?(coder: NSCoder) { fatalError() }
+
+  override func mouseEntered(with event: NSEvent) {
+    guard !Motion.reduced, window?.ignoresMouseEvents == false else { return }
+    mouseMoved(with: event)
+    hovering = true
+    react(to: 1)
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    hovering = false
+    react(to: 0)
+  }
+
+  private func react(to target: CGFloat) {
+    let start = strength
+    response.run(target == 0 ? 0.24 : 0.14) { [weak self] t in
+      self?.applyPressure(Motion.mix(start, target, Motion.ease(t)))
+    }
+  }
+
+  func press() {
+    guard !Motion.reduced else { return }
+    let start = strength
+    let end: CGFloat = hovering ? 1 : 0
+    response.run(0.27) { [weak self] t in
+      let dip = Motion.ease(t / 0.24)
+      let rebound = Motion.ease((t - 0.24) / 0.76)
+      self?.applyPressure(Motion.mix(start, -0.5, dip) + (end + 0.5) * rebound)
+    }
+  }
+
+  func releaseGlass() {
+    response.cancel()
+    hovering = false
+    applyPressure(0)
+  }
+
+  func applyPressure(_ value: CGFloat) { strength = value }
+}
+
+// Controls stay in the stack, independent of the glass that rises underneath.
+final class EditorCapsule: GlassTarget {
+  let material = glass(GlassControlContent(), radius: 18)
+  var restingFrame = CGRect.zero
+  private var direction: CGFloat = 0
+
+  override func mouseMoved(with event: NSEvent) {
+    guard !Motion.reduced, !restingFrame.isEmpty, window?.ignoresMouseEvents == false
+    else { return }
+    let offset = convert(event.locationInWindow, from: nil).x - bounds.midX
+    direction = min(1, max(-1, offset / min(40, bounds.midX)))
+    applyPressure(strength)
+  }
+
+  override func applyPressure(_ value: CGFloat) {
+    super.applyPressure(value)
+    guard !restingFrame.isEmpty else { return }
+    let pull = Motion.reduced ? 0 : value
+    material.frame = restingFrame.insetBy(dx: -4 * pull, dy: -1.5 * pull)
+      .offsetBy(dx: direction * 4 * pull, dy: 0)
+    if #available(macOS 26, *), let effect = material as? NSGlassEffectView {
+      effect.contentView?.alphaValue = min(1, 1 - pull)
+    }
+  }
+
   init(_ items: [NSView], flexible: Bool = false) {
     super.init(frame: .zero)
-    let content = GlassControlContent()
-    let material = glass(content, radius: 18)
-    material.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(material)
     let stack = NSStackView(views: items)
     stack.spacing = 2
     stack.alignment = .centerY
     stack.translatesAutoresizingMaskIntoConstraints = false
-    content.addSubview(stack)
+    addSubview(stack)
     let inset: CGFloat = items.count == 1 && items.first is NSButton ? 2 : 7
     NSLayoutConstraint.activate([
       heightAnchor.constraint(equalToConstant: 36),
-      material.leadingAnchor.constraint(equalTo: leadingAnchor),
-      material.trailingAnchor.constraint(equalTo: trailingAnchor),
-      material.topAnchor.constraint(equalTo: topAnchor),
-      material.bottomAnchor.constraint(equalTo: bottomAnchor),
-      stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: inset),
-      stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -inset),
-      stack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
+      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
+      stack.centerYAnchor.constraint(equalTo: centerYAnchor),
     ])
     if !flexible {
       widthAnchor.constraint(equalToConstant: stack.fittingSize.width + 2 * inset).isActive = true
     }
-    wantsLayer = true
+    material.wantsLayer = true
     let shade = NSShadow()
     shade.shadowOffset = NSSize(width: 0, height: -2)
     shade.shadowBlurRadius = 4
     shade.shadowColor = NSColor.black.withAlphaComponent(0.26)
-    shadow = shade
+    material.shadow = shade
   }
 
   required init?(coder: NSCoder) { fatalError() }
@@ -125,5 +196,105 @@ final class EditorCapsule: NSView {
     line.widthAnchor.constraint(equalToConstant: 1).isActive = true
     line.heightAnchor.constraint(equalToConstant: 16).isActive = true
     return line
+  }
+}
+
+// AppKit merges only glass in the same container and window. Keep that pass
+// below the live TextKit views and controls. The nonactivating close panel
+// retains the original hit rectangle and its ScreenCaptureKit stream.
+final class EditorGlass: NSView {
+  private let surfaces = NSView()
+  private var group: NSView?
+  private let moving = glass(NSView())
+  private let foot = glass(NSView())
+  private let base = glass(NSView())
+  private var capsules: [EditorCapsule] = []
+  private let cutout = CAShapeLayer()
+
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  func configure(_ stacks: [NSStackView]) {
+    wantsLayer = true
+    if #available(macOS 26, *) {
+      let group = NSGlassEffectContainerView(frame: bounds)
+      group.autoresizingMask = [.width, .height]
+      group.contentView = surfaces
+      addSubview(group)
+      self.group = group
+    } else {
+      surfaces.autoresizingMask = [.width, .height]
+      addSubview(surfaces)
+    }
+    surfaces.addSubview(moving)
+    surfaces.addSubview(foot)
+    surfaces.addSubview(base)
+    capsules = stacks.flatMap { $0.arrangedSubviews.compactMap { $0 as? EditorCapsule } }
+    for capsule in capsules { surfaces.addSubview(capsule.material) }
+  }
+
+  func drawGlass(
+    behind card: MemoCard, toolbar: NSView, left: Bool, motion: LiquidMotion, edge: CGRect?
+  ) {
+    guard let content = card.superview else { return }
+    if superview !== content { content.addSubview(self, positioned: .below, relativeTo: card) }
+    frame = content.bounds
+    toolbar.layoutSubtreeIfNeeded()
+    if #available(macOS 26, *) {
+      (group as? NSGlassEffectContainerView)?.spacing = motion.spacing
+    }
+    let body = card.frame
+    moving.isHidden = edge == nil
+    let contact = edge.map { motion.contact(edge: $0, body: body) } ?? .zero
+    foot.isHidden = contact.isEmpty
+    base.isHidden = contact.isEmpty
+    if let edge {
+      place(moving, in: card.convert(card.material.frame, to: self), radius: card.radius)
+      if !contact.isEmpty {
+        // The small pane stretches upwards. Its broader base rounds the
+        // lower join, even though the real close surface is in another window.
+        place(foot, in: contact, radius: min(contact.width, contact.height) / 2)
+        let lip = CGRect(
+          x: contact.minX - 32, y: edge.maxY - 32, width: contact.width + 64, height: 32)
+        place(base, in: lip.intersection(edge), radius: 16)
+      }
+      // Never put a second blur over the stationary glass, even during overlap.
+      let path = CGMutablePath()
+      path.addRect(bounds)
+      let radius = MemoSurface.radius(for: edge.size)
+      path.addRoundedRect(in: edge, cornerWidth: radius, cornerHeight: radius)
+      cutout.fillRule = .evenOdd
+      cutout.path = path
+      layer?.mask = cutout
+    } else {
+      layer?.mask = nil
+    }
+    for capsule in capsules {
+      let pane = capsule.material
+      pane.isHidden =
+        motion.tools == 0 || capsule.window !== window
+        || capsule.isHiddenOrHasHiddenAncestor
+      guard !pane.isHidden else { continue }
+      let target = capsule.convert(capsule.bounds, to: self)
+      let rect = motion.capsule(target, above: body, left: left)
+      capsule.restingFrame = edge == nil ? target : .zero
+      place(pane, in: rect, radius: rect.height / 2)
+      if #available(macOS 26, *), let effect = pane as? NSGlassEffectView {
+        effect.contentView?.alphaValue = motion.controls
+      }
+    }
+  }
+
+  private func place(_ surface: NSView, in rect: CGRect, radius: CGFloat) {
+    surface.frame = rect
+    if #available(macOS 26, *), let effect = surface as? NSGlassEffectView {
+      effect.cornerRadius = radius
+    } else {
+      surface.layer?.cornerRadius = radius
+    }
+  }
+
+  func reset() {
+    for capsule in capsules { capsule.releaseGlass() }
+    removeFromSuperview()
   }
 }

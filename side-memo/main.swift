@@ -10,6 +10,21 @@ final class Panel: NSPanel {
   let visibility = Motion()
   var editing = false
   override var canBecomeKey: Bool { editing }
+
+  override func sendEvent(_ event: NSEvent) {
+    // Keep standard button tracking, popup menus and text selection intact.
+    if editing && event.type == .leftMouseDown {
+      var target = contentView?.hitTest(event.locationInWindow)
+      while let view = target {
+        if let capsule = view as? EditorCapsule {
+          capsule.press()
+          break
+        }
+        target = view.superview
+      }
+    }
+    super.sendEvent(event)
+  }
 }
 
 @MainActor final class DockMemo: NSObject, NSApplicationDelegate, NSTextViewDelegate, NSSearchFieldDelegate,
@@ -77,6 +92,7 @@ final class Panel: NSPanel {
   let controls = NSStackView()
   let row = NSStackView()
   let toolbar = NSView()
+  let editorGlass = EditorGlass()
   let sizes = NSPopUpButton()
   let inks = NSPopUpButton()
   let placement = NSSegmentedControl()
@@ -91,6 +107,8 @@ final class Panel: NSPanel {
   var expanded = false
   let browserMotion = Motion()
   let zoom = Motion()
+  private(set) var phase: CGFloat = 0
+  private var openFrames: (body: CGRect, bar: CGRect)?
   var transition: Timer? { zoom.timer }
   var note: Note {
     get { shelf.library.note }
@@ -244,6 +262,7 @@ final class Panel: NSPanel {
       stack.spacing = 8
       stack.detachesHiddenViews = true
     }
+    editorGlass.configure([header, tools, actions])
     sizes.toolTip = "文字サイズ"
     inks.toolTip = "文字の色"
     footer.font = .systemFont(ofSize: 11, weight: .medium)
@@ -463,6 +482,10 @@ final class Panel: NSPanel {
   func position(_ measured: DockLayout = .current()) {
     defer { glassSettings.refresh() }
     zoom.cancel()
+    phase = expanded ? 1 : 0
+    openFrames = nil
+    editorGlass.reset()
+    for item in cards { item.grouped = false }
     layout = measured
     updateButtons()
     updateClose()
@@ -521,11 +544,15 @@ final class Panel: NSPanel {
 
   func presentEditor() {
     let (body, bar) = editorFrames()
+    openFrames = (body, bar)
     let frame = body.union(bar)
     panel.setFrame(frame, display: false)
     card.frame = body.offsetBy(dx: -frame.minX, dy: -frame.minY)
     card.editing = true
+    card.grouped = false
     toolbar.frame = bar.offsetBy(dx: -frame.minX, dy: -frame.minY)
+    editorGlass.drawGlass(
+      behind: card, toolbar: toolbar, left: left, motion: LiquidMotion(phase: 1), edge: nil)
     scroll.frame = card.frame.insetBy(dx: 24, dy: 14)
     if panel.firstResponder === panel || panel.firstResponder == nil {
       panel.makeFirstResponder(current)
@@ -545,14 +572,15 @@ final class Panel: NSPanel {
   func animate(_ opening: Bool, then: @escaping () -> Void = {}) {
     zoom.cancel()
     let moving = card
+    moving.releaseGlass()
+    closeView.releaseGlass()
+    moving.grouped = true
     moving.setBackdrop(nil)
-    let origin = panel.convertToScreen(moving.frame)
-    let previousBar = toolbar.window === panel ? panel.convertToScreen(toolbar.frame) : nil
-    let barAlpha = previousBar == nil ? 0 : toolbar.alphaValue
+    let start = phase
     let buttonAlpha = closePanel.isVisible ? closeView.reveal : 0
     let guideAlpha = scroll.isHidden ? 0 : scroll.alphaValue
     let memoAlpha = moving.columns.isHidden ? 0 : moving.columns.alphaValue
-    let switching = opening && expanded
+    let switching = opening && start == 1
     expanded = opening
     updateButtons()
     if opening {
@@ -567,35 +595,38 @@ final class Panel: NSPanel {
     }
 
     let edge = layout.frames(left: left).edge
-    let (end, barEnd) = opening ? editorFrames() : (edge, previousBar ?? origin)
-    let barStart = previousBar ?? barEnd.offsetBy(dx: 0, dy: -8)
+    let target = opening ? editorFrames() : (openFrames ?? editorFrames())
+    let previous = openFrames ?? target
     let guide = opening && current === reference
-    // AppKit rounds the window to a device pixel. Round outwards first so
-    // reversing mid-flight preserves the card's fractional screen position.
-    let region = origin.union(end).union(barStart).union(barEnd).integral
-    // Only the glass moves through the Dock. The stationary window passes
-    // clicks through, and the origin remains clickable throughout the zoom.
+    var region = previous.body.union(target.body).union(previous.bar).union(target.bar)
+    if DockLayout.fitsMemo(edge) { region = region.union(edge) }
+    region.size.height += LiquidMotion.maximumLift
+    region = region.integral
+    // Put the text above the stationary surface. All clicks still go to
+    // the original rectangular target, including with the pin turned off.
+    panel.level = .floating
     panel.setFrame(region, display: false)
     panel.ignoresMouseEvents = true
     panel.orderFront(nil)
-    if closePanel.isVisible { closePanel.orderFrontRegardless() }
     moving.columns.isHidden = false
     scroll.isHidden = !guide && guideAlpha == 0
     tools.isHidden = guide
-    let duration = switching ? 0.21 : 0.32
+    let duration = switching ? 0.21 : (opening ? 0.49 * (1 - start) : 0.43 * start)
     zoom.run(DockLayout.fitsMemo(edge) ? duration : 0) { [self] t in
       let progress = Motion.ease(t)
-      let lift = opening ? 1 - pow(1 - progress, 3) : pow(progress, 3)
-      var body = Motion.rect(origin, end, progress)
-      body.origin.y = Motion.mix(origin.minY, end.minY, lift)
+      phase = Motion.mix(start, opening ? 1 : 0, t)
+      let motion = LiquidMotion(phase: phase)
+      let full = Motion.rect(previous.body, target.body, progress)
+      let bar = Motion.rect(previous.bar, target.bar, progress)
+      openFrames = (full, bar)
+      let body = motion.body(edge: edge, expanded: full)
       moving.frame = body.offsetBy(dx: -region.minX, dy: -region.minY)
-      let barTime = switching ? progress : Motion.ease(opening ? (t - 0.38) / 0.62 : t / 0.52)
-      let bar =
-        opening
-        ? Motion.rect(barStart, barEnd, barTime) : barStart.offsetBy(dx: 0, dy: -8 * barTime)
-      toolbar.frame = bar.offsetBy(dx: -region.minX, dy: -region.minY)
-      toolbar.alphaValue = Motion.mix(barAlpha, opening ? 1 : 0, barTime)
-      closeView.reveal = Motion.mix(buttonAlpha, opening ? 1 : 0, Motion.ease(t / 0.68))
+      toolbar.frame = bar.offsetBy(dx: -region.minX, dy: body.maxY - full.maxY - region.minY)
+      toolbar.alphaValue = motion.controls
+      editorGlass.drawGlass(
+        behind: moving, toolbar: toolbar, left: left, motion: motion,
+        edge: edge.offsetBy(dx: -region.minX, dy: -region.minY))
+      closeView.reveal = motion.label
       scroll.frame = moving.frame.insetBy(dx: 24, dy: 14)
       let outgoing = Motion.ease(t / 0.54)
       let incoming = Motion.ease((t - 0.46) / 0.54)
@@ -619,7 +650,9 @@ final class Panel: NSPanel {
       focusSearch = false
       then()
     }
-    glassSettings.refresh()
+    // With Reduce Motion, finish has already transferred the stream. A
+    // second refresh before AppKit reports the new panel visible drops it.
+    if transition != nil { glassSettings.refresh() }
   }
   @objc func closeButton(_ sender: NSButton) {
     if sender === closeView.button && !expanded && transition != nil {

@@ -14,16 +14,57 @@ extension NSView {
 }
 
 // Keep the close control's hit target independent of the one-pixel glass inset.
-class MemoSurface: NSView {
+class MemoSurface: GlassTarget {
+  // A specular highlight follows the pointer without moving the backdrop.
+  private let light = CAGradientLayer()
+  private let rim = CAShapeLayer()
+  private(set) var radius: CGFloat = 0
+
+  override func mouseMoved(with event: NSEvent) {
+    guard !Motion.reduced, !bounds.isEmpty, window?.ignoresMouseEvents == false else { return }
+    if light.superlayer == nil {
+      wantsLayer = true
+      light.type = .radial
+      light.colors = [NSColor.white.withAlphaComponent(0.57).cgColor, NSColor.clear.cgColor]
+      light.mask = rim
+      rim.fillColor = nil
+      rim.strokeColor = NSColor.white.cgColor
+      rim.lineWidth = 2.5
+      light.opacity = 0
+      layer?.addSublayer(light)
+    }
+    let point = convert(event.locationInWindow, from: nil)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    light.frame = bounds
+    rim.path = CGPath(
+      roundedRect: bounds.insetBy(dx: 1.5, dy: 1.5),
+      cornerWidth: radius - 1.5, cornerHeight: radius - 1.5, transform: nil)
+    light.startPoint = CGPoint(x: point.x / bounds.width, y: point.y / bounds.height)
+    light.endPoint = CGPoint(x: (point.x + 96) / bounds.width, y: (point.y + 96) / bounds.height)
+    CATransaction.commit()
+  }
+
+  override func applyPressure(_ value: CGFloat) {
+    super.applyPressure(value)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    light.opacity = Float(max(0, value))
+    CATransaction.commit()
+  }
+
   let material = glass(GlassControlContent())
   private var backdrop: NSImageView?
   var hasBackdrop: Bool { backdrop != nil }
+  var grouped = false {
+    didSet { material.isHidden = grouped || hasBackdrop }
+  }
 
   // Keep native glass alive under the same hit area. Only replace the
   // background; never snapshot the editor, button or its text.
   func setBackdrop(_ image: CGImage?) {
     guard let image else {
-      material.isHidden = false
+      material.isHidden = grouped
       backdrop?.removeFromSuperview()
       backdrop = nil
       return
@@ -60,7 +101,7 @@ class MemoSurface: NSView {
 
   func fitGlass(to base: CGSize) {
     guard base.width > 0, !bounds.isEmpty else { return }
-    let radius = Self.radius(for: base) * bounds.width / base.width
+    radius = Self.radius(for: base) * bounds.width / base.width
     let pixel = 1 / (window?.backingScaleFactor ?? 1)
     if #available(macOS 26, *), let glass = material as? NSGlassEffectView {
       // The outside hairline extends one physical pixel beyond all four edges.
@@ -75,21 +116,14 @@ class MemoSurface: NSView {
 }
 
 final class MemoCloseView: MemoSurface {
-  // Fade only the label while the stationary glass is already rendered.
-  // Native Clear keeps its original whole-view transition.
+  // Both materials stay put while the label fades. A transparent button
+  // still has to accept the very next click, even on the first frame.
   var reveal: CGFloat = 1 {
-    didSet { updateOpacity() }
+    didSet { button.alphaValue = reveal }
   }
 
-  private func updateOpacity() {
-    alphaValue = hasBackdrop ? 1 : reveal
-    button.alphaValue = hasBackdrop ? reveal : 1
-  }
-
-  override func setBackdrop(_ image: CGImage?) {
-    let wasShowing = hasBackdrop
-    super.setBackdrop(image)
-    if wasShowing != hasBackdrop { updateOpacity() }
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    frame.contains(point) ? button : nil
   }
 
   private final class Button: NSButton {

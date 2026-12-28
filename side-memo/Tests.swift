@@ -167,6 +167,7 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
     testIcon()
     testZoom()
     testMotion()
+    testLiquidMotion()
     testVisibleGaps()
     testGlass()
     testCapture()
@@ -318,7 +319,7 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
       }
       card.setBackdrop(image)
       close.reveal = 0.25
-      precondition(close.alphaValue == 0.25 && close.button.alphaValue == 1)
+      precondition(close.alphaValue == 1 && close.button.alphaValue == 0.25)
       close.setBackdrop(image)
       for fraction in [0.25, 0.8, 0.3, 1, 0] as [CGFloat] {
         close.reveal = fraction
@@ -328,7 +329,8 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
       precondition(close.hitTest(CGPoint(x: 1, y: 2)) === close.button)
       card.setFrameSize(CGSize(width: card.bounds.width + 1, height: 71))
       close.setBackdrop(nil)
-      precondition(close.alphaValue == 0 && close.button.alphaValue == 1)
+      precondition(close.alphaValue == 1 && close.button.alphaValue == 0)
+      precondition(close.hitTest(CGPoint(x: 0.5, y: 0.5)) === close.button)
       precondition(!card.hasBackdrop && !close.hasBackdrop && !card.material.isHidden)
     }
   }
@@ -439,6 +441,59 @@ private final class EditorDelegate: NSObject, NSTextViewDelegate {}
       completions.append(2)
     }
     precondition(interrupted?.isValid != true && motion.timer == nil && completions == [2])
+  }
+
+  static func testLiquidMotion() {
+    for height in [24, 71, 71.5, 88] as [CGFloat] {
+      for side in [-1, 1] as [CGFloat] {
+        let edge = CGRect(x: side * 1000, y: -840, width: 604, height: height)
+        let full = CGRect(
+          x: side < 0 ? edge.minX : edge.minX - edge.width, y: edge.maxY + 1,
+          width: edge.width * 2, height: height * 2)
+        let pane = CGRect(x: full.minX + 12, y: full.maxY + 13, width: 156, height: 36)
+        let closed = LiquidMotion(phase: 0)
+        let opened = LiquidMotion(phase: 1)
+        precondition(closed.body(edge: edge, expanded: full) == edge)
+        precondition(opened.body(edge: edge, expanded: full) == full)
+        precondition(opened.capsule(pane, above: full, left: side < 0) == pane)
+        precondition(closed.label == 0 && closed.controls == 0)
+        precondition(opened.label == 1 && opened.controls == 1)
+        var previous = edge.width
+        var peak = edge.minY
+        var joined = false
+        for step in 0...100 {
+          let motion = LiquidMotion(phase: CGFloat(step) / 100)
+          let body = motion.body(edge: edge, expanded: full)
+          peak = max(peak, body.minY)
+          let x = side < 0 ? body.minX - edge.minX : body.maxX - edge.maxX
+          precondition(abs(x) < 0.001)
+          precondition(abs(body.width / body.height - edge.width / edge.height) < 0.001)
+          let contact = motion.contact(edge: edge, body: body)
+          precondition(contact.width <= previous)
+          previous = contact.width
+          if !contact.isEmpty {
+            precondition(abs(contact.midX - edge.midX) < 0.001)
+            if contact.maxY > edge.maxY && contact.width < edge.width / 2 { joined = true }
+          }
+        }
+        precondition(joined && peak > full.minY && previous == 0)
+      }
+    }
+    let button = NSButton()
+    let capsule = EditorCapsule([button])
+    capsule.restingFrame = CGRect(x: 12, y: 20, width: 90, height: 36)
+    let original = button.frame
+    capsule.applyPressure(1)
+    precondition(button.frame == original)
+    if !Motion.reduced { precondition(capsule.material.frame.width > capsule.restingFrame.width) }
+    capsule.releaseGlass()
+    precondition(capsule.material.frame == capsule.restingFrame)
+    let card = MemoCard()
+    card.grouped = true
+    card.setBackdrop(nil)
+    precondition(card.material.isHidden)
+    card.grouped = false
+    precondition(!card.material.isHidden)
   }
 
   static func testZoom() {

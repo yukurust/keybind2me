@@ -240,8 +240,10 @@ final class Panel: NSPanel {
         button("arrow.left", "選択中のカラムを左へ", #selector(moveLeft)),
         button("arrow.right", "選択中のカラムを右へ", #selector(moveRight)),
       ]))
-    for stack in [header, actions, tools, row, controls] {
-      stack.spacing = 8
+    // Let the flexible search capsule absorb spare width, not the gaps.
+    for stack in [header, actions, tools, row] {
+      stack.distribution = .fill
+      stack.spacing = 2
       stack.detachesHiddenViews = true
     }
     sizes.toolTip = "文字サイズ"
@@ -250,9 +252,10 @@ final class Panel: NSPanel {
     footer.lineBreakMode = .byTruncatingTail
     footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     footer.setContentHuggingPriority(.init(1), for: .horizontal)
-    row.distribution = .gravityAreas
     row.setViews([header], in: .leading)
     row.setViews([tools, actions], in: .trailing)
+    controls.spacing = 4
+    controls.detachesHiddenViews = true
     controls.orientation = .vertical
     controls.alignment = .leading
     controls.addArrangedSubview(row)

@@ -91,11 +91,11 @@ final class EditorCapsule: NSView {
     material.translatesAutoresizingMaskIntoConstraints = false
     addSubview(material)
     let stack = NSStackView(views: items)
-    stack.spacing = 2
+    stack.spacing = 0
     stack.alignment = .centerY
     stack.translatesAutoresizingMaskIntoConstraints = false
     content.addSubview(stack)
-    let inset: CGFloat = items.count == 1 && items.first is NSButton ? 2 : 7
+    let inset: CGFloat = items.count == 1 && items.first is NSButton ? 2 : 4
     NSLayoutConstraint.activate([
       heightAnchor.constraint(equalToConstant: 36),
       material.leadingAnchor.constraint(equalTo: leadingAnchor),
